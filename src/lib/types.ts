@@ -231,6 +231,8 @@ export interface ThreadView extends CommentThread {
 export interface HistoryMessage {
   role: string;
   text: string;
+  /** Passages an assistant message cites (resolved server-side). */
+  citations: Citation[];
 }
 
 export interface Conversation {
@@ -268,6 +270,15 @@ export interface CommentDone {
   text: string;
   error: string | null;
   suggestion_id: string | null;
+  citations: Citation[];
+}
+
+/** A comment's live position as the editor sees it (UTF-8 byte offsets). */
+export interface AnchorSync {
+  id: string;
+  start: number;
+  end: number;
+  quote: string;
 }
 
 export interface FilingSuggestion {

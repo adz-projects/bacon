@@ -18,6 +18,7 @@ import type {
   FilingOutcome,
   FilingSuggestion,
   Folder,
+  AnchorSync,
   HistoryMessage,
   ImportResult,
   IndexStatus,
@@ -139,6 +140,8 @@ export const ipc = {
   createThread: (noteId: string, start: number, end: number, quote: string) =>
     invoke<ThreadView>('create_thread', { noteId, start, end, quote }),
   threadHistory: (threadId: string) => invoke<HistoryMessage[]>('thread_history', { threadId }),
+  syncThreadAnchors: (noteId: string, anchors: AnchorSync[]) =>
+    invoke<void>('sync_thread_anchors', { noteId, anchors }),
   sendComment: (threadId: string, message: string) =>
     invoke<void>('send_comment', { threadId, message }),
   acceptSuggestion: (suggestionId: string) => invoke<Note>('accept_suggestion', { suggestionId }),

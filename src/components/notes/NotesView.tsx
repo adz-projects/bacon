@@ -4,7 +4,7 @@ import { wordCount, type BlockStyle } from '@/lib/markdown';
 import { ipc, onFilingChanged } from '@/lib/ipc';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
-import type { FilingSuggestion } from '@/lib/types';
+import type { FilingSuggestion, ThreadView } from '@/lib/types';
 import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -147,6 +147,9 @@ function NoteEditorView() {
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [filingSuggestions, setFilingSuggestions] = useState<FilingSuggestion[]>([]);
+  const [threads, setThreads] = useState<ThreadView[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const lastSyncedAnchors = useRef('');
   const controllerRef = useRef<EditorController | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const latest = useRef({ title, body });
@@ -160,6 +163,37 @@ function NoteEditorView() {
     }
   }, [note.id]);
 
+  // Comment threads: highlighted in the text, listed in the panel.
+  const refreshThreads = useCallback(async () => {
+    try {
+      setThreads(await ipc.listThreads(note.id));
+    } catch {
+      setThreads([]);
+    }
+  }, [note.id]);
+
+  useEffect(() => {
+    void refreshThreads();
+  }, [refreshThreads]);
+
+  // Persist where each comment now sits, so it sticks to its text across
+  // edits and restarts. The editor maps the highlights through every keystroke;
+  // this stores the result once the body is saved.
+  const syncAnchors = useCallback(async () => {
+    const anchors = controllerRef.current?.getAnchors() ?? [];
+    if (anchors.length === 0) return;
+    const key = JSON.stringify(anchors);
+    if (key === lastSyncedAnchors.current) return;
+    lastSyncedAnchors.current = key;
+    try {
+      await ipc.syncThreadAnchors(note.id, anchors);
+      // A comment whose text was deleted is now detached: refresh the list.
+      if (anchors.some((a) => a.end <= a.start)) await refreshThreads();
+    } catch {
+      lastSyncedAnchors.current = '';
+    }
+  }, [note.id, refreshThreads]);
+
   useEffect(() => {
     void refreshFilingSuggestions();
     const un = onFilingChanged(() => void refreshFilingSuggestions());
@@ -170,10 +204,13 @@ function NoteEditorView() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void saveCurrent(latest.current.title, latest.current.body);
+      void (async () => {
+        await saveCurrent(latest.current.title, latest.current.body);
+        await syncAnchors();
+      })();
     }, SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [title, body, saveCurrent]);
+  }, [title, body, saveCurrent, syncAnchors]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -191,7 +228,12 @@ function NoteEditorView() {
     if (!useNotesStore.getState().dirty) {
       setTitle(note.title);
       setBody(note.body_md);
+      // The text changed from outside (a restore, an accepted suggestion):
+      // the comments were re-found by the backend, so reload them.
+      lastSyncedAnchors.current = '';
+      void refreshThreads();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.title, note.body_md]);
 
   useEffect(() => {
@@ -220,7 +262,9 @@ function NoteEditorView() {
       return;
     }
     try {
-      await ipc.createThread(note.id, selection.from, selection.to, selection.text);
+      const created = await ipc.createThread(note.id, selection.from, selection.to, selection.text);
+      await refreshThreads();
+      setActiveThreadId(created.id);
       setThreadsOpen(true);
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
@@ -313,6 +357,12 @@ function NoteEditorView() {
           onBodyChange={setBody}
           onStyleChange={setStyle}
           onOpenSource={(id) => void openSource(id)}
+          threads={threads}
+          activeThreadId={activeThreadId}
+          onThreadClick={(id) => {
+            setActiveThreadId(id);
+            setThreadsOpen(true);
+          }}
         />
       </div>
       <Toolbar
@@ -322,7 +372,18 @@ function NoteEditorView() {
         onFocusTitle={() => titleRef.current?.focus()}
         onComment={() => void startComment()}
       />
-      {threadsOpen && <ThreadPanel noteId={note.id} onClose={() => setThreadsOpen(false)} />}
+      {threadsOpen && (
+        <ThreadPanel
+          threads={threads}
+          activeThreadId={activeThreadId}
+          onFocusThread={(id) => {
+            setActiveThreadId(id);
+            controllerRef.current?.revealThread(id);
+          }}
+          onChanged={refreshThreads}
+          onClose={() => setThreadsOpen(false)}
+        />
+      )}
       {historyOpen && <HistoryView />}
       {tagsOpen && <TagsEditor onClose={() => setTagsOpen(false)} />}
       {exportOpen && <ExportNoteDialog onClose={() => setExportOpen(false)} />}

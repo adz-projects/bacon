@@ -6,9 +6,28 @@ interface AnswerTextProps {
   onCite: (citation: Citation) => void;
 }
 
-/** Renders an answer with [chunk:ID] markers replaced by citation chips.
-    Unresolved markers were already dropped server-side; any stray marker
-    left in the text renders as plain text, never as a broken link. */
+/** The label the model writes before anything that comes from its own
+    knowledge rather than the user's library. */
+const OWN_KNOWLEDGE = /(From my own knowledge \(not from your notes\):)/;
+
+/** Citation ids inside one `[chunk:…]` marker. Models sometimes put several
+    in one bracket (`[chunk:A, chunk:B]`). */
+export function markerIds(inner: string): string[] {
+  return inner
+    .split(/[,;]/)
+    .map((piece) =>
+      piece
+        .trim()
+        .replace(/^chunk:/, '')
+        .trim()
+    )
+    .filter((id) => id.length > 0);
+}
+
+/** Renders an answer with `[chunk:ID]` markers replaced by citation chips.
+    Unresolved markers were already dropped server-side; any that remain
+    render as nothing, never as a broken link. Text the model says comes from
+    its own knowledge is set apart so it cannot pass for a library fact. */
 export default function AnswerText({ text, citations, onCite }: AnswerTextProps) {
   const byId = new Map(citations.map((c) => [c.chunk_id, c]));
   const parts: (string | Citation)[] = [];
@@ -20,15 +39,16 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
       break;
     }
     if (at > 0) parts.push(rest.slice(0, at));
-    const after = rest.slice(at + 7);
+    const after = rest.slice(at + '[chunk:'.length);
     const close = after.indexOf(']');
     if (close < 0) {
       parts.push(rest.slice(at));
       break;
     }
-    const id = after.slice(0, close).trim();
-    const citation = byId.get(id);
-    if (citation) parts.push(citation);
+    for (const id of markerIds(after.slice(0, close))) {
+      const citation = byId.get(id);
+      if (citation) parts.push(citation);
+    }
     rest = after.slice(close + 1);
   }
 
@@ -36,9 +56,17 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
     <div className="answer-text">
       {parts.map((part, i) =>
         typeof part === 'string' ? (
-          <span key={i} style={{ whiteSpace: 'pre-wrap' }}>
-            {part}
-          </span>
+          part.split(OWN_KNOWLEDGE).map((piece, j) =>
+            OWN_KNOWLEDGE.test(piece) && piece.startsWith('From my own knowledge') ? (
+              <span key={`${i}-${j}`} className="own-knowledge">
+                {piece}
+              </span>
+            ) : (
+              <span key={`${i}-${j}`} style={{ whiteSpace: 'pre-wrap' }}>
+                {piece}
+              </span>
+            )
+          )
         ) : (
           <button
             key={i}

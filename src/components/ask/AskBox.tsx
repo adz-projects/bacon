@@ -1,21 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ipc, onAskDelta, onAskDone } from '@/lib/ipc';
-import type { AskContext, Citation, SearchHit } from '@/lib/types';
+import { openCitation } from '@/lib/citations';
+import type { AskContext, Conversation, HistoryMessage, SearchHit } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
-import AnswerText from '@/components/shared/AnswerText';
+import ChatTranscript from '@/components/chat/ChatTranscript';
 
 interface AskBoxProps {
   onClose: () => void;
 }
 
+const STARTERS = [
+  'What is in my library?',
+  'What did I write most recently?',
+  'Summarise my newest notes',
+];
+
+/** Ask everything: a NotebookLM-style chat over the whole library. Each
+    question is answered from retrieved passages plus a map of what the
+    library holds; answers cite the passages they came from. The conversation
+    persists (the engine keeps the transcript), so follow-ups work. */
 export default function AskBox({ onClose }: AskBoxProps) {
   const [context, setContext] = useState<AskContext | null>(null);
   const [question, setQuestion] = useState('');
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [answer, setAnswer] = useState('');
-  const [citations, setCitations] = useState<Citation[]>([]);
+  const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [messages, setMessages] = useState<HistoryMessage[]>([]);
+  const [streaming, setStreaming] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
@@ -23,9 +34,14 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const convRef = useRef<string | null>(null);
 
   const openNote = useNotesStore((s) => s.openNote);
-  const openNoteAtPassage = useNotesStore((s) => s.openNoteAtPassage);
   const openSource = useNotesStore((s) => s.openSource);
   const goto = useRouteStore((s) => s.goto);
+
+  const adopt = useCallback(async (conv: Conversation) => {
+    setConversation(conv);
+    convRef.current = conv.id;
+    setMessages(await ipc.conversationHistory(conv.id).catch(() => []));
+  }, []);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -33,25 +49,28 @@ export default function AskBox({ onClose }: AskBoxProps) {
       .askContext()
       .then(setContext)
       .catch(() => setContext(null));
+    // Pick the conversation up where it was left.
+    void ipc
+      .listConversations(null)
+      .then((all) => (all[0] ? adopt(all[0]) : undefined))
+      .catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, adopt]);
 
   useEffect(() => {
     const un1 = onAskDelta((p) => {
-      if (p.conversation_id === convRef.current) {
-        setAnswer((prev) => prev + p.text);
-      }
+      if (p.conversation_id === convRef.current) setStreaming((prev) => prev + p.text);
     });
     const un2 = onAskDone((p) => {
       if (p.conversation_id !== convRef.current) return;
       setBusy(false);
-      setAnswer(p.text);
-      setCitations(p.citations);
+      setStreaming('');
       if (p.error) setError(p.error);
+      void ipc.conversationHistory(p.conversation_id).then(setMessages);
     });
     return () => {
       void un1.then((f) => f());
@@ -72,8 +91,10 @@ export default function AskBox({ onClose }: AskBoxProps) {
     }
   }, []);
 
-  const submit = async () => {
-    const q = question.trim();
+  const degraded = context !== null && (!context.engine_up || !context.provider_name);
+
+  const submit = async (text?: string) => {
+    const q = (text ?? question).trim();
     if (!q || busy) return;
     setError(null);
     if (!context?.engine_up || !context.provider_name) {
@@ -81,43 +102,40 @@ export default function AskBox({ onClose }: AskBoxProps) {
       return;
     }
     setBusy(true);
-    setAnswer('');
-    setCitations([]);
+    setStreaming('');
     setHits(null);
+    setQuestion('');
     try {
-      let conv = conversationId;
+      let conv = conversation;
       if (!conv) {
-        const created = await ipc.startConversation(null, q.slice(0, 60));
-        conv = created.id;
-        setConversationId(conv);
+        conv = await ipc.startConversation(null, 'Ask everything');
+        setConversation(conv);
+        convRef.current = conv.id;
       }
-      convRef.current = conv;
-      await ipc.askSend(conv, q);
+      setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
+      await ipc.askSend(conv.id, q);
     } catch (e) {
       setBusy(false);
       setError(String(e));
     }
   };
 
-  const openCitation = async (citation: Citation) => {
+  const newChat = async () => {
+    if (busy) return;
     try {
-      if (citation.note_id) {
-        const text = await ipc.chunkText(citation.chunk_id).catch(() => '');
-        if (text) {
-          await openNoteAtPassage(citation.note_id, text);
-        } else {
-          await openNote(citation.note_id);
-        }
-        goto('notes');
-        onClose();
-      } else if (citation.source_id) {
-        await openSource(citation.source_id);
-        goto('notes');
-        onClose();
-      }
+      const conv = await ipc.startConversation(null, 'Ask everything');
+      setError(null);
+      setStreaming('');
+      setHits(null);
+      await adopt(conv);
+      inputRef.current?.focus();
     } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
+      setError(String(e));
     }
+  };
+
+  const cite = async (citation: Parameters<typeof openCitation>[0]) => {
+    if (await openCitation(citation)) onClose();
   };
 
   const openHit = async (hit: SearchHit) => {
@@ -130,25 +148,23 @@ export default function AskBox({ onClose }: AskBoxProps) {
     onClose();
   };
 
-  const saveAsNote = async () => {
+  const saveAsNote = async (text: string, asked: string) => {
     try {
-      const note = await ipc.saveAnswer(question.trim(), answer, null);
+      const note = await ipc.saveAnswer(asked.trim() || 'Saved answer', text, null);
       await useNotesStore.getState().refreshLists();
       await openNote(note.id);
       goto('notes');
       onClose();
     } catch (e) {
-      setError(String(e));
+      useToastStore.getState().show(String(e), 'warn');
     }
   };
-
-  const degraded = context !== null && (!context.engine_up || !context.provider_name);
 
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="ask-box" role="dialog" aria-modal="true" aria-label="Ask everything">
         <div className="ask-header">
-          <span style={{ flex: 1, fontWeight: 700 }}>Ask everything</span>
+          <span style={{ flex: 1, fontWeight: 700 }}>Ask your library</span>
           {context?.provider_name && !degraded && (
             <span
               className="badge"
@@ -156,6 +172,11 @@ export default function AskBox({ onClose }: AskBoxProps) {
             >
               {context.provider_name}
             </span>
+          )}
+          {messages.length > 0 && (
+            <button className="ghost-btn" onClick={() => void newChat()} disabled={busy}>
+              New chat
+            </button>
           )}
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             ✕
@@ -168,40 +189,36 @@ export default function AskBox({ onClose }: AskBoxProps) {
               : 'No provider is set — showing ranked search results instead.'}
           </p>
         )}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
-          <input
-            ref={inputRef}
-            value={question}
-            onChange={(e) => {
-              setQuestion(e.target.value);
-              if (degraded) void fallbackSearch(e.target.value);
-            }}
-            placeholder="Ask over the whole library…"
-            aria-label="Question"
-            style={{ width: '100%', fontSize: '1rem' }}
-          />
-        </form>
-        {error && <p className="form-error">{error}</p>}
-        {busy && answer === '' && <p className="hint">Searching the library…</p>}
-        {answer !== '' && (
-          <div className="ask-answer">
-            <AnswerText text={answer} citations={citations} onCite={(c) => void openCitation(c)} />
-            {!busy && (
-              <div className="form-actions">
-                <button className="ghost-btn" onClick={() => void saveAsNote()}>
-                  Save as note
+
+        {messages.length === 0 && !busy && !degraded && (
+          <div className="ask-empty">
+            <p className="hint">
+              Ask anything about your notes and imported files. Answers come only from your library
+              and cite where each part came from.
+            </p>
+            <div className="ask-starters">
+              {STARTERS.map((s) => (
+                <button key={s} className="ghost-btn" onClick={() => void submit(s)}>
+                  {s}
                 </button>
-              </div>
-            )}
+              ))}
+            </div>
           </div>
         )}
+
+        {(messages.length > 0 || busy || streaming) && !degraded && (
+          <ChatTranscript
+            className="ask-transcript"
+            messages={messages}
+            streaming={streaming}
+            busy={busy}
+            onCite={(c) => void cite(c)}
+            onSave={(text, asked) => void saveAsNote(text, asked)}
+          />
+        )}
+
         {hits && (
-          <ul className="note-list" style={{ padding: 0, maxHeight: '40vh', overflowY: 'auto' }}>
+          <ul className="note-list" style={{ padding: 0, flex: 1, overflowY: 'auto' }}>
             {hits.length === 0 && <li className="empty-state">Nothing matches.</li>}
             {hits.map((hit) => (
               <li key={hit.chunk_id}>
@@ -216,6 +233,32 @@ export default function AskBox({ onClose }: AskBoxProps) {
             ))}
           </ul>
         )}
+        {error && <p className="form-error">{error}</p>}
+        <form
+          className="ask-input"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <input
+            ref={inputRef}
+            value={question}
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              if (degraded) void fallbackSearch(e.target.value);
+            }}
+            placeholder={messages.length > 0 ? 'Ask a follow-up…' : 'Ask over the whole library…'}
+            aria-label="Question"
+            style={{ flex: 1, fontSize: '1rem' }}
+            disabled={busy}
+          />
+          {!degraded && (
+            <button type="submit" className="primary-btn" disabled={busy || !question.trim()}>
+              Ask
+            </button>
+          )}
+        </form>
       </div>
     </div>
   );

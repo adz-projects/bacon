@@ -60,17 +60,83 @@ pub fn sanitize_query(query: &str) -> String {
         .join(" ")
 }
 
-/// Keyword hits, best first. `scope` restricts to a folder subtree.
+const STOPWORDS: &[&str] = &[
+    "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be",
+    "been", "but", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has", "have",
+    "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "of", "on", "or", "our", "say",
+    "she", "should", "so", "some", "tell", "than", "that", "the", "their", "them", "then", "there",
+    "these", "they", "this", "to", "was", "we", "were", "what", "when", "where", "which", "who",
+    "why", "will", "with", "would", "you", "your",
+];
+
+/// An FTS5 query for a natural-language question: significant words OR-ed
+/// together, so a passage matching some of them still qualifies and bm25
+/// ranks the ones matching most (and rarest) words first. The plain
+/// `sanitize_query` AND-s every word — including "what" and "the" — which
+/// returns nothing for a real question. Empty when nothing significant is left.
+pub fn natural_query(query: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() > 1 && !STOPWORDS.contains(&w.as_str()))
+        .filter(|w| seen.insert(w.clone()))
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// Keyword hits, best first. `scope` restricts to a folder subtree. Every
+/// word must match; when that finds nothing, any significant word may.
 pub async fn keyword(
     pool: &SqlitePool,
     query: &str,
     scope: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    let match_query = sanitize_query(query);
-    if match_query.is_empty() {
+    let strict = sanitize_query(query);
+    if strict.is_empty() {
         return Ok(Vec::new());
     }
+    let hits = run_keyword(pool, &strict, scope, limit).await?;
+    if !hits.is_empty() {
+        return Ok(hits);
+    }
+    let loose = natural_query(query);
+    if loose.is_empty() {
+        return Ok(hits);
+    }
+    run_keyword(pool, &loose, scope, limit).await
+}
+
+/// Keyword retrieval for questions (ask, folder chat, comments): OR over the
+/// significant words, best matches first.
+pub async fn keyword_any(
+    pool: &SqlitePool,
+    query: &str,
+    scope: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let loose = natural_query(query);
+    if loose.is_empty() {
+        return keyword(pool, query, scope, limit).await;
+    }
+    run_keyword(pool, &loose, scope, limit).await
+}
+
+async fn run_keyword(
+    pool: &SqlitePool,
+    match_query: &str,
+    scope: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    // The scope filter runs after the SQL limit, so a scoped search reads
+    // deeper to find enough in-scope hits.
+    let fetch = if scope.is_some() {
+        limit * 20
+    } else {
+        limit * 4
+    };
     let rows = sqlx::query_as::<
         _,
         (
@@ -96,8 +162,8 @@ pub async fn keyword(
          ORDER BY rank
          LIMIT ?",
     )
-    .bind(&match_query)
-    .bind((limit * 4) as i64)
+    .bind(match_query)
+    .bind(fetch as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("search failed: {e}"))?;
@@ -159,6 +225,30 @@ pub async fn vector(
         }
     }
     Ok(hits)
+}
+
+/// The first `limit` passages of one note or source, in reading order.
+pub async fn chunks_of_item(
+    pool: &SqlitePool,
+    item_id: &str,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let ids = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM chunks WHERE note_id = ?1 OR source_id = ?1
+         ORDER BY ordinal, page LIMIT ?2",
+    )
+    .bind(item_id)
+    .bind(limit as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(hit) = chunk_row(pool, &id).await? {
+            out.push(hit);
+        }
+    }
+    Ok(out)
 }
 
 async fn chunk_row(pool: &SqlitePool, chunk_id: &str) -> Result<Option<SearchHit>, String> {
@@ -297,6 +387,70 @@ mod tests {
             .unwrap();
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].note_id.as_deref(), Some(na.id.as_str()));
+    }
+
+    #[test]
+    fn natural_queries_drop_filler_words_and_or_the_rest() {
+        assert_eq!(
+            natural_query("What did we decide about the Budget meeting?"),
+            "\"decide\" OR \"budget\" OR \"meeting\""
+        );
+        assert_eq!(natural_query("budget budget"), "\"budget\"");
+        assert_eq!(natural_query("what is the"), "");
+        // FTS syntax characters never survive into the query.
+        assert_eq!(
+            natural_query("fox\" NEAR(dog)"),
+            "\"fox\" OR \"near\" OR \"dog\""
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_finds_passages_that_match_only_some_of_its_words() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "Meeting notes")
+            .await
+            .unwrap();
+        notes::update(
+            &pool,
+            &note.id,
+            None,
+            Some("We decided to move the budget review to Friday."),
+        )
+        .await
+        .unwrap();
+        chunks::reindex_note(&pool, &note.id).await.unwrap();
+
+        // The strict AND search returns nothing for the whole question…
+        let strict = run_keyword(
+            &pool,
+            &sanitize_query("what did we decide about the budget reviews"),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert!(strict.is_empty());
+        // …the question path finds it (and stems "reviews" to "review").
+        let hits = keyword_any(
+            &pool,
+            "what did we decide about the budget reviews",
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note_id.as_deref(), Some(note.id.as_str()));
+        // The plain search falls back to the loose form instead of coming back empty.
+        let fallback = keyword(
+            &pool,
+            "what did we decide about the budget reviews",
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback.len(), 1);
     }
 
     #[tokio::test]

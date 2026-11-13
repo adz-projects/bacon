@@ -1,0 +1,74 @@
+import { useEffect, useRef } from 'react';
+import type { Citation, HistoryMessage } from '@/lib/types';
+import AnswerText from '@/components/shared/AnswerText';
+
+interface ChatTranscriptProps {
+  messages: HistoryMessage[];
+  /** The reply as it streams in (not yet part of `messages`). */
+  streaming: string;
+  busy: boolean;
+  onCite: (citation: Citation) => void;
+  /** Offer "save as note" under each answer; gets the answer and the question it answered. */
+  onSave?: (answer: string, question: string) => void;
+  saveLabel?: string;
+  className?: string;
+}
+
+/** A chat transcript: what the user asked, and answers with clickable
+    citations that survive reloads (they come with the history). Shared by
+    Ask everything and folder chat. */
+export default function ChatTranscript({
+  messages,
+  streaming,
+  busy,
+  onCite,
+  onSave,
+  saveLabel = 'Save as note',
+  className = 'chat-messages',
+}: ChatTranscriptProps) {
+  const bottomRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+  }, [messages, streaming, busy]);
+
+  return (
+    <div className={className} role="log" aria-live="polite" aria-label="Conversation">
+      {messages.map((m, i) => {
+        const question =
+          m.role === 'assistant'
+            ? (messages
+                .slice(0, i)
+                .reverse()
+                .find((x) => x.role === 'user')?.text ?? '')
+            : '';
+        return (
+          <div key={i} className={`thread-msg ${m.role}`}>
+            {m.role === 'assistant' ? (
+              <>
+                <AnswerText text={m.text} citations={m.citations ?? []} onCite={onCite} />
+                {onSave && !(busy && i === messages.length - 1) && (
+                  <div className="form-actions" style={{ marginTop: '0.4rem' }}>
+                    <button className="ghost-btn" onClick={() => onSave(m.text, question)}>
+                      {saveLabel}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              m.text
+            )}
+          </div>
+        );
+      })}
+      {streaming && (
+        <div className="thread-msg assistant">
+          <AnswerText text={streaming} citations={[]} onCite={onCite} />▍
+        </div>
+      )}
+      {busy && !streaming && (
+        <div className="thread-msg assistant hint">Searching your library…</div>
+      )}
+      <div ref={bottomRef} />
+    </div>
+  );
+}

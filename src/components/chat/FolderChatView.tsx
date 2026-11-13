@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ipc, onAskDelta, onAskDone } from '@/lib/ipc';
-import type { Citation, Conversation, HistoryMessage } from '@/lib/types';
+import { openCitation } from '@/lib/citations';
+import type { Conversation, HistoryMessage } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
-import { useToastStore } from '@/stores/toastStore';
-import AnswerText from '@/components/shared/AnswerText';
 import Dialog from '@/components/shared/Dialog';
+import ChatTranscript from './ChatTranscript';
 
 export default function FolderChatView() {
   const folderId = useRouteStore((s) => s.chatFolderId);
@@ -14,20 +14,16 @@ export default function FolderChatView() {
   const sources = useNotesStore((s) => s.sources);
   const goto = useRouteStore((s) => s.goto);
   const openNote = useNotesStore((s) => s.openNote);
-  const openNoteAtPassage = useNotesStore((s) => s.openNoteAtPassage);
-  const openSource = useNotesStore((s) => s.openSource);
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
   const [question, setQuestion] = useState('');
   const [streaming, setStreaming] = useState('');
-  const [answer, setAnswer] = useState<{ text: string; citations: Citation[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const convRef = useRef<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   const folder = folders.find((f) => f.id === folderId);
 
@@ -52,8 +48,9 @@ export default function FolderChatView() {
       if (p.conversation_id !== convRef.current) return;
       setBusy(false);
       setStreaming('');
-      setAnswer({ text: p.text, citations: p.citations });
       if (p.error) setError(p.error);
+      // The engine holds the transcript; re-fetching it brings the citations
+      // with it, so they are still there after a reload.
       if (convRef.current) {
         void ipc.conversationHistory(convRef.current).then(setMessages);
       }
@@ -63,10 +60,6 @@ export default function FolderChatView() {
       void un2.then((f) => f());
     };
   }, []);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streaming, answer]);
 
   if (!folderId || !folder) {
     return (
@@ -81,10 +74,9 @@ export default function FolderChatView() {
     if (!q || busy || !conversation) return;
     setBusy(true);
     setError(null);
-    setAnswer(null);
     setStreaming('');
     setQuestion('');
-    setMessages((prev) => [...prev, { role: 'user', text: q }]);
+    setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
     try {
       await ipc.askSend(conversation.id, q);
     } catch (e) {
@@ -98,7 +90,6 @@ export default function FolderChatView() {
     setCompiling(false);
     setBusy(true);
     setError(null);
-    setAnswer(null);
     setStreaming('');
     try {
       await ipc.compileSend(conversation.id, [...selected]);
@@ -108,31 +99,15 @@ export default function FolderChatView() {
     }
   };
 
-  const saveCompiled = async () => {
-    if (!answer) return;
+  const saveAnswer = async (text: string, asked: string) => {
     try {
-      const note = await ipc.saveAnswer(`Compiled: ${folder.name}`, answer.text, folderId);
+      const title = asked.trim() ? asked.trim() : `Compiled: ${folder.name}`;
+      const note = await ipc.saveAnswer(title, text, folderId);
       await useNotesStore.getState().refreshLists();
       await openNote(note.id);
       goto('notes');
     } catch (e) {
       setError(String(e));
-    }
-  };
-
-  const openCitation = async (citation: Citation) => {
-    try {
-      if (citation.note_id) {
-        const text = await ipc.chunkText(citation.chunk_id).catch(() => '');
-        if (text) await openNoteAtPassage(citation.note_id, text);
-        else await openNote(citation.note_id);
-        goto('notes');
-      } else if (citation.source_id) {
-        await openSource(citation.source_id);
-        goto('notes');
-      }
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
     }
   };
 
@@ -155,39 +130,19 @@ export default function FolderChatView() {
           ✕
         </button>
       </div>
-      <div className="chat-messages">
-        {messages.map((m, i) => (
-          <div key={i} className={`thread-msg ${m.role}`}>
-            {m.role === 'assistant' ? (
-              <AnswerText text={m.text} citations={[]} onCite={() => {}} />
-            ) : (
-              m.text
-            )}
-          </div>
-        ))}
-        {streaming && (
-          <div className="thread-msg assistant">
-            <AnswerText text={streaming} citations={[]} onCite={() => {}} />▍
-          </div>
-        )}
-        {busy && !streaming && <div className="thread-msg assistant hint">Thinking…</div>}
-        {answer && !busy && (
-          <div className="thread-msg assistant">
-            <AnswerText
-              text={answer.text}
-              citations={answer.citations}
-              onCite={(c) => void openCitation(c)}
-            />
-            <div className="form-actions" style={{ marginTop: '0.5rem' }}>
-              <button className="ghost-btn" onClick={() => void saveCompiled()}>
-                Save as note in {folder.name}
-              </button>
-            </div>
-          </div>
-        )}
-        {error && <p className="form-error">{error}</p>}
-        <div ref={bottomRef} />
-      </div>
+      <ChatTranscript
+        messages={messages}
+        streaming={streaming}
+        busy={busy}
+        onCite={(c) => void openCitation(c)}
+        onSave={(text, asked) => void saveAnswer(text, asked)}
+        saveLabel={`Save as note in ${folder.name}`}
+      />
+      {error && (
+        <p className="form-error" style={{ padding: '0 1rem' }}>
+          {error}
+        </p>
+      )}
       <form
         className="chat-input"
         onSubmit={(e) => {

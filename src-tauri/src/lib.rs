@@ -10,6 +10,7 @@ mod db;
 mod export;
 mod filing;
 mod import;
+mod library;
 mod lifecycle;
 mod models;
 mod state;
@@ -124,6 +125,7 @@ pub fn run() {
             commands::notes::update_note,
             commands::notes::delete_note,
             commands::notes::move_note,
+            commands::comments::sync_thread_anchors,
             commands::notes::list_tags,
             commands::notes::create_tag,
             commands::notes::rename_tag,

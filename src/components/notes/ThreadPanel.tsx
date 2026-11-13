@@ -1,33 +1,51 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ipc, onCommentDelta, onCommentDone } from '@/lib/ipc';
+import { openCitation } from '@/lib/citations';
 import type { HistoryMessage, ThreadView } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
+import AnswerText from '@/components/shared/AnswerText';
 
 interface ThreadPanelProps {
-  noteId: string;
+  threads: ThreadView[];
+  activeThreadId: string | null;
+  /** Select a thread and scroll the note to its passage. */
+  onFocusThread: (threadId: string) => void;
+  /** Reload the thread list (after a reply, an accepted suggestion…). */
+  onChanged: () => Promise<void>;
   onClose: () => void;
 }
 
-export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
-  const [threads, setThreads] = useState<ThreadView[]>([]);
+export default function ThreadPanel({
+  threads,
+  activeThreadId,
+  onFocusThread,
+  onChanged,
+  onClose,
+}: ThreadPanelProps) {
   const [histories, setHistories] = useState<Record<string, HistoryMessage[]>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const currentNote = useNotesStore((s) => s.currentNote);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const refresh = useCallback(async () => {
-    const list = await ipc.listThreads(noteId);
-    setThreads(list);
+  // Histories live in the engine; re-fetch them when the set of threads
+  // changes (not on every anchor update).
+  const threadKey = threads.map((t) => t.id).join(',');
+  const loadHistories = useCallback(async () => {
     const entries = await Promise.all(
-      list.map(async (t) => [t.id, await ipc.threadHistory(t.id)] as const)
+      threads.map(async (t) => [t.id, await ipc.threadHistory(t.id).catch(() => [])] as const)
     );
     setHistories(Object.fromEntries(entries));
-  }, [noteId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadKey]);
 
   useEffect(() => {
-    void refresh();
+    void loadHistories();
+  }, [loadHistories]);
+
+  useEffect(() => {
     const un1 = onCommentDelta((p) => {
       setStreaming((prev) => ({ ...prev, [p.thread_id]: (prev[p.thread_id] ?? '') + p.text }));
     });
@@ -37,16 +55,25 @@ export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
         delete next[p.thread_id];
         return next;
       });
+      setBusy((cur) => (cur === p.thread_id ? null : cur));
       if (p.error) {
         useToastStore.getState().show(p.error, 'warn');
       }
-      void refresh();
+      void loadHistories();
+      void onChanged();
     });
     return () => {
       void un1.then((f) => f());
       void un2.then((f) => f());
     };
-  }, [refresh]);
+  }, [loadHistories, onChanged]);
+
+  // Bring the focused thread's card into view when its text is clicked.
+  useEffect(() => {
+    if (activeThreadId) {
+      cardRefs.current[activeThreadId]?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [activeThreadId]);
 
   const send = async (threadId: string) => {
     const message = (drafts[threadId] ?? '').trim();
@@ -65,7 +92,7 @@ export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
     try {
       const note = await ipc.acceptSuggestion(suggestionId);
       useNotesStore.setState({ currentNote: note, dirty: false });
-      await refresh();
+      await onChanged();
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
@@ -74,7 +101,7 @@ export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
   const reject = async (suggestionId: string) => {
     try {
       await ipc.rejectSuggestion(suggestionId);
-      await refresh();
+      await onChanged();
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
@@ -91,30 +118,57 @@ export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
       <div className="thread-list">
         {threads.length === 0 && (
           <p className="hint" style={{ padding: '0.75rem', fontSize: '0.82rem' }}>
-            Select text in the note and press Comment to start a thread.
+            Select text in the note and press Comment to start a thread. The commented passage stays
+            highlighted and moves with the text as you edit.
           </p>
         )}
         {threads.map((thread) => (
-          <div className="card" key={thread.id} style={{ margin: '0.5rem' }}>
-            <div className="card-sub" style={{ whiteSpace: 'normal' }}>
+          <div
+            className={`card thread-card${thread.id === activeThreadId ? ' active' : ''}`}
+            key={thread.id}
+            ref={(el) => {
+              cardRefs.current[thread.id] = el;
+            }}
+            style={{ margin: '0.5rem' }}
+          >
+            <button
+              className="card-sub"
+              style={{ whiteSpace: 'normal', textAlign: 'left', width: '100%' }}
+              onClick={() => onFocusThread(thread.id)}
+              title="Show this passage in the note"
+            >
               “{thread.anchor_quote.slice(0, 120)}
               {thread.anchor_quote.length > 120 ? '…' : ''}”
               {thread.status === 'detached' && (
-                <span className="badge badge-warn" style={{ marginLeft: '0.4rem' }}>
+                <span
+                  className="badge badge-warn"
+                  style={{ marginLeft: '0.4rem' }}
+                  title="The commented text was deleted from the note"
+                >
                   detached
                 </span>
               )}
-            </div>
+            </button>
             {(histories[thread.id] ?? []).map((m, i) => (
               <div key={i} className={`thread-msg ${m.role}`}>
-                {m.text}
+                {m.role === 'assistant' ? (
+                  <AnswerText
+                    text={m.text}
+                    citations={m.citations ?? []}
+                    onCite={(c) => void openCitation(c)}
+                  />
+                ) : (
+                  m.text
+                )}
               </div>
             ))}
             {streaming[thread.id] !== undefined && (
-              <div className="thread-msg assistant">{streaming[thread.id]}▍</div>
+              <div className="thread-msg assistant">
+                <AnswerText text={streaming[thread.id]} citations={[]} onCite={() => {}} />▍
+              </div>
             )}
             {busy === thread.id && streaming[thread.id] === undefined && (
-              <div className="thread-msg assistant hint">Thinking…</div>
+              <div className="thread-msg assistant hint">Checking your library…</div>
             )}
             {thread.suggestions
               .filter((s) => s.status === 'pending')
@@ -136,7 +190,7 @@ export default function ThreadPanel({ noteId, onClose }: ThreadPanelProps) {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void send(thread.id).finally(() => setBusy(null));
+                  void send(thread.id);
                 }}
                 className="field-row"
                 style={{ marginTop: '0.5rem' }}

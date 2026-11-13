@@ -13,7 +13,16 @@ import {
   type BlockStyle,
 } from '@/lib/markdown';
 import { toByteOffset } from '@/lib/offsets';
+import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
+import {
+  commentAnchors,
+  externalReplace,
+  locateThreadRange,
+  rangeOf,
+  readAnchors,
+  setCommentRanges,
+} from './commentAnchors';
 
 export interface EditorController {
   applyStyle: (style: BlockStyle) => void;
@@ -24,6 +33,10 @@ export interface EditorController {
   getSelection: () => { from: number; to: number; text: string } | null;
   revealText: (text: string) => boolean;
   insertText: (text: string) => void;
+  /** Live positions of the comment highlights (after any edits). */
+  getAnchors: () => AnchorSync[];
+  /** Scroll a comment's passage into view. */
+  revealThread: (id: string) => boolean;
 }
 
 interface EditorProps {
@@ -33,6 +46,10 @@ interface EditorProps {
   onBodyChange: (body: string) => void;
   onStyleChange: (style: BlockStyle) => void;
   onOpenSource?: (sourceId: string) => void;
+  /** Comment threads to highlight in the text, and the one in focus. */
+  threads?: CommentThread[];
+  activeThreadId?: string | null;
+  onThreadClick?: (threadId: string) => void;
 }
 
 export default function Editor({
@@ -42,11 +59,29 @@ export default function Editor({
   onBodyChange,
   onStyleChange,
   onOpenSource,
+  threads = [],
+  activeThreadId = null,
+  onThreadClick,
 }: EditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onBodyChange, onStyleChange, onOpenSource });
-  callbacks.current = { onBodyChange, onStyleChange, onOpenSource };
+  const callbacks = useRef({ onBodyChange, onStyleChange, onOpenSource, onThreadClick });
+  callbacks.current = { onBodyChange, onStyleChange, onOpenSource, onThreadClick };
+  const comments = useRef({ threads, activeThreadId });
+  comments.current = { threads, activeThreadId };
+
+  // Place the comment highlights from the stored threads. Each is looked up
+  // by its quoted text, so a stale offset still lands on the right words.
+  const pushComments = (view: EditorView) => {
+    const doc = view.state.doc.toString();
+    const ranges = comments.current.threads.flatMap((t) => {
+      const at = locateThreadRange(doc, t);
+      return at ? [{ id: t.id, from: at.from, to: at.to }] : [];
+    });
+    view.dispatch({
+      effects: setCommentRanges.of({ ranges, activeId: comments.current.activeThreadId }),
+    });
+  };
 
   useEffect(() => {
     if (!host.current) return;
@@ -69,6 +104,7 @@ export default function Editor({
           search(),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           livePreview,
+          commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
           EditorView.domEventHandlers({
             click: (event, view) => {
               const openSource = callbacks.current.onOpenSource;
@@ -106,6 +142,7 @@ export default function Editor({
     });
     viewRef.current = view;
     reportStyle(view);
+    pushComments(view);
 
     const selectedLines = (v: EditorView) => {
       const { from, to } = v.state.selection.main;
@@ -118,6 +155,15 @@ export default function Editor({
 
     controllerRef.current = {
       focus: () => view.focus(),
+      getAnchors: () => readAnchors(view.state),
+      revealThread: (id: string) => {
+        const range = rangeOf(view.state, id);
+        if (!range) return false;
+        view.dispatch({
+          effects: EditorView.scrollIntoView(range.from, { y: 'center' }),
+        });
+        return true;
+      },
       insertText: (text: string) => {
         const cursor = view.state.selection.main.head;
         view.dispatch({
@@ -220,9 +266,16 @@ export default function Editor({
     if (view && view.state.doc.toString() !== body) {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: body },
+        annotations: externalReplace.of(true),
       });
+      pushComments(view);
     }
   }, [body]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view) pushComments(view);
+  }, [threads, activeThreadId]);
 
   return <div ref={host} className="editor-host" />;
 }

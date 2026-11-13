@@ -161,6 +161,9 @@ pub async fn restore(
         cause: "restore".to_string(),
     };
     insert(pool, &restored).await?;
+    // Rule 6: comments re-find their text in the restored body; one whose
+    // text no longer exists is kept and marked detached.
+    super::comments::refind_all(pool, note_id, &note.body_md).await?;
     Ok(note)
 }
 

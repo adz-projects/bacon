@@ -26,6 +26,37 @@ pub struct TurnOutcome {
 pub struct HistoryMessage {
     pub role: String,
     pub text: String,
+    /// Library passages an assistant message cites, resolved from the
+    /// `[chunk:ID]` markers in its text (filled in by the command layer so
+    /// the chips survive a reload; empty for user messages).
+    pub citations: Vec<crate::library::Citation>,
+}
+
+const USER_OPEN: &str = "<user_message>";
+const USER_CLOSE: &str = "</user_message>";
+
+/// Every prompt Bacon sends wraps what the user actually typed in this tag
+/// and puts it last; the engine stores the whole prompt (guide, passages and
+/// all) as the user's message, so history display unwraps it again.
+pub fn wrap_user_message(message: &str) -> String {
+    format!("{USER_OPEN}\n{message}\n{USER_CLOSE}")
+}
+
+/// What to show for a stored message: for the user, only the typed text.
+pub fn display_text(role: &str, stored: &str) -> String {
+    if role != "user" {
+        return stored.to_string();
+    }
+    // The real message is the LAST tagged block, so quoted note text that
+    // happens to contain the tag cannot shadow it.
+    match stored.rfind(USER_OPEN) {
+        Some(at) => {
+            let rest = &stored[at + USER_OPEN.len()..];
+            let rest = rest.rfind(USER_CLOSE).map_or(rest, |end| &rest[..end]);
+            rest.trim().to_string()
+        }
+        None => stored.to_string(),
+    }
 }
 
 /// Create a session scoped to Bacon's own data directory (the read-only
@@ -169,9 +200,11 @@ pub async fn history(
             if role == "system" || role == "tool" {
                 return None;
             }
+            let text = display_text(&role, &extract_text(row));
             Some(HistoryMessage {
                 role,
-                text: extract_text(row),
+                text,
+                citations: Vec::new(),
             })
         })
         .collect())
@@ -206,6 +239,17 @@ mod tests {
             "content": "[{\"type\":\"text\",\"text\":\"hello \"},{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"world\"}]",
         });
         assert_eq!(extract_text(&row), "hello world");
+    }
+
+    #[test]
+    fn history_shows_what_the_user_typed_not_the_prompt() {
+        let stored = format!(
+            "GUIDE\n<passages>\nquoted {USER_OPEN} fake {USER_CLOSE}\n</passages>\n\n{}",
+            wrap_user_message("what is X?")
+        );
+        assert_eq!(display_text("user", &stored), "what is X?");
+        assert_eq!(display_text("user", "untagged"), "untagged");
+        assert_eq!(display_text("assistant", &stored), stored);
     }
 
     #[test]

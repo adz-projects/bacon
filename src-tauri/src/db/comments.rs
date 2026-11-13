@@ -258,6 +258,75 @@ pub async fn refind_all(pool: &SqlitePool, note_id: &str, body: &str) -> Result<
     Ok(())
 }
 
+/// An anchor as the editor sees it after the user's typing: CodeMirror maps
+/// each highlighted range through every edit, so these are the live positions
+/// (UTF-8 byte offsets) and the text currently under them.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AnchorSync {
+    pub id: String,
+    pub start: i64,
+    pub end: i64,
+    pub quote: String,
+}
+
+/// Persist live anchor positions so a comment keeps sticking to its text as
+/// the note is edited. Each reported range is checked against the saved body:
+/// where it matches it is stored as-is (the quote follows edits made inside
+/// the commented text); where the saved body has not caught up it falls back
+/// to re-finding the quote; a collapsed range or vanished text detaches the
+/// thread (kept, never deleted). Threads not reported are left alone.
+pub async fn sync_anchors(
+    pool: &SqlitePool,
+    note_id: &str,
+    body: &str,
+    anchors: &[AnchorSync],
+) -> Result<(), String> {
+    let existing = list_threads(pool, note_id).await?;
+    for anchor in anchors {
+        let Some(thread) = existing.iter().find(|t| t.id == anchor.id) else {
+            continue;
+        };
+        let (start, end) = (anchor.start.max(0) as usize, anchor.end.max(0) as usize);
+        let located = if anchor.quote.is_empty() || end <= start {
+            None
+        } else if body.get(start..end) == Some(anchor.quote.as_str()) {
+            Some((start, end, anchor.quote.clone()))
+        } else {
+            refind_anchor(body, &anchor.quote, start).map(|(s, e)| (s, e, anchor.quote.clone()))
+        };
+        match located {
+            Some((s, e, quote)) => {
+                if thread.anchor_start != s as i64
+                    || thread.anchor_end != e as i64
+                    || thread.anchor_quote != quote
+                    || thread.status != "open"
+                {
+                    sqlx::query(
+                        "UPDATE comment_threads
+                         SET anchor_start = ?, anchor_end = ?, anchor_quote = ?, status = 'open'
+                         WHERE id = ?",
+                    )
+                    .bind(s as i64)
+                    .bind(e as i64)
+                    .bind(&quote)
+                    .bind(&thread.id)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            None => {
+                sqlx::query("UPDATE comment_threads SET status = 'detached' WHERE id = ?")
+                    .bind(&thread.id)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Accept a suggestion: version saved BEFORE the note changes (rule 1,
 /// cause 'suggestion'), the replacement applied at the re-found anchor,
 /// every anchor re-found against the new body, sibling suggestions rejected
@@ -293,6 +362,20 @@ pub async fn accept_suggestion(
             set_suggestion_status(pool, &sibling.id, "rejected").await?;
         }
     }
+    // The comment stays on the text it was about: it now covers the
+    // replacement, like an accepted suggestion in a word processor.
+    sqlx::query(
+        "UPDATE comment_threads
+         SET anchor_start = ?, anchor_end = ?, anchor_quote = ?, status = 'open'
+         WHERE id = ?",
+    )
+    .bind(start as i64)
+    .bind((start + suggestion.replacement.len()) as i64)
+    .bind(&suggestion.replacement)
+    .bind(&thread.id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     refind_all(pool, &note.id, &new_body).await?;
     Ok(updated)
 }
@@ -369,28 +452,119 @@ mod tests {
         let saved = versions::get(&pool, &history[0].id).await.unwrap();
         assert_eq!(saved.body_md, body);
 
-        // The thread's quoted text was replaced, so it is kept but detached.
+        // The comment follows the text: it now covers the replacement.
+        let threads = list_threads(&pool, &note.id).await.unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].status, "open");
+        assert_eq!(threads[0].anchor_quote, "a slow red dog");
+        assert_eq!(threads[0].anchor_start as usize, start);
+        assert_eq!(
+            &updated.body_md[threads[0].anchor_start as usize..threads[0].anchor_end as usize],
+            "a slow red dog"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thread_whose_text_was_deleted_is_detached_not_deleted() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha gamma"))
+            .await
+            .unwrap();
+        refind_all(&pool, &note.id, "alpha gamma").await.unwrap();
         let threads = list_threads(&pool, &note.id).await.unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].status, "detached");
     }
 
     #[tokio::test]
-    async fn a_thread_whose_text_was_replaced_is_detached_not_deleted() {
+    async fn restoring_a_version_refinds_comments_in_the_restored_text() {
         let pool = test_pool().await;
         let note = notes::create_note(&pool, None, "n").await.unwrap();
-        let body = "alpha beta gamma";
-        notes::update(&pool, &note.id, None, Some(body))
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let old = versions::snapshot_if_changed(&pool, &note.id, "edit")
+            .await
+            .unwrap()
+            .unwrap();
+        let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("something else entirely"))
+            .await
+            .unwrap();
+        refind_all(&pool, &note.id, "something else entirely")
+            .await
+            .unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "detached"
+        );
+
+        // Rule 6: restoring brings the text back, and the comment with it.
+        versions::restore(&pool, &note.id, &old.id).await.unwrap();
+        let t = get_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(t.status, "open");
+        assert_eq!(t.anchor_start, 6);
+    }
+
+    #[tokio::test]
+    async fn live_anchor_positions_are_stored_and_follow_edits_inside_the_text() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
             .await
             .unwrap();
         let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
-        let suggestion = add_suggestion(&pool, &thread.id, 6, 10, "BETA")
+
+        // Text typed before the comment shifts it; typing inside changes the quote.
+        let body = "XX alpha beta! gamma";
+        let sync = |start: i64, end: i64, quote: &str| AnchorSync {
+            id: thread.id.clone(),
+            start,
+            end,
+            quote: quote.to_string(),
+        };
+        sync_anchors(&pool, &note.id, body, &[sync(9, 14, "beta!")])
             .await
             .unwrap();
-        accept_suggestion(&pool, &suggestion.id).await.unwrap();
-        let threads = list_threads(&pool, &note.id).await.unwrap();
-        assert_eq!(threads.len(), 1);
-        assert_eq!(threads[0].status, "detached");
+        let t = get_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!((t.anchor_start, t.anchor_end), (9, 14));
+        assert_eq!(t.anchor_quote, "beta!");
+        assert_eq!(t.status, "open");
+
+        // A saved body that lags the editor falls back to re-finding the quote.
+        sync_anchors(&pool, &note.id, body, &[sync(0, 5, "beta!")])
+            .await
+            .unwrap();
+        assert_eq!(get_thread(&pool, &thread.id).await.unwrap().anchor_start, 9);
+
+        // A collapsed range (the text was deleted) detaches without deleting.
+        sync_anchors(&pool, &note.id, body, &[sync(9, 9, "")])
+            .await
+            .unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "detached"
+        );
+
+        // Unknown ids are ignored.
+        sync_anchors(
+            &pool,
+            &note.id,
+            body,
+            &[AnchorSync {
+                id: "nope".into(),
+                start: 0,
+                end: 1,
+                quote: "x".into(),
+            }],
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

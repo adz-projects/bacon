@@ -176,6 +176,16 @@ function NoteEditorView() {
     void refreshThreads();
   }, [refreshThreads]);
 
+  // A resolved or deleted comment no longer has a highlight to focus.
+  useEffect(() => {
+    if (
+      activeThreadId &&
+      !threads.some((t) => t.id === activeThreadId && t.status !== 'resolved')
+    ) {
+      setActiveThreadId(null);
+    }
+  }, [threads, activeThreadId]);
+
   // Persist where each comment now sits, so it sticks to its text across
   // edits and restarts. The editor maps the highlights through every keystroke;
   // this stores the result once the body is saved.
@@ -193,6 +203,13 @@ function NoteEditorView() {
       lastSyncedAnchors.current = '';
     }
   }, [note.id, refreshThreads]);
+
+  // Save the note and its comment positions now, so a comment sent to the model
+  // is read against the note exactly as it is on screen.
+  const flushNote = useCallback(async () => {
+    await saveCurrent(latest.current.title, latest.current.body);
+    await syncAnchors();
+  }, [saveCurrent, syncAnchors]);
 
   useEffect(() => {
     void refreshFilingSuggestions();
@@ -381,6 +398,7 @@ function NoteEditorView() {
             controllerRef.current?.revealThread(id);
           }}
           onChanged={refreshThreads}
+          onBeforeSend={flushNote}
           onClose={() => setThreadsOpen(false)}
         />
       )}

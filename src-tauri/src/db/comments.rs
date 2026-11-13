@@ -18,7 +18,7 @@ pub struct CommentThread {
     pub anchor_end: i64,
     pub anchor_quote: String,
     pub session_id: Option<String>,
-    pub status: String, // open | detached
+    pub status: String, // open | detached | resolved
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +233,10 @@ pub fn refind_anchor(body: &str, quote: &str, hint: usize) -> Option<(usize, usi
 pub async fn refind_all(pool: &SqlitePool, note_id: &str, body: &str) -> Result<(), String> {
     let threads = list_threads(pool, note_id).await?;
     for thread in threads {
+        // A resolved comment is archived: it keeps its stored text and stays so.
+        if thread.status == "resolved" {
+            continue;
+        }
         let found = refind_anchor(body, &thread.anchor_quote, thread.anchor_start as usize);
         match found {
             Some((start, end)) => {
@@ -256,6 +260,66 @@ pub async fn refind_all(pool: &SqlitePool, note_id: &str, body: &str) -> Result<
         }
     }
     Ok(())
+}
+
+/// Resolve a comment: archive it. It stops being highlighted in the note and
+/// moves to the resolved list; its conversation is kept, and it can be reopened.
+pub async fn resolve_thread(pool: &SqlitePool, id: &str) -> Result<(), String> {
+    get_thread(pool, id).await?;
+    sqlx::query("UPDATE comment_threads SET status = 'resolved' WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Bring a resolved comment back. Its text is looked up again in the note as it
+/// is now: found, it is open and highlighted; gone, it comes back detached.
+pub async fn reopen_thread(pool: &SqlitePool, id: &str) -> Result<(), String> {
+    let thread = get_thread(pool, id).await?;
+    if thread.status != "resolved" {
+        return Ok(());
+    }
+    let note = super::notes::get(pool, &thread.note_id).await?;
+    match refind_anchor(
+        &note.body_md,
+        &thread.anchor_quote,
+        thread.anchor_start as usize,
+    ) {
+        Some((start, end)) => {
+            sqlx::query(
+                "UPDATE comment_threads SET anchor_start = ?, anchor_end = ?, status = 'open' WHERE id = ?",
+            )
+            .bind(start as i64)
+            .bind(end as i64)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            sqlx::query("UPDATE comment_threads SET status = 'detached' WHERE id = ?")
+                .bind(id)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete a comment and its proposed edits (they cascade). Returns the engine
+/// session that held its conversation, so the caller can drop that too. The
+/// note's text is never touched.
+pub async fn delete_thread(pool: &SqlitePool, id: &str) -> Result<Option<String>, String> {
+    let thread = get_thread(pool, id).await?;
+    sqlx::query("DELETE FROM comment_threads WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(thread.session_id)
 }
 
 /// An anchor as the editor sees it after the user's typing: CodeMirror maps
@@ -283,7 +347,10 @@ pub async fn sync_anchors(
 ) -> Result<(), String> {
     let existing = list_threads(pool, note_id).await?;
     for anchor in anchors {
-        let Some(thread) = existing.iter().find(|t| t.id == anchor.id) else {
+        let Some(thread) = existing
+            .iter()
+            .find(|t| t.id == anchor.id && t.status != "resolved")
+        else {
             continue;
         };
         let (start, end) = (anchor.start.max(0) as usize, anchor.end.max(0) as usize);
@@ -366,7 +433,8 @@ pub async fn accept_suggestion(
     // replacement, like an accepted suggestion in a word processor.
     sqlx::query(
         "UPDATE comment_threads
-         SET anchor_start = ?, anchor_end = ?, anchor_quote = ?, status = 'open'
+         SET anchor_start = ?, anchor_end = ?, anchor_quote = ?,
+             status = CASE WHEN status = 'resolved' THEN 'resolved' ELSE 'open' END
          WHERE id = ?",
     )
     .bind(start as i64)
@@ -479,6 +547,102 @@ mod tests {
         let threads = list_threads(&pool, &note.id).await.unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].status, "detached");
+    }
+
+    #[tokio::test]
+    async fn resolving_archives_a_thread_and_it_stays_resolved_through_edits() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        let suggestion = add_suggestion(&pool, &thread.id, 6, 10, "BETA")
+            .await
+            .unwrap();
+
+        resolve_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "resolved"
+        );
+
+        // Refinding and live syncing never revive or detach an archived comment.
+        refind_all(&pool, &note.id, "alpha beta gamma")
+            .await
+            .unwrap();
+        refind_all(&pool, &note.id, "nothing here").await.unwrap();
+        sync_anchors(
+            &pool,
+            &note.id,
+            "alpha beta gamma",
+            &[AnchorSync {
+                id: thread.id.clone(),
+                start: 0,
+                end: 0,
+                quote: String::new(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "resolved"
+        );
+
+        // Accepting its proposed edit does not reopen it either.
+        accept_suggestion(&pool, &suggestion.id).await.unwrap();
+        let t = get_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(t.status, "resolved");
+        assert_eq!(t.anchor_quote, "BETA");
+
+        // Reopening finds the text again.
+        reopen_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(get_thread(&pool, &thread.id).await.unwrap().status, "open");
+        assert!(resolve_thread(&pool, "nope").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reopening_a_thread_whose_text_is_gone_detaches_it() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        resolve_thread(&pool, &thread.id).await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha gamma"))
+            .await
+            .unwrap();
+        reopen_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "detached"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_thread_removes_it_and_its_edits_but_not_the_note_text() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        set_session(&pool, &thread.id, "sess-1").await.unwrap();
+        let suggestion = add_suggestion(&pool, &thread.id, 6, 10, "BETA")
+            .await
+            .unwrap();
+
+        let session = delete_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(session.as_deref(), Some("sess-1"));
+        assert!(list_threads(&pool, &note.id).await.unwrap().is_empty());
+        assert!(get_suggestion(&pool, &suggestion.id).await.is_err());
+        assert_eq!(
+            notes::get(&pool, &note.id).await.unwrap().body_md,
+            "alpha beta gamma"
+        );
+        assert!(delete_thread(&pool, &thread.id).await.is_err());
     }
 
     #[tokio::test]

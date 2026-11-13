@@ -9,7 +9,11 @@ import {
   commentAnchors,
 } from './commentAnchors';
 
-const thread = (start: number, quote: string, status: 'open' | 'detached' = 'open') => ({
+const thread = (
+  start: number,
+  quote: string,
+  status: 'open' | 'detached' | 'resolved' = 'open'
+) => ({
   anchor_start: start,
   anchor_quote: quote,
   status,
@@ -29,6 +33,8 @@ describe('locateThreadRange', () => {
 
   it('is null for detached threads and vanished text', () => {
     expect(locateThreadRange('alpha beta', thread(6, 'beta', 'detached'))).toBeNull();
+    // A resolved (archived) comment is not highlighted either.
+    expect(locateThreadRange('alpha beta', thread(6, 'beta', 'resolved'))).toBeNull();
     expect(locateThreadRange('alpha gamma', thread(6, 'beta'))).toBeNull();
   });
 

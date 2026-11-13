@@ -104,7 +104,7 @@ export function locateThreadRange(
   thread: Pick<CommentThread, 'anchor_start' | 'anchor_quote' | 'status'>
 ): { from: number; to: number } | null {
   const quote = thread.anchor_quote;
-  if (thread.status === 'detached' || quote === '') return null;
+  if (thread.status !== 'open' || quote === '') return null;
   const hint = fromByteOffset(doc, thread.anchor_start);
   if (doc.startsWith(quote, hint)) return { from: hint, to: hint + quote.length };
   let best: number | null = null;

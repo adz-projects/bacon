@@ -142,6 +142,9 @@ export const ipc = {
   threadHistory: (threadId: string) => invoke<HistoryMessage[]>('thread_history', { threadId }),
   syncThreadAnchors: (noteId: string, anchors: AnchorSync[]) =>
     invoke<void>('sync_thread_anchors', { noteId, anchors }),
+  resolveThread: (threadId: string) => invoke<void>('resolve_thread', { threadId }),
+  reopenThread: (threadId: string) => invoke<void>('reopen_thread', { threadId }),
+  deleteThread: (threadId: string) => invoke<void>('delete_thread', { threadId }),
   sendComment: (threadId: string, message: string) =>
     invoke<void>('send_comment', { threadId, message }),
   acceptSuggestion: (suggestionId: string) => invoke<Note>('accept_suggestion', { suggestionId }),

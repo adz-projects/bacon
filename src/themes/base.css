@@ -1292,3 +1292,52 @@ button.tree-toggle:hover {
 .thread-card.active {
   outline: 2px solid var(--accent);
 }
+
+/* Comment cards: quote on the left, ✓ resolve and ✕ delete on the right. */
+.thread-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3rem;
+}
+
+.thread-quote {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  padding: 0;
+}
+
+.thread-quote:hover {
+  color: var(--text);
+}
+
+.thread-actions {
+  display: inline-flex;
+  gap: 0.1rem;
+  flex: none;
+}
+
+.thread-resolve:hover {
+  color: var(--accent);
+}
+
+.thread-delete:hover {
+  color: var(--danger, #d9534f);
+}
+
+.thread-card.resolved {
+  opacity: 0.72;
+}
+
+.thread-resolved-toggle {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}

@@ -212,7 +212,7 @@ export interface CommentThread {
   anchor_end: number;
   anchor_quote: string;
   session_id: string | null;
-  status: 'open' | 'detached';
+  status: 'open' | 'detached' | 'resolved';
 }
 
 export interface Suggestion {

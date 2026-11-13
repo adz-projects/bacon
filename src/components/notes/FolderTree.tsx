@@ -1,0 +1,414 @@
+import { useEffect, useMemo, useState, type PointerEvent } from 'react';
+import Dialog from '@/components/shared/Dialog';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { useAskStore } from '@/stores/askStore';
+import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import { beginPointerDrag, ROOT_DROP, useDndStore, validParents } from '@/lib/dnd';
+import type { Folder } from '@/lib/types';
+
+interface FolderDialog {
+  kind: 'new' | 'rename';
+  parentId: string | null;
+  folderId?: string;
+  initial: string;
+}
+
+const HOVER_EXPAND_MS = 600;
+
+function ChatIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5V11H3.5A1.5 1.5 0 0 1 2 9.5v-6Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function NewSubfolderIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 4A1.5 1.5 0 0 1 3 2.5h3l1.5 1.5H13A1.5 1.5 0 0 1 14.5 5.5v6A1.5 1.5 0 0 1 13 13H3a1.5 1.5 0 0 1-1.5-1.5V4Z"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 6.8v3.4M6.3 8.5h3.4"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export default function FolderTree() {
+  const folders = useNotesStore((s) => s.folders);
+  const tags = useNotesStore((s) => s.tags);
+  const selectedFolderId = useNotesStore((s) => s.selectedFolderId);
+  const selectedTagId = useNotesStore((s) => s.selectedTagId);
+  const selectFolder = useNotesStore((s) => s.selectFolder);
+  const selectTag = useNotesStore((s) => s.selectTag);
+  const createFolder = useNotesStore((s) => s.createFolder);
+  const renameFolder = useNotesStore((s) => s.renameFolder);
+  const moveFolder = useNotesStore((s) => s.moveFolder);
+  const deleteFolder = useNotesStore((s) => s.deleteFolder);
+  const deleteTag = useNotesStore((s) => s.deleteTag);
+  const openAsk = useAskStore((s) => s.setOpen);
+
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [dialog, setDialog] = useState<FolderDialog | null>(null);
+  const [dialogName, setDialogName] = useState('');
+  const [deleting, setDeleting] = useState<Folder | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [moving, setMoving] = useState<Folder | null>(null);
+  const [moveTarget, setMoveTarget] = useState<string>(ROOT_DROP);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const dragOverId = useDndStore((s) => s.overId);
+  const fileHoverId = useDndStore((s) => s.fileHover?.folderId ?? null);
+  const revealFolderId = useDndStore((s) => s.revealFolderId);
+
+  const childrenOf = useMemo(() => {
+    const map = new Map<string | null, Folder[]>();
+    for (const f of folders) {
+      const list = map.get(f.parent_id) ?? [];
+      list.push(f);
+      map.set(f.parent_id, list);
+    }
+    return map;
+  }, [folders]);
+
+  const openDialog = (d: FolderDialog) => {
+    setDialog(d);
+    setDialogName(d.initial);
+    setError(null);
+  };
+
+  const submitDialog = async () => {
+    if (!dialog) return;
+    try {
+      if (dialog.kind === 'new') await createFolder(dialogName, dialog.parentId);
+      else if (dialog.folderId) await renameFolder(dialog.folderId, dialogName);
+      setDialog(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const openMove = (folder: Folder) => {
+    setMoving(folder);
+    setMoveTarget(folder.parent_id ?? ROOT_DROP);
+    setMoveError(null);
+  };
+
+  const submitMove = async () => {
+    if (!moving) return;
+    try {
+      const target = moveTarget === ROOT_DROP ? null : moveTarget;
+      if (target !== moving.parent_id) {
+        await moveFolder(moving.id, target);
+        if (target) useDndStore.setState({ revealFolderId: target });
+      }
+      setMoving(null);
+    } catch (e) {
+      setMoveError(String(e));
+    }
+  };
+
+  const toggleExpand = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  // Dragging a folder starts from its row; the buttons inside keep their own
+  // clicks (a plain click never reaches the drag threshold).
+  const onRowPointerDown = (e: PointerEvent<HTMLElement>, folder: Folder) => {
+    if (folder.is_system) return;
+    if ((e.target as HTMLElement).closest('.row-actions, .tree-toggle')) return;
+    beginPointerDrag(e, {
+      kind: 'folder',
+      id: folder.id,
+      label: folder.name,
+      fromId: folder.parent_id,
+    });
+  };
+
+  // While something hovers a collapsed folder, open it so nested targets are reachable.
+  useEffect(() => {
+    if (!dragOverId || dragOverId === ROOT_DROP || expanded.has(dragOverId)) return;
+    if (!(childrenOf.get(dragOverId)?.length ?? 0)) return;
+    const timer = setTimeout(() => {
+      setExpanded((prev) => new Set(prev).add(dragOverId));
+    }, HOVER_EXPAND_MS);
+    return () => clearTimeout(timer);
+  }, [dragOverId, expanded, childrenOf]);
+
+  // After a drop (or an import) into a folder, open the path down to it.
+  useEffect(() => {
+    if (!revealFolderId) return;
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      let parent = byId.get(revealFolderId)?.parent_id ?? null;
+      while (parent) {
+        next.add(parent);
+        parent = byId.get(parent)?.parent_id ?? null;
+      }
+      return next;
+    });
+    useDndStore.setState({ revealFolderId: null });
+  }, [revealFolderId, folders]);
+
+  const renderFolder = (folder: Folder, depth: number) => {
+    const children = childrenOf.get(folder.id) ?? [];
+    const hasChildren = children.length > 0;
+    const isOpen = expanded.has(folder.id);
+    const rowClass =
+      `tree-row${selectedFolderId === folder.id ? ' selected' : ''}` +
+      `${dragOverId === folder.id || fileHoverId === folder.id ? ' drop-target' : ''}`;
+    return (
+      <li key={folder.id}>
+        <div
+          className={rowClass}
+          style={{ paddingLeft: `${0.4 + depth * 0.9}rem` }}
+          data-drop-folder={folder.id}
+          onPointerDown={(e) => onRowPointerDown(e, folder)}
+        >
+          {hasChildren ? (
+            <button
+              className="tree-toggle"
+              aria-label={isOpen ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
+              onClick={() => toggleExpand(folder.id)}
+            >
+              {isOpen ? '−' : '+'}
+            </button>
+          ) : (
+            <span className="tree-toggle" aria-hidden="true" />
+          )}
+          <button
+            className="folder-name"
+            onClick={() => void selectFolder(folder.id)}
+            aria-current={selectedFolderId === folder.id}
+          >
+            {folder.name}
+          </button>
+          <span className="row-actions">
+            <button
+              aria-label={`New subfolder in ${folder.name}`}
+              title="New subfolder"
+              onClick={() => openDialog({ kind: 'new', parentId: folder.id, initial: '' })}
+            >
+              <NewSubfolderIcon />
+            </button>
+            {!folder.is_system && (
+              <>
+                <button
+                  aria-label={`Rename ${folder.name}`}
+                  title="Rename"
+                  onClick={() =>
+                    openDialog({
+                      kind: 'rename',
+                      parentId: null,
+                      folderId: folder.id,
+                      initial: folder.name,
+                    })
+                  }
+                >
+                  ✎
+                </button>
+                <button
+                  aria-label={`Move ${folder.name}`}
+                  title="Move to…"
+                  onClick={() => openMove(folder)}
+                >
+                  ⇄
+                </button>
+                <button
+                  aria-label={`Delete ${folder.name}`}
+                  title="Delete"
+                  onClick={() => setDeleting(folder)}
+                >
+                  🗑
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+        {isOpen && hasChildren && (
+          <ul className="tree">{children.map((c) => renderFolder(c, depth + 1))}</ul>
+        )}
+      </li>
+    );
+  };
+
+  const roots = childrenOf.get(null) ?? [];
+  const toBeFiled = roots.find((f) => f.id === TO_BE_FILED);
+  const otherRoots = roots.filter((f) => f.id !== TO_BE_FILED);
+
+  return (
+    <>
+      {/* Dropping a folder anywhere in the pane that is not another row moves
+          it to the top level. */}
+      <div
+        className={`folders-pane${dragOverId === ROOT_DROP ? ' drop-target' : ''}`}
+        data-drop-folder={ROOT_DROP}
+      >
+        <div className="tree-header">
+          <span>Folders</span>
+          <span style={{ display: 'flex', gap: '0.25rem' }}>
+            <button
+              className="icon-btn"
+              aria-label="New folder"
+              title="New folder"
+              onClick={() => openDialog({ kind: 'new', parentId: null, initial: '' })}
+            >
+              +
+            </button>
+            <button
+              className="icon-btn"
+              aria-label="Ask everything"
+              title="Ask everything (Ctrl+K)"
+              onClick={() => openAsk(true)}
+            >
+              <ChatIcon />
+            </button>
+          </span>
+        </div>
+        <ul className="tree">
+          <li>
+            <div className={`tree-row${selectedFolderId === null ? ' selected' : ''}`}>
+              <span className="tree-toggle" aria-hidden="true" />
+              <button className="folder-name" onClick={() => void selectFolder(null)}>
+                All notes
+              </button>
+            </div>
+          </li>
+          {toBeFiled && renderFolder(toBeFiled, 0)}
+          {otherRoots.map((f) => renderFolder(f, 0))}
+        </ul>
+      </div>
+      <div className="tags-pane">
+        <div className="tree-header">
+          <span>Tags</span>
+        </div>
+        <div className="tag-chips">
+          {tags.length === 0 && (
+            <span className="tags-empty">Tags you add to notes appear here.</span>
+          )}
+          {tags.map((tag) => (
+            <span key={tag.id} className={`tag-chip${selectedTagId === tag.id ? ' selected' : ''}`}>
+              <button onClick={() => void selectTag(selectedTagId === tag.id ? null : tag.id)}>
+                {tag.name}
+              </button>
+              <button aria-label={`Delete tag ${tag.name}`} onClick={() => void deleteTag(tag.id)}>
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {dialog && (
+        <Dialog
+          title={dialog.kind === 'new' ? 'New folder' : 'Rename folder'}
+          onClose={() => setDialog(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitDialog();
+            }}
+          >
+            <div className="field">
+              <label htmlFor="folder-name">Name</label>
+              <input
+                id="folder-name"
+                value={dialogName}
+                onChange={(e) => setDialogName(e.target.value)}
+              />
+              {error && <span className="form-error">{error}</span>}
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="primary-btn">
+                {dialog.kind === 'new' ? 'Create' : 'Rename'}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-close
+                onClick={() => setDialog(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {moving && (
+        <Dialog title={`Move ${moving.name}`} onClose={() => setMoving(null)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitMove();
+            }}
+          >
+            <div className="field">
+              <label htmlFor="folder-move-target">Move into</label>
+              <select
+                id="folder-move-target"
+                value={moveTarget}
+                onChange={(e) => setMoveTarget(e.target.value)}
+              >
+                <option value={ROOT_DROP}>Top level</option>
+                {[
+                  ...folders.filter((f) => f.id === moving.parent_id), // where it is now
+                  ...validParents(moving, folders),
+                ].map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+              {moveError && <span className="form-error">{moveError}</span>}
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="primary-btn">
+                Move
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-close
+                onClick={() => setMoving(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete ${deleting.name}?`}
+          message="Its notes move to To Be Filed and its subfolders move up one level. Nothing is deleted."
+          confirmLabel="Delete folder"
+          danger
+          onConfirm={() => void deleteFolder(deleting.id)}
+          onClose={() => setDeleting(null)}
+        />
+      )}
+    </>
+  );
+}
+
+export { TO_BE_FILED };

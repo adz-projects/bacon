@@ -1,0 +1,242 @@
+//! Bacon's read-only approval gate (spec v1 policy: deny anything that is
+//! not a read inside Bacon's own data directory).
+//!
+//! The engine pauses a turn on any tool call that needs approval and reports
+//! it on the app event stream; Bacon must answer or the turn stalls. The
+//! gate answers every pause automatically: read-only tools whose paths are
+//! verifiably inside Bacon's data dir are allowed, everything else is
+//! denied with a reason the UI can show.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
+
+/// kitty-tools' read surface. Anything not listed is denied, including the
+/// shell tools (even `lean_shell_ro`) and every write/cache-delete tool.
+const READ_TOOLS: &[&str] = &[
+    "lean_word_read_text",
+    "lean_word_read_outline",
+    "lean_doc_read_chunk",
+    "lean_doc_search",
+    "lean_excel_inspect",
+    "lean_excel_read_rows",
+    "lean_pdf_read_text",
+    "lean_pdf_read_outline",
+    "lean_file_read",
+    "lean_read_image",
+    "lean_analyze_workspace",
+    "lean_cache_list",
+    "lean_cache_view",
+    "lean_scratchpad_get",
+    "lean_scratchpad_list",
+];
+
+/// Read tools that need no path argument: they operate on the plugin home,
+/// which Bacon scopes to its own data dir via `KITTY_PLUGIN_HOME`.
+const PATHLESS_READ_TOOLS: &[&str] = &[
+    "lean_cache_list",
+    "lean_cache_view",
+    "lean_scratchpad_get",
+    "lean_scratchpad_list",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    Allow,
+    Deny(String),
+}
+
+pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
+    if !READ_TOOLS.contains(&tool_name) {
+        return Decision::Deny(format!(
+            "{tool_name} is not a read-only tool; Bacon only allows reads inside its own data"
+        ));
+    }
+    let paths = path_args(tool_args);
+    if paths.is_empty() {
+        return if PATHLESS_READ_TOOLS.contains(&tool_name) {
+            Decision::Allow
+        } else {
+            Decision::Deny(format!(
+                "{tool_name} gave no verifiable path inside Bacon's data"
+            ))
+        };
+    }
+    for path in paths {
+        if !within(&path, data_dir) {
+            return Decision::Deny(format!(
+                "{tool_name} wants {path}, which is outside Bacon's data directory"
+            ));
+        }
+    }
+    Decision::Allow
+}
+
+/// Every path-like argument, including arrays of paths.
+fn path_args(args: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(obj) = args.as_object() else {
+        return out;
+    };
+    for (key, value) in obj {
+        let path_like = matches!(
+            key.as_str(),
+            "path" | "file_path" | "dir" | "root" | "folder"
+        ) || key.ends_with("_path")
+            || key == "paths";
+        if !path_like {
+            continue;
+        }
+        match value {
+            Value::String(s) if !s.is_empty() => out.push(s.clone()),
+            Value::Array(arr) => out.extend(
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Lexical containment: normalize separators and `.`/`..` components, then
+/// require the root as a prefix. Relative paths are rejected — the server's
+/// working directory is not Bacon's to assume. Case-insensitive on Windows.
+pub fn within(path: &str, root: &Path) -> bool {
+    let Some(normalized) = normalize(Path::new(path)) else {
+        return false;
+    };
+    let Some(root) = normalize(root) else {
+        return false;
+    };
+    normalized.starts_with(&root)
+}
+
+fn normalize(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if cfg!(windows) {
+        Some(PathBuf::from(out.to_string_lossy().to_lowercase()))
+    } else {
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn root() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from("C:\\Users\\me\\AppData\\Roaming\\Bacon")
+        } else {
+            PathBuf::from("/home/me/.config/Bacon")
+        }
+    }
+
+    #[test]
+    fn a_read_inside_the_data_dir_is_allowed() {
+        let dir = root();
+        let path = dir.join("sources").join("paper.pdf");
+        let args = json!({ "path": path.to_string_lossy() });
+        assert_eq!(decide("lean_pdf_read_text", &args, &dir), Decision::Allow);
+    }
+
+    #[test]
+    fn a_read_outside_the_data_dir_is_denied() {
+        let dir = root();
+        let outside = if cfg!(windows) {
+            "C:\\Windows\\system32\\config\\SAM"
+        } else {
+            "/etc/shadow"
+        };
+        let args = json!({ "path": outside });
+        assert!(matches!(
+            decide("lean_file_read", &args, &dir),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn traversal_out_of_the_data_dir_is_denied() {
+        let dir = root();
+        let sneaky = dir.join("sources").join("..").join("..").join("secret.txt");
+        let args = json!({ "path": sneaky.to_string_lossy() });
+        assert!(matches!(
+            decide("lean_file_read", &args, &dir),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn write_tools_are_denied_even_inside_the_data_dir() {
+        let dir = root();
+        let path = dir.join("note.md");
+        let args = json!({ "path": path.to_string_lossy(), "content": "x" });
+        assert!(matches!(
+            decide("lean_file_write", &args, &dir),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            decide("lean_shell_ro", &json!({"command": "ls"}), &dir),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn pathless_read_tools_are_allowed() {
+        assert_eq!(
+            decide("lean_cache_list", &json!({}), &root()),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn a_pathless_call_to_a_path_tool_is_denied() {
+        assert!(matches!(
+            decide("lean_analyze_workspace", &json!({}), &root()),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn relative_paths_are_denied() {
+        let args = json!({ "path": "sources/paper.pdf" });
+        assert!(matches!(
+            decide("lean_pdf_read_text", &args, &root()),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn arrays_of_paths_are_all_checked() {
+        let dir = root();
+        let inside = dir.join("a.txt").to_string_lossy().to_string();
+        let outside = if cfg!(windows) {
+            "C:\\elsewhere\\b.txt".to_string()
+        } else {
+            "/elsewhere/b.txt".to_string()
+        };
+        let args = json!({ "paths": [inside, outside] });
+        assert!(matches!(
+            decide("lean_file_read", &args, &dir),
+            Decision::Deny(_)
+        ));
+    }
+}

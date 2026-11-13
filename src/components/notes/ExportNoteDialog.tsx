@@ -1,0 +1,190 @@
+import { useState } from 'react';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import Dialog from '@/components/shared/Dialog';
+import { ipc } from '@/lib/ipc';
+import type { ExportCheck } from '@/lib/types';
+import { useNotesStore } from '@/stores/notesStore';
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface AltState {
+  alt: string;
+  busy: boolean;
+}
+
+export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
+  const note = useNotesStore((s) => s.currentNote)!;
+  const [checks, setChecks] = useState<ExportCheck[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [alts, setAlts] = useState<Record<number, AltState>>({});
+
+  const startWord = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const found = await ipc.preexportChecks(note.id);
+      if (found.length > 0) {
+        setChecks(found);
+      } else {
+        await writeWord();
+      }
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const draftAlt = async (index: number, src: string) => {
+    setAlts((prev) => ({ ...prev, [index]: { alt: '', busy: true } }));
+    try {
+      const draft = await ipc.draftAltText(src);
+      setAlts((prev) => ({ ...prev, [index]: { alt: draft.alt, busy: false } }));
+    } catch (e) {
+      setAlts((prev) => ({ ...prev, [index]: { alt: '', busy: false } }));
+      setMessage({ ok: false, text: String(e) });
+    }
+  };
+
+  const applyAlt = async (index: number, src: string) => {
+    const draft = alts[index];
+    if (!draft || !draft.alt.trim()) return;
+    const alt = draft.alt.trim().replace(/[[\]]/g, '');
+    const re = new RegExp(`!\\[[^\\]]*\\]\\(${escapeRegex(src)}\\)`);
+    const newBody = note.body_md.replace(re, `![${alt}](${src})`);
+    try {
+      const updated = await ipc.updateNote(note.id, null, newBody);
+      useNotesStore.setState({ currentNote: updated, dirty: false });
+      setAlts((prev) => {
+        const next = { ...prev };
+        delete next[index];
+        return next;
+      });
+      const found = await ipc.preexportChecks(note.id);
+      setChecks(found.length > 0 ? found : null);
+      setMessage({ ok: true, text: 'Alt text added.' });
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    }
+  };
+
+  const writeWord = async () => {
+    const dest = await save({
+      defaultPath: `${note.title || 'note'}.docx`,
+      filters: [{ name: 'Word document', extensions: ['docx'] }],
+    });
+    if (!dest) return;
+    setBusy(true);
+    try {
+      await ipc.exportNoteDocx(note.id, dest);
+      setMessage({ ok: true, text: `Exported to ${dest}` });
+      setChecks(null);
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const writeCsv = async () => {
+    const dir = await open({ directory: true, multiple: false });
+    if (!dir || typeof dir !== 'string') return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const paths = await ipc.exportNoteCsv(note.id, dir);
+      setMessage({ ok: true, text: `Exported ${paths.length} table(s) to ${dir}` });
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog title="Export note" onClose={onClose}>
+      {checks === null ? (
+        <>
+          <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
+            Export is deterministic — the same note always produces the same file. No model is
+            involved.
+          </p>
+          <div className="form-actions" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+            <button className="primary-btn" onClick={() => void startWord()} disabled={busy}>
+              Word (.docx)
+            </button>
+            <button className="ghost-btn" onClick={() => void writeCsv()} disabled={busy}>
+              Tables as CSV (one file per table)
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
+            Accessibility findings — fix them in the note, or export anyway:
+          </p>
+          <ul style={{ fontSize: '0.82rem', margin: '0 0 0.75rem', paddingLeft: '1.2rem' }}>
+            {checks.map((c, i) => (
+              <li key={i} style={{ marginBottom: '0.4rem' }}>
+                {c.line > 0 ? `Line ${c.line}: ` : ''}
+                {c.message}
+                {c.kind === 'image_alt' && c.image_src && (
+                  <div style={{ marginTop: '0.25rem' }}>
+                    {alts[i]?.alt ? (
+                      <div className="field-row" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontStyle: 'italic' }}>“{alts[i].alt}”</span>
+                        <button
+                          className="ghost-btn"
+                          onClick={() => void applyAlt(i, c.image_src!)}
+                        >
+                          Use
+                        </button>
+                        <button
+                          className="ghost-btn"
+                          onClick={() =>
+                            setAlts((prev) => {
+                              const next = { ...prev };
+                              delete next[i];
+                              return next;
+                            })
+                          }
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="ghost-btn"
+                        disabled={alts[i]?.busy}
+                        onClick={() => void draftAlt(i, c.image_src!)}
+                      >
+                        {alts[i]?.busy ? 'Drafting…' : 'Draft alt text'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="form-actions">
+            <button className="primary-btn" onClick={() => void writeWord()} disabled={busy}>
+              Export anyway
+            </button>
+            <button className="ghost-btn" data-close onClick={() => setChecks(null)}>
+              Back
+            </button>
+          </div>
+        </>
+      )}
+      {message && <p className={message.ok ? 'form-ok' : 'form-error'}>{message.text}</p>}
+      <div className="form-actions">
+        <button className="ghost-btn" data-close onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Dialog>
+  );
+}

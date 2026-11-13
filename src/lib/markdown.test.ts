@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyStyleToLine,
+  stripBlockPrefix,
+  styleAtLine,
+  toggleListPrefix,
+  wordCount,
+} from './markdown';
+
+describe('styleAtLine', () => {
+  it('detects heading levels', () => {
+    expect(styleAtLine('# Title\nbody', 0)).toEqual({ kind: 'heading', level: 1 });
+    expect(styleAtLine('### Deep\nbody', 0)).toEqual({ kind: 'heading', level: 3 });
+  });
+
+  it('detects quotes, lists and body', () => {
+    expect(styleAtLine('> quoted', 0)).toEqual({ kind: 'quote' });
+    expect(styleAtLine('- item', 0)).toEqual({ kind: 'list', ordered: false });
+    expect(styleAtLine('2. item', 0)).toEqual({ kind: 'list', ordered: true });
+    expect(styleAtLine('plain', 0)).toEqual({ kind: 'body' });
+  });
+
+  it('tracks fenced code across lines', () => {
+    const text = 'before\n```js\ncode();\n```\nafter';
+    expect(styleAtLine(text, 0)).toEqual({ kind: 'body' });
+    expect(styleAtLine(text, 1)).toEqual({ kind: 'code' });
+    expect(styleAtLine(text, 2)).toEqual({ kind: 'code' });
+    expect(styleAtLine(text, 3)).toEqual({ kind: 'code' });
+    expect(styleAtLine(text, 4)).toEqual({ kind: 'body' });
+  });
+
+  it('does not treat a heading inside a fence as a heading', () => {
+    const text = '```\n# not a heading\n```';
+    expect(styleAtLine(text, 1)).toEqual({ kind: 'code' });
+  });
+});
+
+describe('applyStyleToLine', () => {
+  it('replaces one block style with another', () => {
+    expect(applyStyleToLine('## Old heading', { kind: 'quote' })).toBe('> Old heading');
+    expect(applyStyleToLine('> quoted', { kind: 'heading', level: 2 })).toBe('## quoted');
+    expect(applyStyleToLine('- item', { kind: 'body' })).toBe('item');
+    expect(applyStyleToLine('text', { kind: 'list', ordered: true })).toBe('1. text');
+  });
+});
+
+describe('stripBlockPrefix', () => {
+  it('strips every block marker', () => {
+    expect(stripBlockPrefix('### heading')).toBe('heading');
+    expect(stripBlockPrefix('> quote')).toBe('quote');
+    expect(stripBlockPrefix('- bullet')).toBe('bullet');
+    expect(stripBlockPrefix('12. ordered')).toBe('ordered');
+  });
+});
+
+describe('toggleListPrefix', () => {
+  it('adds bullets to plain lines', () => {
+    expect(toggleListPrefix(['a', 'b'], false)).toEqual(['- a', '- b']);
+  });
+
+  it('removes bullets when every line has one', () => {
+    expect(toggleListPrefix(['- a', '- b'], false)).toEqual(['a', 'b']);
+  });
+
+  it('numbers ordered lists sequentially', () => {
+    expect(toggleListPrefix(['a', 'b', 'c'], true)).toEqual(['1. a', '2. b', '3. c']);
+  });
+});
+
+describe('wordCount', () => {
+  it('counts words, not markdown punctuation', () => {
+    expect(wordCount('# Hello **world**')).toBe(2);
+    expect(wordCount('')).toBe(0);
+  });
+
+  it('ignores fenced code blocks', () => {
+    expect(wordCount('one two\n```\nthree four five\n```\nsix')).toBe(3);
+  });
+});

@@ -1,0 +1,77 @@
+[package]
+name = "bacon"
+version = "0.1.0"
+description = "AI-enabled markdown notebook client of the BigTiny V2 engine"
+authors = ["Adam Zolkover"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "bacon_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "5"
+rand = "0.8"
+futures-util = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+base64 = "0.22"
+regex = "1"
+csv = "1"
+# Model download verification (models/download.rs, lifted from Kitty).
+sha2 = "0.10"
+sysinfo = "0.32"
+bytes = "1"
+# The BigTiny V2 client crate: discovery, app registration and SSE framing.
+# Needed on both targets; desktop attaches to the shared daemon, Android
+# registers over the loopback boundary of its in-process host.
+bigtiny2-client = { path = "../../Kitty/BigTinyV2/client" }
+bigtiny2-protocol = { path = "../../Kitty/BigTinyV2/protocol" }
+# The document library split out of kitty-tools: Word write, PDF/Excel/text
+# extraction. Linked directly (no MCP machinery); changes to it are made in
+# the Kitty repo and must be additive.
+kitty-doc = { path = "../../Kitty/plugins/kitty-doc" }
+# Web-page import: HTML parsing for the article extractor (same crate and
+# version kitty-web uses).
+scraper = "0.24"
+# HTML -> markdown for formatting-preserving imports (headings, emphasis,
+# lists, links, tables, code).
+htmd = "0.1"
+# Exact pin: on Android the engine links into this binary and both must share
+# one libsqlite3-sys. The engine resolves sqlx 0.8.6 / libsqlite3-sys 0.30.1.
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "chrono", "migrate", "macros"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# keyring 3.x has no Android backend and silently degrades to an in-memory
+# mock there; keeping it out of that target's graph entirely is what stops
+# the mock coming back. Android secrets go through src/android/secrets.rs.
+keyring = { version = "3", features = ["windows-native"] }
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+bigtiny2_daemon = { path = "../../Kitty/BigTinyV2/daemon", features = ["litert-embed"] }
+
+[dev-dependencies]
+tempfile = "3"
+mockito = "1"
+
+# `panic` stays at `unwind`: on Android the engine and its MCP servers link
+# into this binary and rely on per-call panic isolation.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

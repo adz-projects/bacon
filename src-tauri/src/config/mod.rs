@@ -1,0 +1,280 @@
+//! App config: `%APPDATA%/Bacon/config.json` on Windows, the app-private data
+//! dir on Android. Settings only — never secrets (those live in the secret
+//! store, see `config::providers`).
+//!
+//! Every save is atomic (tmp file + rename) and fires `config://changed` so
+//! every window rebases. Writes go through `patched` (RFC 7396 merge patch
+//! where an explicit `null` clears a field), never a whole-config snapshot.
+
+pub mod providers;
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::providers::ProviderProfile;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilingConfig {
+    /// Below this confidence the note stays in To Be Filed with the
+    /// suggestion shown (filing rule 3).
+    pub confidence_threshold: f32,
+    /// Cap on model-added tags per note (filing rule 4).
+    pub max_new_tags: u32,
+}
+
+impl Default for FilingConfig {
+    fn default() -> Self {
+        Self {
+            confidence_threshold: 0.7,
+            max_new_tags: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub providers: Vec<ProviderProfile>,
+    pub active_provider_id: Option<String>,
+    pub needs_default_provider: bool,
+    /// `dark` | `light` | `system`.
+    pub theme: String,
+    /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
+    pub ask_shortcut: String,
+    /// Engine launch override (Advanced settings). `None` = bundled binary,
+    /// then the dev fallback.
+    pub bigtiny_command: Option<String>,
+    pub bigtiny_args: Option<Vec<String>>,
+    pub setup_completed: bool,
+    /// The read-only kitty-tools MCP row (Advanced settings toggle).
+    pub kitty_tools_enabled: bool,
+    pub filing: FilingConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            active_provider_id: None,
+            needs_default_provider: true,
+            theme: "dark".to_string(),
+            ask_shortcut: "Ctrl+K".to_string(),
+            bigtiny_command: None,
+            bigtiny_args: None,
+            setup_completed: false,
+            kitty_tools_enabled: true,
+            filing: FilingConfig::default(),
+        }
+    }
+}
+
+/// Set once on Android from the Tauri-provided app data dir; desktop resolves
+/// through `dirs::config_dir()`.
+static APP_DIRS: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn init_app_dir(dir: PathBuf) {
+    let _ = APP_DIRS.set(dir);
+}
+
+pub fn app_base_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = APP_DIRS.get() {
+        return Ok(dir.clone());
+    }
+    dirs::config_dir().ok_or_else(|| "no config directory available".to_string())
+}
+
+pub fn config_dir() -> Result<PathBuf, String> {
+    Ok(app_base_dir()?.join("Bacon"))
+}
+
+/// The notes database lives beside the config (spec: `%APPDATA%/Bacon/bacon.db`).
+pub fn db_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("bacon.db"))
+}
+
+pub fn config_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("config.json"))
+}
+
+/// Load with recovery: a corrupt file is backed up to `config.json.corrupt-<ts>`
+/// and defaults are used, so a bad write can never brick startup.
+pub fn load_with_recovery() -> (Config, bool) {
+    let Ok(path) = config_path() else {
+        return (Config::default(), false);
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Config>(&text) {
+            Ok(cfg) => (cfg, false),
+            Err(e) => {
+                tracing::warn!("config.json is corrupt ({e}); backing it up and using defaults");
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                let backup = path.with_file_name(format!("config.json.corrupt-{stamp}"));
+                let _ = std::fs::rename(&path, backup);
+                (Config::default(), true)
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), false),
+        Err(e) => {
+            tracing::warn!("could not read config.json ({e}); using defaults");
+            (Config::default(), false)
+        }
+    }
+}
+
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+type SavedHook = Box<dyn Fn() + Send + Sync>;
+static ON_SAVED: OnceLock<SavedHook> = OnceLock::new();
+
+/// Register the callback fired after every successful save (lib.rs wires it
+/// to emit `config://changed`).
+pub fn on_saved(hook: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_SAVED.set(Box::new(hook));
+}
+
+pub fn save(cfg: &Config) -> Result<(), String> {
+    let _guard = SAVE_LOCK.lock().unwrap();
+    let path = config_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut file =
+            std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(hook) = ON_SAVED.get() {
+        hook();
+    }
+    Ok(())
+}
+
+/// RFC 7396 merge patch, except an explicit `null` *sets* null (clears an
+/// optional setting) rather than reverting it to the default.
+pub fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (target, patch) {
+        (serde_json::Value::Object(t), serde_json::Value::Object(p)) => {
+            for (key, value) in p {
+                merge_patch(
+                    t.entry(key.clone()).or_insert(serde_json::Value::Null),
+                    value,
+                );
+            }
+        }
+        (t, p) => *t = p.clone(),
+    }
+}
+
+/// Apply a merge patch to the current config and return the result.
+pub fn patched(current: &Config, patch: &serde_json::Value) -> Result<Config, String> {
+    let mut value = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    merge_patch(&mut value, patch);
+    serde_json::from_value(value).map_err(|e| format!("invalid settings: {e}"))
+}
+
+/// The daemon launch pair to use when Bacon is the first app to spawn one.
+/// Order: the `src-tauri/binaries` copy (dev — the LiteRT DLLs sit beside
+/// it), the bundled binary next to the executable (release), then `cargo run`
+/// against the Kitty checkout. A real binary takes no arguments; only the
+/// cargo fallback carries the manifest args.
+///
+/// The binaries-dir copy is checked FIRST on purpose: `tauri dev` also drops
+/// the externalBin exe next to the debug executable, but without its DLLs —
+/// spawning that copy dies instantly with STATUS_DLL_NOT_FOUND.
+pub fn default_bigtiny_launch() -> (String, Vec<String>) {
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join("bigtiny2-daemon-x86_64-pc-windows-msvc.exe");
+    if dev.exists() {
+        return (dev.to_string_lossy().into_owned(), Vec::new());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("bigtiny2-daemon.exe");
+            if bundled.exists() {
+                return (bundled.to_string_lossy().into_owned(), Vec::new());
+            }
+        }
+    }
+    let manifest =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Kitty/BigTinyV2/daemon/Cargo.toml");
+    (
+        "cargo".to_string(),
+        vec![
+            "run".to_string(),
+            "--manifest-path".to_string(),
+            manifest.to_string_lossy().into_owned(),
+            "--bin".to_string(),
+            "bigtiny2-daemon".to_string(),
+            "--".to_string(),
+        ],
+    )
+}
+
+/// The bundled kitty-tools executable for the read-only MCP row (dev falls
+/// back to the copy in `src-tauri/binaries`).
+pub fn bundled_kitty_tools_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("kitty-tools.exe");
+            if bundled.exists() {
+                return Some(bundled);
+            }
+        }
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join("kitty-tools-x86_64-pc-windows-msvc.exe");
+    dev.exists().then_some(dev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn merge_patch_sets_only_named_fields() {
+        let mut cfg = json!({"theme": "dark", "ask_shortcut": "Ctrl+K"});
+        merge_patch(&mut cfg, &json!({"theme": "light"}));
+        assert_eq!(cfg["theme"], "light");
+        assert_eq!(cfg["ask_shortcut"], "Ctrl+K");
+    }
+
+    #[test]
+    fn explicit_null_clears_a_field() {
+        let mut cfg = json!({"active_provider_id": "p1"});
+        merge_patch(&mut cfg, &json!({"active_provider_id": null}));
+        assert!(cfg["active_provider_id"].is_null());
+    }
+
+    #[test]
+    fn patched_round_trips_through_config() {
+        let cfg = Config::default();
+        let out = patched(
+            &cfg,
+            &json!({"theme": "light", "filing": {"max_new_tags": 5}}),
+        )
+        .unwrap();
+        assert_eq!(out.theme, "light");
+        assert_eq!(out.filing.max_new_tags, 5);
+        assert_eq!(out.filing.confidence_threshold, 0.7);
+    }
+
+    #[test]
+    fn unknown_fields_are_dropped_not_fatal() {
+        let cfg: Config = serde_json::from_value(json!({"retired_setting": 1})).unwrap();
+        assert_eq!(cfg.theme, "dark");
+    }
+}

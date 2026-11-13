@@ -1,0 +1,347 @@
+//! Retrieval is Bacon's: keyword (FTS5) plus vector search over notes and
+//! sources, combined with reciprocal rank fusion. The chosen chunks go into
+//! the model message with their stable ids; citations are those ids echoed
+//! back (resolved in phase 6).
+
+use serde::Serialize;
+use sqlx::SqlitePool;
+
+use super::vectors;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub chunk_id: String,
+    pub note_id: Option<String>,
+    pub source_id: Option<String>,
+    pub title: String,
+    pub folder_id: String,
+    pub text: String,
+    pub page: Option<i64>,
+    pub read_by: String,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    /// False when the engine has no embedding model (503) — keyword results
+    /// are still returned; this is a normal state, not an error.
+    pub embedding_available: bool,
+    pub embedding_model: Option<String>,
+}
+
+/// The folder and all its descendants.
+pub async fn folder_subtree(pool: &SqlitePool, folder_id: &str) -> Result<Vec<String>, String> {
+    let rows = sqlx::query_scalar::<_, String>(
+        "WITH RECURSIVE subtree AS (
+             SELECT id FROM folders WHERE id = ?
+             UNION ALL
+             SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+         )
+         SELECT id FROM subtree",
+    )
+    .bind(folder_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+/// FTS5 wants quoted tokens; raw user input can contain match-syntax
+/// characters that would error or silently change the query.
+pub fn sanitize_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|token| {
+            let cleaned: String = token.chars().filter(|c| *c != '"').collect();
+            format!("\"{cleaned}\"")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Keyword hits, best first. `scope` restricts to a folder subtree.
+pub async fn keyword(
+    pool: &SqlitePool,
+    query: &str,
+    scope: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let match_query = sanitize_query(query);
+    if match_query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<i64>,
+            String,
+            String,
+            String,
+            f64,
+        ),
+    >(
+        "SELECT c.id, c.note_id, c.source_id, c.text, c.page, c.read_by,
+                COALESCE(n.title, s.title, ''), COALESCE(n.folder_id, s.folder_id, ''),
+                bm25(chunks_fts) AS rank
+         FROM chunks_fts
+         JOIN chunks c ON c.rowid = chunks_fts.rowid
+         LEFT JOIN notes n ON n.id = c.note_id
+         LEFT JOIN sources s ON s.id = c.source_id
+         WHERE chunks_fts MATCH ?
+         ORDER BY rank
+         LIMIT ?",
+    )
+    .bind(&match_query)
+    .bind((limit * 4) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("search failed: {e}"))?;
+
+    let mut hits = Vec::new();
+    for (chunk_id, note_id, source_id, text, page, read_by, title, folder_id, _rank) in rows {
+        if let Some(scope) = scope {
+            if !scope.contains(&folder_id) {
+                continue;
+            }
+        }
+        hits.push(SearchHit {
+            chunk_id,
+            note_id,
+            source_id,
+            title,
+            folder_id,
+            text,
+            page,
+            read_by,
+            score: 0.0,
+        });
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+/// Vector hits, best first, for one model. `scope` restricts to a folder
+/// subtree. Brute-force cosine scan (v1).
+pub async fn vector(
+    pool: &SqlitePool,
+    query_vector: &[f32],
+    model: &str,
+    scope: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let all = vectors::vectors_for_model(pool, model).await?;
+    let mut scored: Vec<(f32, String)> = all
+        .iter()
+        .map(|(id, v)| (vectors::cosine(query_vector, v), id.clone()))
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut hits = Vec::new();
+    for (score, chunk_id) in scored.into_iter().take(limit * 4) {
+        let Some(row) = chunk_row(pool, &chunk_id).await? else {
+            continue;
+        };
+        if let Some(scope) = scope {
+            if !scope.contains(&row.folder_id) {
+                continue;
+            }
+        }
+        hits.push(SearchHit { score, ..row });
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+async fn chunk_row(pool: &SqlitePool, chunk_id: &str) -> Result<Option<SearchHit>, String> {
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<i64>,
+            String,
+            String,
+            String,
+        ),
+    >(
+        "SELECT c.id, c.note_id, c.source_id, c.text, c.page, c.read_by,
+                COALESCE(n.title, s.title, ''), COALESCE(n.folder_id, s.folder_id, '')
+         FROM chunks c
+         LEFT JOIN notes n ON n.id = c.note_id
+         LEFT JOIN sources s ON s.id = c.source_id
+         WHERE c.id = ?",
+    )
+    .bind(chunk_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(
+        |(chunk_id, note_id, source_id, text, page, read_by, title, folder_id)| SearchHit {
+            chunk_id,
+            note_id,
+            source_id,
+            title,
+            folder_id,
+            text,
+            page,
+            read_by,
+            score: 0.0,
+        },
+    ))
+}
+
+/// Reciprocal rank fusion over the two ranked lists (k = 60). A chunk found
+/// by both ranks above either alone.
+pub fn fuse(
+    keyword_hits: Vec<SearchHit>,
+    vector_hits: Vec<SearchHit>,
+    limit: usize,
+) -> Vec<SearchHit> {
+    const K: f32 = 60.0;
+    let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+    let mut by_id: std::collections::HashMap<String, SearchHit> = std::collections::HashMap::new();
+    for (rank, hit) in keyword_hits.into_iter().enumerate() {
+        *scores.entry(hit.chunk_id.clone()).or_insert(0.0) += 1.0 / (K + rank as f32 + 1.0);
+        by_id.entry(hit.chunk_id.clone()).or_insert(hit);
+    }
+    for (rank, hit) in vector_hits.into_iter().enumerate() {
+        *scores.entry(hit.chunk_id.clone()).or_insert(0.0) += 1.0 / (K + rank as f32 + 1.0);
+        by_id.entry(hit.chunk_id.clone()).or_insert(hit);
+    }
+    let mut fused: Vec<SearchHit> = by_id
+        .into_values()
+        .map(|mut hit| {
+            hit.score = scores.get(&hit.chunk_id).copied().unwrap_or(0.0);
+            hit
+        })
+        .collect();
+    fused.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    fused.truncate(limit);
+    fused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{chunks, folders, notes, test_pool};
+
+    fn hit(id: &str) -> SearchHit {
+        SearchHit {
+            chunk_id: id.to_string(),
+            note_id: None,
+            source_id: None,
+            title: String::new(),
+            folder_id: String::new(),
+            text: String::new(),
+            page: None,
+            read_by: "text".to_string(),
+            score: 0.0,
+        }
+    }
+
+    #[test]
+    fn fusion_rewards_chunks_found_by_both() {
+        let kw = vec![hit("a"), hit("b")];
+        let vec = vec![hit("b"), hit("c")];
+        let fused = fuse(kw, vec, 10);
+        assert_eq!(fused[0].chunk_id, "b");
+        assert_eq!(fused.len(), 3);
+    }
+
+    #[test]
+    fn query_sanitization_neutralizes_fts_syntax() {
+        assert_eq!(sanitize_query("fox OR dog"), "\"fox\" \"OR\" \"dog\"");
+        assert_eq!(sanitize_query("a\"b"), "\"ab\"");
+        assert_eq!(sanitize_query("  "), "");
+    }
+
+    #[tokio::test]
+    async fn keyword_search_respects_folder_scope() {
+        let pool = test_pool().await;
+        let a = folders::create_folder(&pool, "A", None).await.unwrap();
+        let b = folders::create_folder(&pool, "B", None).await.unwrap();
+        let na = notes::create_note(&pool, Some(&a.id), "in a")
+            .await
+            .unwrap();
+        let nb = notes::create_note(&pool, Some(&b.id), "in b")
+            .await
+            .unwrap();
+        notes::update(&pool, &na.id, None, Some("zebra crossing"))
+            .await
+            .unwrap();
+        notes::update(&pool, &nb.id, None, Some("zebra crossing"))
+            .await
+            .unwrap();
+        chunks::reindex_note(&pool, &na.id).await.unwrap();
+        chunks::reindex_note(&pool, &nb.id).await.unwrap();
+
+        let all = keyword(&pool, "zebra", None, 10).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let scoped = keyword(&pool, "zebra", Some(std::slice::from_ref(&a.id)), 10)
+            .await
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].note_id.as_deref(), Some(na.id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn subtree_includes_descendants() {
+        let pool = test_pool().await;
+        let root = folders::create_folder(&pool, "Root", None).await.unwrap();
+        let child = folders::create_folder(&pool, "Child", Some(&root.id))
+            .await
+            .unwrap();
+        let grand = folders::create_folder(&pool, "Grand", Some(&child.id))
+            .await
+            .unwrap();
+        let other = folders::create_folder(&pool, "Other", None).await.unwrap();
+        let subtree = folder_subtree(&pool, &root.id).await.unwrap();
+        assert!(subtree.contains(&root.id));
+        assert!(subtree.contains(&child.id));
+        assert!(subtree.contains(&grand.id));
+        assert!(!subtree.contains(&other.id));
+    }
+
+    #[tokio::test]
+    async fn vector_search_ranks_by_cosine() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        let para_a = "alpha ".repeat(200);
+        let para_b = "beta ".repeat(200);
+        notes::update(
+            &pool,
+            &note.id,
+            None,
+            Some(&format!("{para_a}\n\n{para_b}")),
+        )
+        .await
+        .unwrap();
+        chunks::reindex_note(&pool, &note.id).await.unwrap();
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM chunks ORDER BY ordinal")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        vectors::store_batch(&pool, &ids, &[vec![1.0, 0.0], vec![0.0, 1.0]], "m", 2)
+            .await
+            .unwrap();
+        let hits = vector(&pool, &[0.9, 0.1], "m", None, 10).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].chunk_id, ids[0]);
+    }
+}

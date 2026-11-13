@@ -1,0 +1,208 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  ApprovalDecided,
+  AltDraft,
+  AskContext,
+  AskDone,
+  Citation,
+  CommentDone,
+  Config,
+  Conversation,
+  DownloadProgress,
+  EmbeddingStatus,
+  EngineInfo,
+  ExportCheck,
+  FilingEntry,
+  FilingFiledEvent,
+  FilingOutcome,
+  FilingSuggestion,
+  Folder,
+  HistoryMessage,
+  ImportResult,
+  IndexStatus,
+  McpServer,
+  Note,
+  NoteSummary,
+  ProviderProfile,
+  ProviderView,
+  SearchResponse,
+  Source,
+  StackStatus,
+  StartupPhase,
+  Tag,
+  ThreadView,
+  Version,
+  VersionMeta,
+  VisionResult,
+} from './types';
+
+export const ipc = {
+  getConfig: () => invoke<Config>('get_config'),
+  patchConfig: (patch: Record<string, unknown>) => invoke<Config>('patch_config', { patch }),
+  getConfigRecovered: () => invoke<boolean>('get_config_recovered'),
+
+  listProviders: () => invoke<ProviderView[]>('list_providers'),
+  upsertProvider: (profile: ProviderProfile, secret: string | null) =>
+    invoke<ProviderView>('upsert_provider', { profile, secret }),
+  duplicateProvider: (id: string) => invoke<ProviderView>('duplicate_provider', { id }),
+  deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
+  setDefaultProvider: (id: string) => invoke<void>('set_default_provider', { id }),
+  testProviderConnection: (id: string) => invoke<string>('test_provider_connection', { id }),
+  testProviderDraft: (profile: ProviderProfile, secret: string | null) =>
+    invoke<string>('test_provider_draft', { profile, secret }),
+  discoverProviderModels: (baseUrl: string, providerId: string | null) =>
+    invoke<string[]>('discover_provider_models', { baseUrl, providerId }),
+
+  listMcpServers: () => invoke<McpServer[]>('list_mcp_servers'),
+  addMcpServer: (spec: Record<string, unknown>) => invoke<string>('add_mcp_server', { spec }),
+  updateMcpServer: (id: string, patch: Record<string, unknown>) =>
+    invoke<void>('update_mcp_server', { id, patch }),
+  deleteMcpServer: (id: string) => invoke<void>('delete_mcp_server', { id }),
+  setMcpServerEnabled: (id: string, enabled: boolean) =>
+    invoke<void>('set_mcp_server_enabled', { id, enabled }),
+  connectMcpServer: (id: string) => invoke<void>('connect_mcp_server', { id }),
+  getKittyToolsEnabled: () => invoke<boolean>('get_kitty_tools_enabled'),
+  setKittyToolsEnabled: (enabled: boolean) => invoke<void>('set_kitty_tools_enabled', { enabled }),
+
+  getStackStatus: () => invoke<StackStatus>('get_stack_status'),
+  getStartupPhase: () => invoke<StartupPhase>('get_startup_phase'),
+  getEngineInfo: () => invoke<EngineInfo>('get_engine_info'),
+  restartBackend: (force: boolean) => invoke<unknown>('restart_backend', { force }),
+
+  listFolders: () => invoke<Folder[]>('list_folders'),
+  createFolder: (name: string, parentId: string | null) =>
+    invoke<Folder>('create_folder', { name, parentId }),
+  renameFolder: (id: string, name: string) => invoke<void>('rename_folder', { id, name }),
+  moveFolder: (id: string, parentId: string | null) =>
+    invoke<void>('move_folder', { id, parentId }),
+  deleteFolder: (id: string) => invoke<void>('delete_folder', { id }),
+
+  listNotes: (folderId: string | null, tagId: string | null) =>
+    invoke<NoteSummary[]>('list_notes', { folderId, tagId }),
+  createNote: (folderId: string | null, title: string | null) =>
+    invoke<Note>('create_note', { folderId, title }),
+  getNote: (id: string) => invoke<Note>('get_note', { id }),
+  updateNote: (id: string, title: string | null, bodyMd: string | null) =>
+    invoke<Note>('update_note', { id, title, bodyMd }),
+  deleteNote: (id: string) => invoke<void>('delete_note', { id }),
+  moveNote: (id: string, folderId: string) => invoke<Note>('move_note', { id, folderId }),
+
+  listTags: () => invoke<Tag[]>('list_tags'),
+  createTag: (name: string) => invoke<Tag>('create_tag', { name }),
+  renameTag: (id: string, name: string) => invoke<void>('rename_tag', { id, name }),
+  deleteTag: (id: string) => invoke<void>('delete_tag', { id }),
+  tagsForNote: (noteId: string) => invoke<Tag[]>('tags_for_note', { noteId }),
+  setNoteTags: (noteId: string, tagIds: string[]) =>
+    invoke<void>('set_note_tags', { noteId, tagIds }),
+
+  listVersions: (noteId: string) => invoke<VersionMeta[]>('list_versions', { noteId }),
+  getVersion: (versionId: string) => invoke<Version>('get_version', { versionId }),
+  restoreVersion: (noteId: string, versionId: string) =>
+    invoke<Note>('restore_version', { noteId, versionId }),
+  snapshotNote: (noteId: string) => invoke<boolean>('snapshot_note', { noteId }),
+
+  listFilingLog: (noteId: string | null) => invoke<FilingEntry[]>('list_filing_log', { noteId }),
+  undoFiling: (entryId: string) => invoke<void>('undo_filing', { entryId }),
+
+  search: (query: string, folderId: string | null, limit: number | null) =>
+    invoke<SearchResponse>('search', { query, folderId, limit }),
+  rebuildIndex: () => invoke<void>('rebuild_index'),
+  indexStatus: () => invoke<IndexStatus>('index_status'),
+  embeddingStatus: () => invoke<EmbeddingStatus>('embedding_status'),
+  downloadEmbeddingModel: () => invoke<string>('download_embedding_model'),
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
+
+  importFiles: (folderId: string, paths: string[]) =>
+    invoke<ImportResult[]>('import_files', { folderId, paths }),
+  importWeb: (folderId: string, url: string) =>
+    invoke<ImportResult>('import_web', { folderId, url }),
+  importText: (folderId: string, title: string, text: string) =>
+    invoke<ImportResult>('import_text', { folderId, title, text }),
+  listSources: (folderId: string | null) => invoke<Source[]>('list_sources', { folderId }),
+  getSource: (id: string) => invoke<Source>('get_source', { id }),
+  sourceText: (id: string) => invoke<string>('source_text', { id }),
+  moveSource: (id: string, folderId: string) => invoke<Source>('move_source', { id, folderId }),
+  deleteSource: (id: string) => invoke<void>('delete_source', { id }),
+
+  preexportChecks: (noteId: string) => invoke<ExportCheck[]>('preexport_checks', { noteId }),
+  exportNoteDocx: (noteId: string, dest: string) =>
+    invoke<void>('export_note_docx', { noteId, dest }),
+  exportNoteCsv: (noteId: string, destDir: string) =>
+    invoke<string[]>('export_note_csv', { noteId, destDir }),
+  exportFolderCsv: (folderId: string, dest: string) =>
+    invoke<void>('export_folder_csv', { folderId, dest }),
+  exportSourceText: (sourceId: string, dest: string) =>
+    invoke<void>('export_source_text', { sourceId, dest }),
+
+  listThreads: (noteId: string) => invoke<ThreadView[]>('list_threads', { noteId }),
+  createThread: (noteId: string, start: number, end: number, quote: string) =>
+    invoke<ThreadView>('create_thread', { noteId, start, end, quote }),
+  threadHistory: (threadId: string) => invoke<HistoryMessage[]>('thread_history', { threadId }),
+  sendComment: (threadId: string, message: string) =>
+    invoke<void>('send_comment', { threadId, message }),
+  acceptSuggestion: (suggestionId: string) => invoke<Note>('accept_suggestion', { suggestionId }),
+  rejectSuggestion: (suggestionId: string) => invoke<void>('reject_suggestion', { suggestionId }),
+
+  askContext: () => invoke<AskContext>('ask_context'),
+  startConversation: (scopeFolderId: string | null, title: string | null) =>
+    invoke<Conversation>('start_conversation', { scopeFolderId, title }),
+  listConversations: (scopeFolderId: string | null) =>
+    invoke<Conversation[]>('list_conversations', { scopeFolderId }),
+  conversationHistory: (conversationId: string) =>
+    invoke<HistoryMessage[]>('conversation_history', { conversationId }),
+  askSend: (conversationId: string, question: string) =>
+    invoke<void>('ask_send', { conversationId, question }),
+  compileSend: (conversationId: string, itemIds: string[]) =>
+    invoke<void>('compile_send', { conversationId, itemIds }),
+  saveAnswer: (title: string, body: string, folderId: string | null) =>
+    invoke<Note>('save_answer', { title, body, folderId }),
+  chunkText: (chunkId: string) => invoke<string>('chunk_text', { chunkId }),
+
+  maybeFileNote: (noteId: string) => invoke<FilingOutcome>('maybe_file_note', { noteId }),
+  listFilingSuggestions: (noteId: string | null) =>
+    invoke<FilingSuggestion[]>('list_filing_suggestions', { noteId }),
+  approveFilingSuggestion: (id: string) =>
+    invoke<FilingOutcome>('approve_filing_suggestion', { id }),
+  dismissFilingSuggestion: (id: string) => invoke<void>('dismiss_filing_suggestion', { id }),
+
+  readSourceVision: (sourceId: string, pageCap: number) =>
+    invoke<VisionResult>('read_source_vision', { sourceId, pageCap }),
+  draftAltText: (src: string) => invoke<AltDraft>('draft_alt_text', { src }),
+};
+
+export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('config://changed', () => cb());
+export const onStackStatus = (cb: (s: StackStatus) => void): Promise<UnlistenFn> =>
+  listen<StackStatus>('stack://status', (e) => cb(e.payload));
+export const onStartupPhase = (cb: (p: StartupPhase) => void): Promise<UnlistenFn> =>
+  listen<StartupPhase>('stack://startup-phase', (e) => cb(e.payload));
+export const onEngineRestartState = (cb: (s: unknown) => void): Promise<UnlistenFn> =>
+  listen('engine://restart-state', (e) => cb(e.payload));
+export const onApprovalDecided = (cb: (a: ApprovalDecided) => void): Promise<UnlistenFn> =>
+  listen<ApprovalDecided>('approval://decided', (e) => cb(e.payload));
+export const onDbChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('db://changed', () => cb());
+export const onModelsProgress = (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>
+  listen<DownloadProgress>('models://progress', (e) => cb(e.payload));
+export const onModelsReady = (cb: (p: { path: string }) => void): Promise<UnlistenFn> =>
+  listen<{ path: string }>('models://ready', (e) => cb(e.payload));
+export const onIndexDone = (cb: (p: unknown) => void): Promise<UnlistenFn> =>
+  listen('index://done', (e) => cb(e.payload));
+export const onCommentDelta = (
+  cb: (p: { thread_id: string; text: string }) => void
+): Promise<UnlistenFn> =>
+  listen<{ thread_id: string; text: string }>('comment://delta', (e) => cb(e.payload));
+export const onCommentDone = (cb: (p: CommentDone) => void): Promise<UnlistenFn> =>
+  listen<CommentDone>('comment://done', (e) => cb(e.payload));
+export const onAskDelta = (
+  cb: (p: { conversation_id: string; text: string }) => void
+): Promise<UnlistenFn> =>
+  listen<{ conversation_id: string; text: string }>('ask://delta', (e) => cb(e.payload));
+export const onAskDone = (cb: (p: AskDone) => void): Promise<UnlistenFn> =>
+  listen<AskDone>('ask://done', (e) => cb(e.payload));
+export const onFilingFiled = (cb: (p: FilingFiledEvent) => void): Promise<UnlistenFn> =>
+  listen<FilingFiledEvent>('filing://filed', (e) => cb(e.payload));
+export const onFilingChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('filing://changed', () => cb());
+export type { Citation };

@@ -1,0 +1,186 @@
+//! Bacon: app setup, plugin registration, the command surface.
+
+#[cfg(target_os = "android")]
+mod android;
+mod approvals;
+mod bigtiny;
+mod commands;
+mod config;
+mod db;
+mod export;
+mod filing;
+mod import;
+mod lifecycle;
+mod models;
+mod state;
+mod util;
+mod windows;
+
+use tauri::{Emitter, Manager};
+
+use state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "bacon_lib=info,warn".into()),
+        )
+        .init();
+
+    let (cfg, recovered) = config::load_with_recovery();
+
+    let builder = tauri::Builder::default();
+
+    // Single instance first: a second launch focuses the running window
+    // rather than racing it for the engine identity.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(window) = app.get_webview_window(windows::MAIN) {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
+
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+
+    let builder = builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    builder
+        .manage(AppState::new(cfg, recovered))
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            {
+                let emit_handle = handle.clone();
+                config::on_saved(move || {
+                    let _ = emit_handle.emit("config://changed", ());
+                });
+            }
+
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(dir) = app.path().app_data_dir() {
+                    config::init_app_dir(dir);
+                }
+                let state = app.state::<AppState>();
+                let (cfg, recovered) = config::load_with_recovery();
+                *state.config.lock().unwrap() = cfg;
+            }
+
+            let db_path = config::db_path()?;
+            let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
+            let state = app.state::<AppState>();
+            let _ = state.db.set(pool.clone());
+            db::spawn_data_version_watcher(&handle, pool.clone());
+            tauri::async_runtime::spawn(async move {
+                match db::versions::thin(&pool, chrono::Utc::now()).await {
+                    Ok(n) if n > 0 => tracing::info!("thinned {n} old note versions"),
+                    Err(e) => tracing::warn!("version thinning: {e}"),
+                    _ => {}
+                }
+            });
+
+            windows::create_main(&handle)?;
+            lifecycle::start_stack(&handle);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::config::get_config,
+            commands::config::patch_config,
+            commands::config::get_config_recovered,
+            commands::provider::list_providers,
+            commands::provider::upsert_provider,
+            commands::provider::duplicate_provider,
+            commands::provider::delete_provider,
+            commands::provider::set_default_provider,
+            commands::provider::test_provider_connection,
+            commands::provider::test_provider_draft,
+            commands::provider::discover_provider_models,
+            commands::mcp_servers::list_mcp_servers,
+            commands::mcp_servers::add_mcp_server,
+            commands::mcp_servers::update_mcp_server,
+            commands::mcp_servers::delete_mcp_server,
+            commands::mcp_servers::set_mcp_server_enabled,
+            commands::mcp_servers::connect_mcp_server,
+            commands::mcp_servers::get_kitty_tools_enabled,
+            commands::mcp_servers::set_kitty_tools_enabled,
+            commands::stack::get_stack_status,
+            commands::stack::get_startup_phase,
+            commands::stack::get_engine_info,
+            commands::stack::restart_backend,
+            commands::notes::list_folders,
+            commands::notes::create_folder,
+            commands::notes::rename_folder,
+            commands::notes::move_folder,
+            commands::notes::delete_folder,
+            commands::notes::list_notes,
+            commands::notes::create_note,
+            commands::notes::get_note,
+            commands::notes::update_note,
+            commands::notes::delete_note,
+            commands::notes::move_note,
+            commands::notes::list_tags,
+            commands::notes::create_tag,
+            commands::notes::rename_tag,
+            commands::notes::delete_tag,
+            commands::notes::tags_for_note,
+            commands::notes::set_note_tags,
+            commands::notes::list_versions,
+            commands::notes::get_version,
+            commands::notes::restore_version,
+            commands::notes::snapshot_note,
+            commands::notes::list_filing_log,
+            commands::notes::undo_filing,
+            commands::search::search,
+            commands::search::rebuild_index,
+            commands::search::index_status,
+            commands::search::chunk_text,
+            commands::models::embedding_status,
+            commands::models::download_embedding_model,
+            commands::models::cancel_download,
+            commands::sources::import_files,
+            commands::sources::import_web,
+            commands::sources::import_text,
+            commands::sources::list_sources,
+            commands::sources::get_source,
+            commands::sources::source_text,
+            commands::sources::move_source,
+            commands::sources::delete_source,
+            commands::export::preexport_checks,
+            commands::export::export_note_docx,
+            commands::export::export_note_csv,
+            commands::export::export_folder_csv,
+            commands::export::export_source_text,
+            commands::comments::list_threads,
+            commands::comments::create_thread,
+            commands::comments::thread_history,
+            commands::comments::send_comment,
+            commands::comments::accept_suggestion,
+            commands::comments::reject_suggestion,
+            commands::ask::ask_context,
+            commands::ask::start_conversation,
+            commands::ask::list_conversations,
+            commands::ask::conversation_history,
+            commands::ask::ask_send,
+            commands::ask::compile_send,
+            commands::ask::save_answer,
+            commands::filing::maybe_file_note,
+            commands::filing::list_filing_suggestions,
+            commands::filing::approve_filing_suggestion,
+            commands::filing::dismiss_filing_suggestion,
+            commands::vision::read_source_vision,
+            commands::vision::draft_alt_text,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Bacon")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                lifecycle::shutdown(app);
+            }
+        });
+}

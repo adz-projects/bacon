@@ -1,0 +1,329 @@
+//! Chunking: notes and sources are split into passages that search and
+//! citations address. Chunk ids are deterministic (`{owner}:{ordinal}`) so a
+//! citation resolves to a stable row across reindexing.
+
+use sqlx::SqlitePool;
+
+/// Target passage size in characters; blocks merge up to this, and a block
+/// larger than `MAX_CHUNK` is split.
+const TARGET_CHUNK: usize = 1200;
+const MAX_CHUNK: usize = 2000;
+
+/// Split text into passages. Blank-line-separated blocks merge up to the
+/// target; fenced code blocks stay whole unless oversized. Markdown structure
+/// is preserved inside each chunk (the model sees real markdown).
+pub fn chunk_text(text: &str) -> Vec<String> {
+    let blocks = split_blocks(text);
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for block in blocks {
+        if block.chars().count() > MAX_CHUNK {
+            if !current.trim().is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            chunks.extend(split_oversized(&block));
+            continue;
+        }
+        if !current.is_empty() && current.chars().count() + block.chars().count() + 2 > TARGET_CHUNK
+        {
+            chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+        }
+        current.push_str(&block);
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// Blank-line-separated blocks, with fenced code kept as one block.
+fn split_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut in_fence = false;
+    let mut fence_marker = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let fence = if trimmed.starts_with("```") {
+            Some("```")
+        } else if trimmed.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(marker) = fence {
+            if !in_fence {
+                if !current.trim().is_empty() {
+                    blocks.push(std::mem::take(&mut current));
+                }
+                in_fence = true;
+                fence_marker = marker.to_string();
+                current.push_str(line);
+                current.push('\n');
+                continue;
+            } else if trimmed.starts_with(&fence_marker) {
+                current.push_str(line);
+                blocks.push(std::mem::take(&mut current));
+                in_fence = false;
+                continue;
+            }
+        }
+        if !in_fence && line.trim().is_empty() {
+            if !current.trim().is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(line);
+    }
+    if !current.trim().is_empty() {
+        blocks.push(current);
+    }
+    blocks
+}
+
+fn split_oversized(block: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in block.lines() {
+        if !current.is_empty() && current.chars().count() + line.chars().count() + 1 > MAX_CHUNK {
+            out.push(std::mem::take(&mut current));
+        }
+        if line.chars().count() > MAX_CHUNK {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            let mut rest = line;
+            while rest.chars().count() > MAX_CHUNK {
+                let cut = rest
+                    .char_indices()
+                    .nth(MAX_CHUNK)
+                    .map(|(i, _)| i)
+                    .unwrap_or(rest.len());
+                out.push(rest[..cut].to_string());
+                rest = &rest[cut..];
+            }
+            if !rest.is_empty() {
+                current.push_str(rest);
+            }
+            continue;
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(line);
+    }
+    if !current.trim().is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Replace a note's chunks with fresh ones from its current body. Vectors
+/// cascade away with the old chunks; the indexer re-embeds afterwards.
+pub async fn reindex_note(pool: &SqlitePool, note_id: &str) -> Result<usize, String> {
+    let note = super::notes::get(pool, note_id).await?;
+    let chunks = chunk_text(&note.body_md);
+    replace_chunks(
+        pool,
+        &format!("note:{note_id}"),
+        Some(note_id),
+        None,
+        &chunks,
+        None,
+    )
+    .await
+}
+
+/// Replace a source's chunks. `pages` carries per-page text when the format
+/// has pages (PDF); otherwise one entry with `page = None`. Used by the
+/// source importer (phase 3).
+#[allow(dead_code)]
+pub async fn reindex_source(
+    pool: &SqlitePool,
+    source_id: &str,
+    pages: &[(Option<i64>, String)],
+) -> Result<usize, String> {
+    let mut chunks: Vec<(Option<i64>, String)> = Vec::new();
+    for (page, text) in pages {
+        for piece in chunk_text(text) {
+            chunks.push((*page, piece));
+        }
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM chunks WHERE source_id = ?")
+        .bind(source_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    for (ordinal, (page, text)) in chunks.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO chunks (id, source_id, ordinal, text, page, read_by)
+             VALUES (?, ?, ?, ?, ?, 'text')",
+        )
+        .bind(format!("source:{source_id}:{ordinal}"))
+        .bind(source_id)
+        .bind(ordinal as i64)
+        .bind(text)
+        .bind(page)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(chunks.len())
+}
+
+async fn replace_chunks(
+    pool: &SqlitePool,
+    _key: &str,
+    note_id: Option<&str>,
+    source_id: Option<&str>,
+    chunks: &[String],
+    page: Option<i64>,
+) -> Result<usize, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    if let Some(id) = note_id {
+        sqlx::query("DELETE FROM chunks WHERE note_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for (ordinal, text) in chunks.iter().enumerate() {
+        let id = match (note_id, source_id) {
+            (Some(n), _) => format!("note:{n}:{ordinal}"),
+            (_, Some(s)) => format!("source:{s}:{ordinal}"),
+            _ => return Err("chunk owner missing".to_string()),
+        };
+        sqlx::query(
+            "INSERT INTO chunks (id, note_id, source_id, ordinal, text, page, read_by)
+             VALUES (?, ?, ?, ?, ?, ?, 'text')",
+        )
+        .bind(&id)
+        .bind(note_id)
+        .bind(source_id)
+        .bind(ordinal as i64)
+        .bind(text)
+        .bind(page)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(chunks.len())
+}
+
+/// Replace one source page's chunks with vision-read text, marked
+/// `read_by = 'vision'` so citations to it say so. Used after a vision
+/// provider transcribes an image-only page. The chunk id is deterministic
+/// per (source, page) so re-reading replaces rather than duplicates.
+pub async fn replace_page_with_vision(
+    pool: &SqlitePool,
+    source_id: &str,
+    page: i64,
+    text: &str,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM chunks WHERE source_id = ? AND page = ?")
+        .bind(source_id)
+        .bind(page)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pieces = chunk_text(text);
+    for (i, piece) in pieces.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO chunks (id, source_id, ordinal, text, page, read_by)
+             VALUES (?, ?, ?, ?, ?, 'vision')",
+        )
+        .bind(format!("source:{source_id}:p{page}:v{i}"))
+        .bind(source_id)
+        .bind(page * 1000 + i as i64)
+        .bind(piece)
+        .bind(page)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{notes, test_pool};
+
+    #[test]
+    fn short_text_is_one_chunk() {
+        assert_eq!(chunk_text("hello world"), vec!["hello world"]);
+        assert!(chunk_text("").is_empty());
+        assert!(chunk_text("   \n  ").is_empty());
+    }
+
+    #[test]
+    fn paragraphs_merge_up_to_the_target() {
+        let para = "word ".repeat(100); // 500 chars
+        let text = format!("{para}\n\n{para}\n\n{para}");
+        let chunks = chunk_text(&text);
+        assert_eq!(chunks.len(), 2); // 500+500 fits, third starts a new chunk
+    }
+
+    #[test]
+    fn fenced_code_stays_whole() {
+        let text = "before\n\n```rust\nfn a() {}\nfn b() {}\n```\n\nafter";
+        let chunks = chunk_text(text);
+        assert!(chunks
+            .iter()
+            .any(|c| c.contains("```rust") && c.contains("fn b()")));
+    }
+
+    #[test]
+    fn oversized_blocks_are_split() {
+        let long = "x".repeat(5000);
+        let chunks = chunk_text(&long);
+        assert!(chunks.len() >= 3);
+        assert!(chunks.iter().all(|c| c.chars().count() <= MAX_CHUNK));
+    }
+
+    #[tokio::test]
+    async fn reindex_is_idempotent_and_updates_fts() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("the quick brown fox"))
+            .await
+            .unwrap();
+        assert_eq!(reindex_note(&pool, &note.id).await.unwrap(), 1);
+        assert_eq!(reindex_note(&pool, &note.id).await.unwrap(), 1);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chunks WHERE note_id = ?")
+            .bind(&note.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        let hits: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'fox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(hits, 1);
+
+        notes::update(&pool, &note.id, None, Some("completely different"))
+            .await
+            .unwrap();
+        reindex_note(&pool, &note.id).await.unwrap();
+        let hits: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'fox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(hits, 0);
+    }
+}

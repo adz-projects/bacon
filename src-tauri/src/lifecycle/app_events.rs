@@ -1,0 +1,248 @@
+//! Bacon's one listener on the daemon's per-app event stream
+//! (`GET /api/apps/me/events`). Approvals that pause while nobody is
+//! listening are collected after every (re)connect. SSE framing comes from
+//! `bigtiny2-client` — never hand-rolled.
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use bigtiny2_client::sse::{drain_complete_frames, parse_frame};
+use bigtiny2_protocol::{SSEEvent, SSEEventType};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::approvals::{self, Decision};
+use crate::state::AppState;
+
+/// Three missed keepalives (the engine sends one every 15s).
+const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Start the listener, once per process. Safe to call on every attach.
+pub fn ensure_running(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.app_events_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            match listen_once(&app).await {
+                Ok(()) => backoff = Duration::from_secs(1),
+                Err(e) => tracing::debug!("app event stream: {e}"),
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+    });
+}
+
+async fn listen_once(app: &AppHandle) -> Result<(), String> {
+    let client = crate::bigtiny::client::ensure_client(app)?;
+    let resp = client
+        .request_stream(reqwest::Method::GET, "/api/apps/me/events")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("the engine answered {}", resp.status()));
+    }
+    recover_pending(app).await;
+
+    let mut bytes = resp.bytes_stream();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut scan_from = 0usize;
+    loop {
+        let chunk = match tokio::time::timeout(SILENCE_LIMIT, bytes.next()).await {
+            Err(_) => return Err("no keepalive; reconnecting".into()),
+            Ok(None) => return Ok(()),
+            Ok(Some(Err(e))) => return Err(e.to_string()),
+            Ok(Some(Ok(chunk))) => chunk,
+        };
+        buffer.extend_from_slice(&chunk);
+        for frame in drain_complete_frames(&mut buffer, &mut scan_from) {
+            if frame.trim_start().starts_with(": lagged") {
+                tracing::warn!("app event stream lagged; re-syncing approvals");
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { recover_pending(&app).await });
+                continue;
+            }
+            if let Some(frame) = parse_frame(&frame) {
+                handle(app, frame.event);
+            }
+        }
+    }
+}
+
+fn handle(app: &AppHandle, event: SSEEvent) {
+    match event.event_type {
+        SSEEventType::HitlPause => {
+            let (Some(action_id), Some(session_id)) = (event.action_id, event.session_id) else {
+                return;
+            };
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                on_pause(
+                    &app,
+                    action_id,
+                    session_id,
+                    event.tool_name.unwrap_or_default(),
+                    event.tool_args.unwrap_or(Value::Null),
+                )
+                .await;
+            });
+        }
+        SSEEventType::HitlResolved => {
+            if let Some(action_id) = event.action_id {
+                app.state::<AppState>()
+                    .pending_approvals
+                    .lock()
+                    .unwrap()
+                    .remove(&action_id);
+                let _ = app.emit(
+                    "approval://resolved",
+                    json!({
+                        "action_id": action_id,
+                        "session_id": event.session_id,
+                        "timed_out": event.error_type.as_deref() == Some("approval_timeout"),
+                    }),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Bacon's v1 policy answers every pause itself: allow read-only inside the
+/// data dir, deny the rest. A denial is surfaced so the user can see what
+/// was refused and why.
+async fn on_pause(
+    app: &AppHandle,
+    action_id: String,
+    session_id: String,
+    tool_name: String,
+    tool_args: Value,
+) {
+    if app
+        .state::<AppState>()
+        .pending_approvals
+        .lock()
+        .unwrap()
+        .contains_key(&action_id)
+    {
+        return;
+    }
+    let Some(_handling) = Handling::claim(&action_id) else {
+        return;
+    };
+
+    let data_dir = crate::config::config_dir().unwrap_or_default();
+    let decision = approvals::decide(&tool_name, &tool_args, &data_dir);
+    let (wire, reason) = match &decision {
+        Decision::Allow => ("allow", None),
+        Decision::Deny(reason) => ("reject", Some(reason.clone())),
+    };
+    let outcome = approve(app, &session_id, &action_id, wire).await;
+    let _ = app.emit(
+        "approval://decided",
+        json!({
+            "action_id": action_id,
+            "session_id": session_id,
+            "tool_name": tool_name,
+            "decision": wire,
+            "reason": reason,
+            "answered": outcome.is_ok(),
+        }),
+    );
+    if let Err(e) = outcome {
+        tracing::warn!("could not answer approval {action_id}: {e}");
+    }
+}
+
+/// Hand the engine Bacon's policy: it must not auto-approve anything itself
+/// (its own auto-allow would permit writes inside a session's working dir).
+pub(crate) async fn apply_approval_policy(app: &AppHandle) {
+    let Ok(client) = crate::bigtiny::client::ensure_client(app) else {
+        return;
+    };
+    if let Err(e) = client
+        .put_json(
+            "/api/apps/me/approval-policy",
+            &json!({ "auto_allow": false }),
+        )
+        .await
+    {
+        tracing::debug!("approval policy not applied (older engine?): {e}");
+    }
+}
+
+pub(crate) async fn recover_pending(app: &AppHandle) {
+    let Ok(client) = crate::bigtiny::client::ensure_client(app) else {
+        return;
+    };
+    let Ok(listing) = client.get_json("/api/apps/me/pending").await else {
+        return;
+    };
+    let items = listing
+        .get("pending")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for item in items {
+        let text = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        if let (Some(action_id), Some(session_id)) = (text("action_id"), text("session_id")) {
+            on_pause(
+                app,
+                action_id,
+                session_id,
+                text("tool_name").unwrap_or_default(),
+                item.get("tool_args").cloned().unwrap_or(Value::Null),
+            )
+            .await;
+        }
+    }
+}
+
+/// `POST /api/chat/{id}/approve`.
+pub(crate) async fn approve(
+    app: &AppHandle,
+    session_id: &str,
+    action_id: &str,
+    decision: &str,
+) -> Result<(), String> {
+    let client = crate::bigtiny::client::ensure_client(app)?;
+    client
+        .post_json(
+            &format!("/api/chat/{session_id}/approve"),
+            &json!({ "action_id": action_id, "decision": decision }),
+        )
+        .await
+        .map(|_| ())
+}
+
+fn handling_set() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct Handling(String);
+
+impl Handling {
+    fn claim(action_id: &str) -> Option<Self> {
+        handling_set()
+            .lock()
+            .unwrap()
+            .insert(action_id.to_string())
+            .then(|| Self(action_id.to_string()))
+    }
+}
+
+impl Drop for Handling {
+    fn drop(&mut self) {
+        handling_set().lock().unwrap().remove(&self.0);
+    }
+}

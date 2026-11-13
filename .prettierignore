@@ -1,0 +1,8 @@
+dist
+node_modules
+src-tauri/target
+src-tauri/binaries
+src-tauri/gen
+crates/*/target
+pnpm-lock.yaml
+*.woff2

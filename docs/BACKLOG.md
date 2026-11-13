@@ -1,0 +1,61 @@
+# Backlog
+
+Deferred items, per the spec's "no TODOs in code" rule. Each names the phase
+that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
+
+## Leftovers from phases 0–8
+
+- Download polish: wire `RetryBudget` (stall recovery) from `models/download.rs`
+  into the embedding download; partial-download management UI (list/delete).
+- Web import uses a compact `scraper`-based article extractor; a full
+  Readability port (e.g. dom_smoothie) would improve messy pages.
+- Comment anchors are shown in the thread panel but not highlighted inside
+  the editor (a decoration pass over thread ranges).
+- Source citations open the viewer but do not scroll to the page marker yet;
+  note citations do scroll (revealText).
+- Folder chat history re-fetch renders past answers as plain text; citation
+  chips are live only on the streaming done event. Persist resolved citation
+  ids per turn if history needs clickable chips.
+- Filing triggers on close/idle of the note itself and on external writes
+  (tool-created notes); no manual "File all" backfill action yet.
+- Bundle size: main chunk ~850 kB (CodeMirror + React). Code-split if it matters.
+- Replace placeholder icons (currently copied from Kitty) with Bacon artwork.
+- NSIS uninstall hook purging `%APPDATA%/Bacon` (Kitty has `nsis-hooks.nsh`).
+- Spellcheck: webview checker can't skip code blocks/URLs per-range; a custom
+  checker is needed for full spec compliance.
+- Interactive approval UI (v1 auto-denies per spec policy; denials surface as
+  toasts). `state::PendingApproval` + the pending map are the seam.
+
+## Leftovers from phase 8 (vision + writer)
+
+- Vision reading transcribes image-only pages only (by design); text pages
+  keep their extracted text. A "re-read everything with vision" mode is not
+  implemented.
+- Alt-text drafting resolves image targets against the kept originals in the
+  data dir; note-relative image paths outside that dir may not resolve.
+- Word writer templates: Default (Calibri) and Serif (Georgia) ship; more
+  considered templates can be added as `styles_*.xml` assets.
+- PDF rendering uses hayro (pure Rust). Very complex PDFs may render
+  imperfectly; a failed page is reported, never aborts the process.
+
+## Leftovers from phase 10 (bacon-mcp)
+
+- `bacon-mcp` vector search reads Bacon's app key from the OS secret store
+  (Windows keyring); other platforms degrade to keyword-only.
+- Ship a release build of `bacon-mcp` and wire it into the release/fetch
+  flow (currently built ad hoc in `crates/bacon-mcp/target`).
+- The Kitty Bacon card auto-resolves the sibling Bacon build path; a packaged
+  install needs the path set explicitly.
+- bacon-mcp opens bacon.db directly; schema changes must keep its raw SQL in
+  step (it does not run the app's migrations).
+
+## Phase 9 — Android (skipped)
+
+- `gen/android` scaffold (com.bacon.app, minSdk 26, SecretStore.kt, BaconPlugin,
+  share intents), gradle LiteRT AAR extraction, mobile layout pass.
+- **Install the NDK** — the Android clippy/check lane has never run on this
+  machine; all Android-gated code is unverified beyond compilation on desktop.
+- Verify the filer specialist run route on the in-process engine (research
+  says it works; Kitty's off-switch is client policy). Fallback already
+  implemented: plain JSON turn with one retry.
+- CI mirroring Kitty's (desktop + AAB + lint + version checks).

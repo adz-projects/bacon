@@ -1,0 +1,253 @@
+//! Chat sessions and turn streaming. SSE framing comes from
+//! `bigtiny2-client` — never hand-rolled. One turn per session; a second
+//! concurrent send is 409.
+
+use std::time::Duration;
+
+use bigtiny2_client::sse::{drain_complete_frames, parse_frame};
+use bigtiny2_protocol::{SSEEvent, SSEEventType};
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::bigtiny::client::BigTinyClient;
+
+/// A turn that goes quiet for this long is treated as dead (the engine
+/// keeps the stream alive with 15s keepalives).
+const IDLE_LIMIT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnOutcome {
+    pub text: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryMessage {
+    pub role: String,
+    pub text: String,
+}
+
+/// Create a session scoped to Bacon's own data directory (the read-only
+/// tool scope the approval gate enforces).
+pub async fn create_session(client: &BigTinyClient, name: &str) -> Result<String, String> {
+    let cwd = crate::config::config_dir()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let resp = client
+        .post_json("/api/chat/", &json!({ "name": name, "cwd": cwd }))
+        .await?;
+    resp["session_id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "the engine did not return a session id".to_string())
+}
+
+/// Stream one turn, accumulating the assistant text. `on_delta` receives
+/// each text chunk as it arrives. Recoverable errors are recorded but the
+/// stream continues; the engine decides when the turn ends.
+pub async fn stream_turn(
+    client: &BigTinyClient,
+    session_id: &str,
+    message: &str,
+    on_delta: impl FnMut(&str),
+) -> Result<TurnOutcome, String> {
+    stream_send(client, session_id, json!({ "message": message }), on_delta).await
+}
+
+/// A turn that carries images (vision reading). `images` is `(mime, base64)`
+/// pairs; the engine wants raw base64 plus a mime type per image.
+pub async fn stream_turn_with_images(
+    client: &BigTinyClient,
+    session_id: &str,
+    message: &str,
+    images: &[(String, String)],
+    on_delta: impl FnMut(&str),
+) -> Result<TurnOutcome, String> {
+    let blocks: Vec<Value> = images
+        .iter()
+        .map(|(mime, data)| json!({ "data": data, "mime_type": mime }))
+        .collect();
+    stream_send(
+        client,
+        session_id,
+        json!({ "message": message, "images": blocks }),
+        on_delta,
+    )
+    .await
+}
+
+async fn stream_send(
+    client: &BigTinyClient,
+    session_id: &str,
+    body: Value,
+    mut on_delta: impl FnMut(&str),
+) -> Result<TurnOutcome, String> {
+    let resp = client
+        .request_stream(
+            reqwest::Method::POST,
+            &format!("/api/chat/{session_id}/send"),
+        )
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("could not reach the engine: {e}"))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::CONFLICT {
+        return Err(
+            "That conversation is busy finishing a reply; try again in a moment".to_string(),
+        );
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("the engine answered {status}: {body}"));
+    }
+
+    let mut outcome = TurnOutcome::default();
+    let mut bytes = resp.bytes_stream();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut scan_from = 0usize;
+    loop {
+        let chunk = match tokio::time::timeout(IDLE_LIMIT, bytes.next()).await {
+            Err(_) => {
+                outcome.error = Some("the reply went quiet; it may be incomplete".to_string());
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(Err(e))) => {
+                outcome.error = Some(format!("the stream broke: {e}"));
+                break;
+            }
+            Ok(Some(Ok(chunk))) => chunk,
+        };
+        buffer.extend_from_slice(&chunk);
+        for frame in drain_complete_frames(&mut buffer, &mut scan_from) {
+            if let Some(frame) = parse_frame(&frame) {
+                handle_event(&frame.event, &mut outcome, &mut on_delta);
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+fn handle_event(event: &SSEEvent, outcome: &mut TurnOutcome, on_delta: &mut impl FnMut(&str)) {
+    match event.event_type {
+        SSEEventType::LlmDelta => {
+            if let Some(content) = &event.content {
+                outcome.text.push_str(content);
+                on_delta(content);
+            }
+        }
+        SSEEventType::Error | SSEEventType::ProviderError => {
+            let message = event
+                .error_message
+                .clone()
+                .or_else(|| event.content.clone())
+                .unwrap_or_else(|| "the provider reported an error".to_string());
+            outcome.error = Some(message);
+        }
+        _ => {}
+    }
+}
+
+/// Full message history, oldest-first. Bacon re-fetches this rather than
+/// copying transcripts into its own database.
+pub async fn history(
+    client: &BigTinyClient,
+    session_id: &str,
+) -> Result<Vec<HistoryMessage>, String> {
+    let rows = client
+        .get_json(&format!("/api/chat/{session_id}/history?limit=1000"))
+        .await?;
+    let arr = rows
+        .as_array()
+        .ok_or("the engine's history was not a list")?;
+    Ok(arr
+        .iter()
+        .filter_map(|row| {
+            let role = row.get("role")?.as_str()?.to_string();
+            if role == "system" || role == "tool" {
+                return None;
+            }
+            Some(HistoryMessage {
+                role,
+                text: extract_text(row),
+            })
+        })
+        .collect())
+}
+
+/// Displayable text of a stored message: plain string content, or the
+/// concatenated text blocks of a `content_format == "blocks"` row.
+fn extract_text(row: &Value) -> String {
+    let content = row.get("content").and_then(|c| c.as_str()).unwrap_or("");
+    if row.get("content_format").and_then(|f| f.as_str()) == Some("blocks") {
+        if let Ok(Value::Array(blocks)) = serde_json::from_str::<Value>(content) {
+            return blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("");
+        }
+    }
+    content.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_content_is_flattened_to_text() {
+        let row = json!({
+            "role": "assistant",
+            "content_format": "blocks",
+            "content": "[{\"type\":\"text\",\"text\":\"hello \"},{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"world\"}]",
+        });
+        assert_eq!(extract_text(&row), "hello world");
+    }
+
+    #[test]
+    fn plain_content_passes_through() {
+        let row = json!({ "role": "user", "content": "plain" });
+        assert_eq!(extract_text(&row), "plain");
+    }
+
+    #[test]
+    fn deltas_accumulate_and_errors_are_recorded() {
+        let mut outcome = TurnOutcome::default();
+        let mut deltas = String::new();
+        let mut sink = |s: &str| deltas.push_str(s);
+        handle_event(
+            &SSEEvent {
+                event_type: SSEEventType::LlmDelta,
+                content: Some("hel".to_string()),
+                ..Default::default()
+            },
+            &mut outcome,
+            &mut sink,
+        );
+        handle_event(
+            &SSEEvent {
+                event_type: SSEEventType::LlmDelta,
+                content: Some("lo".to_string()),
+                ..Default::default()
+            },
+            &mut outcome,
+            &mut sink,
+        );
+        handle_event(
+            &SSEEvent {
+                event_type: SSEEventType::Error,
+                error_message: Some("boom".to_string()),
+                ..Default::default()
+            },
+            &mut outcome,
+            &mut sink,
+        );
+        assert_eq!(outcome.text, "hello");
+        assert_eq!(deltas, "hello");
+        assert_eq!(outcome.error.as_deref(), Some("boom"));
+    }
+}

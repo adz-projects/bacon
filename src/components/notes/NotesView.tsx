@@ -1,0 +1,341 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { wordCount, type BlockStyle } from '@/lib/markdown';
+import { ipc, onFilingChanged } from '@/lib/ipc';
+import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
+import { summarizeImport } from '@/lib/importSummary';
+import type { FilingSuggestion } from '@/lib/types';
+import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import { useToastStore } from '@/stores/toastStore';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import Editor, { type EditorController } from './editor/Editor';
+import Toolbar from './editor/Toolbar';
+import HistoryView from './HistoryView';
+import TagsEditor from './TagsEditor';
+import ThreadPanel from './ThreadPanel';
+import FolderTree from './FolderTree';
+import NoteList from './NoteList';
+import DragGhost from './DragGhost';
+import SourceViewer from './SourceViewer';
+import ExportNoteDialog from './ExportNoteDialog';
+
+const SAVE_DELAY_MS = 600;
+const IDLE_SNAPSHOT_MS = 30_000;
+
+export default function NotesView() {
+  const currentNote = useNotesStore((s) => s.currentNote);
+  const currentSource = useNotesStore((s) => s.currentSource);
+  const treeOpen = useNotesStore((s) => s.treeOpen);
+
+  const fileHover = useDndStore((s) => s.fileHover);
+
+  // Drag files (or whole folders) from the desktop onto a folder row (import
+  // there) or anywhere else in the window (import into the folder being
+  // viewed; on an open note, also reference the sources in the body). Tauri
+  // hands us real paths and physical-pixel positions; `enter`/`over` drive the
+  // hover highlight so the user can see where the drop will land.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    const importDropped = async (paths: string[], x: number, y: number) => {
+      const store = useNotesStore.getState();
+      const note = store.currentNote;
+      const hoveredFolder = folderIdAtPhysicalPoint(x, y);
+      const targetFolder =
+        hoveredFolder ??
+        note?.folder_id ??
+        store.currentSource?.folder_id ??
+        store.selectedFolderId ??
+        TO_BE_FILED;
+      try {
+        const results = await ipc.importFiles(targetFolder, paths);
+        if (!hoveredFolder && note) {
+          const links = results
+            .filter((r) => r.status !== 'error' && r.source_id)
+            .map((r) => `- [${r.title || 'Imported source'}](bacon-source:${r.source_id})`)
+            .join('\n');
+          if (links) {
+            useNotesStore.setState({
+              pendingInsert: { noteId: note.id, text: '\n' + links + '\n' },
+            });
+          }
+        }
+        await store.refreshLists();
+        useDndStore.setState({ revealFolderId: targetFolder });
+        const folderName =
+          useNotesStore.getState().folders.find((f) => f.id === targetFolder)?.name ?? 'the folder';
+        const summary = summarizeImport(results, folderName);
+        if (summary) useToastStore.getState().show(summary.message, summary.kind);
+      } catch (e) {
+        useToastStore.getState().show(String(e), 'warn');
+      }
+    };
+
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'leave') {
+          useDndStore.setState({ fileHover: null });
+        } else if (payload.type === 'enter' || payload.type === 'over') {
+          const folderId = folderIdAtPhysicalPoint(payload.position.x, payload.position.y);
+          // `over` fires continuously; only publish a change.
+          const current = useDndStore.getState().fileHover;
+          if (!current || current.folderId !== folderId) {
+            useDndStore.setState({ fileHover: { folderId } });
+          }
+        } else if (payload.type === 'drop') {
+          useDndStore.setState({ fileHover: null });
+          if (payload.paths.length > 0) {
+            void importDropped(payload.paths, payload.position.x, payload.position.y);
+          }
+        }
+      })
+      .then((un) => {
+        if (disposed) un();
+        else unlisten = un;
+      })
+      // No native drop support (e.g. Android's webview): the Import dialog still works.
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      useDndStore.setState({ fileHover: null });
+      unlisten?.();
+    };
+  }, []);
+
+  return (
+    <div className="main">
+      <aside
+        className={treeOpen ? 'tree-panel' : 'tree-panel closed'}
+        aria-label="Folders and tags"
+      >
+        <FolderTree />
+      </aside>
+      <div className={`content${fileHover && !fileHover.folderId ? ' file-drop-active' : ''}`}>
+        {currentNote ? (
+          <NoteEditorView key={currentNote.id} />
+        ) : currentSource ? (
+          <SourceViewer key={currentSource.id} />
+        ) : (
+          <NoteList />
+        )}
+      </div>
+      <DragGhost />
+    </div>
+  );
+}
+
+function NoteEditorView() {
+  const note = useNotesStore((s) => s.currentNote)!;
+  const folders = useNotesStore((s) => s.folders);
+  const currentTags = useNotesStore((s) => s.currentTags);
+  const historyOpen = useNotesStore((s) => s.historyOpen);
+  const setHistoryOpen = useNotesStore((s) => s.setHistoryOpen);
+  const saveCurrent = useNotesStore((s) => s.saveCurrent);
+  const snapshotIfDirty = useNotesStore((s) => s.snapshotIfDirty);
+  const moveCurrent = useNotesStore((s) => s.moveCurrent);
+  const deleteCurrent = useNotesStore((s) => s.deleteCurrent);
+  const openSource = useNotesStore((s) => s.openSource);
+  const pendingInsert = useNotesStore((s) => s.pendingInsert);
+
+  const [title, setTitle] = useState(note.title);
+  const [body, setBody] = useState(note.body_md);
+  const [style, setStyle] = useState<BlockStyle>({ kind: 'body' });
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [filingSuggestions, setFilingSuggestions] = useState<FilingSuggestion[]>([]);
+  const controllerRef = useRef<EditorController | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const latest = useRef({ title, body });
+  latest.current = { title, body };
+
+  const refreshFilingSuggestions = useCallback(async () => {
+    try {
+      setFilingSuggestions(await ipc.listFilingSuggestions(note.id));
+    } catch {
+      setFilingSuggestions([]);
+    }
+  }, [note.id]);
+
+  useEffect(() => {
+    void refreshFilingSuggestions();
+    const un = onFilingChanged(() => void refreshFilingSuggestions());
+    return () => {
+      void un.then((f) => f());
+    };
+  }, [refreshFilingSuggestions]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void saveCurrent(latest.current.title, latest.current.body);
+    }, SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [title, body, saveCurrent]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void (async () => {
+        await snapshotIfDirty();
+        // Filing runs on close/idle, never while editing (rule 6).
+        await ipc.maybeFileNote(note.id).catch(() => {});
+        await refreshFilingSuggestions();
+      })();
+    }, IDLE_SNAPSHOT_MS);
+    return () => clearTimeout(timer);
+  }, [title, body, snapshotIfDirty, note.id, refreshFilingSuggestions]);
+
+  useEffect(() => {
+    if (!useNotesStore.getState().dirty) {
+      setTitle(note.title);
+      setBody(note.body_md);
+    }
+  }, [note.title, note.body_md]);
+
+  useEffect(() => {
+    const reveal = useNotesStore.getState().consumeReveal();
+    if (reveal && reveal.noteId === note.id) {
+      // Wait a frame so the editor view exists before scrolling.
+      requestAnimationFrame(() => controllerRef.current?.revealText(reveal.text));
+    }
+  }, [note.id]);
+
+  // A file dropped onto this note imports a source and hands us a reference
+  // to insert at the cursor once the editor is ready.
+  useEffect(() => {
+    if (pendingInsert && pendingInsert.noteId === note.id) {
+      const insert = useNotesStore.getState().consumeInsert();
+      if (insert) {
+        requestAnimationFrame(() => controllerRef.current?.insertText(insert.text));
+      }
+    }
+  }, [pendingInsert, note.id]);
+
+  const startComment = async () => {
+    const selection = controllerRef.current?.getSelection();
+    if (!selection) {
+      useToastStore.getState().show('Select some text in the note first.');
+      return;
+    }
+    try {
+      await ipc.createThread(note.id, selection.from, selection.to, selection.text);
+      setThreadsOpen(true);
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const approveFiling = async (id: string) => {
+    try {
+      await ipc.approveFilingSuggestion(id);
+      const fresh = await ipc.getNote(note.id);
+      useNotesStore.setState({ currentNote: fresh });
+      await useNotesStore.getState().refreshLists();
+      await refreshFilingSuggestions();
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const dismissFiling = async (id: string) => {
+    try {
+      await ipc.dismissFilingSuggestion(id);
+      await refreshFilingSuggestions();
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  return (
+    <div className="editor-view">
+      <div className="note-header">
+        <input
+          ref={titleRef}
+          className="note-title-input"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Untitled"
+          aria-label="Note title"
+        />
+        {currentTags.map((tag) => (
+          <span key={tag.id} className="tag-chip">
+            {tag.name}
+          </span>
+        ))}
+        <button className="icon-btn" onClick={() => setTagsOpen(true)}>
+          Tags
+        </button>
+        <select
+          value={note.folder_id}
+          onChange={(e) => void moveCurrent(e.target.value)}
+          aria-label="Move note to folder"
+        >
+          {folders.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+        <button
+          className="icon-btn"
+          onClick={() => setHistoryOpen(!historyOpen)}
+          aria-expanded={historyOpen}
+        >
+          History
+        </button>
+        <button className="icon-btn" onClick={() => setExportOpen(true)}>
+          Export
+        </button>
+        <button className="icon-btn" onClick={() => setDeleting(true)} aria-label="Delete note">
+          Delete
+        </button>
+      </div>
+      {filingSuggestions.map((s) => (
+        <div className="banner banner-warn" key={s.id} role="status">
+          <span>
+            {s.kind === 'new_folder'
+              ? `Auto-filing suggests a new folder “${s.payload.name}” for this note.`
+              : `Auto-filing suggests moving this note to “${s.payload.folder_name}” (confidence ${(
+                  (s.payload.confidence ?? 0) * 100
+                ).toFixed(0)}%).`}
+          </span>
+          <button onClick={() => void approveFiling(s.id)}>Approve</button>
+          <button onClick={() => void dismissFiling(s.id)}>Dismiss</button>
+        </div>
+      ))}
+      <div className="editor-scroll">
+        <Editor
+          noteId={note.id}
+          body={body}
+          controllerRef={controllerRef}
+          onBodyChange={setBody}
+          onStyleChange={setStyle}
+          onOpenSource={(id) => void openSource(id)}
+        />
+      </div>
+      <Toolbar
+        controllerRef={controllerRef}
+        style={style}
+        words={wordCount(body)}
+        onFocusTitle={() => titleRef.current?.focus()}
+        onComment={() => void startComment()}
+      />
+      {threadsOpen && <ThreadPanel noteId={note.id} onClose={() => setThreadsOpen(false)} />}
+      {historyOpen && <HistoryView />}
+      {tagsOpen && <TagsEditor onClose={() => setTagsOpen(false)} />}
+      {exportOpen && <ExportNoteDialog onClose={() => setExportOpen(false)} />}
+      {deleting && (
+        <ConfirmDialog
+          title="Delete this note?"
+          message="The note and its version history are deleted. This cannot be undone."
+          confirmLabel="Delete note"
+          danger
+          onConfirm={() => void deleteCurrent()}
+          onClose={() => setDeleting(false)}
+        />
+      )}
+    </div>
+  );
+}

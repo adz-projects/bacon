@@ -1,0 +1,35 @@
+import { useEffect, useRef } from 'react';
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { markdown } from '@codemirror/lang-markdown';
+import { livePreview } from './editor/livePreview';
+
+/// Read-only rendered markdown for imported sources. Reuses the editor's
+/// live preview, which in read-only mode hides every marker so the content
+/// reads as formatted text (headings, emphasis, lists, links).
+export default function MarkdownView({ text }: { text: string }) {
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!host.current) return;
+    const view = new EditorView({
+      parent: host.current,
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          EditorView.editable.of(false),
+          EditorView.lineWrapping,
+          markdown(),
+          livePreview,
+          EditorView.contentAttributes.of({
+            'aria-label': 'Source content',
+            role: 'document',
+          }),
+        ],
+      }),
+    });
+    return () => view.destroy();
+  }, [text]);
+
+  return <div ref={host} className="markdown-view" />;
+}

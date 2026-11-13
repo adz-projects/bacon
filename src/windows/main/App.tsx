@@ -1,0 +1,93 @@
+import { useEffect, useRef } from 'react';
+import { ipc, onApprovalDecided, onFilingFiled } from '@/lib/ipc';
+import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
+import { useAskStore } from '@/stores/askStore';
+import { useConfigStore } from '@/stores/configStore';
+import { useNotesStore } from '@/stores/notesStore';
+import { useRouteStore } from '@/stores/routeStore';
+import { useStackStore } from '@/stores/stackStore';
+import { useToastStore } from '@/stores/toastStore';
+import TitleBar from '@/components/shared/TitleBar';
+import Banners from '@/components/shared/Banners';
+import Toast from '@/components/shared/Toast';
+import NotesView from '@/components/notes/NotesView';
+import SearchView from '@/components/search/SearchView';
+import FolderChatView from '@/components/chat/FolderChatView';
+import AskBox from '@/components/ask/AskBox';
+import SettingsView from '@/components/settings/SettingsView';
+import WizardView from '@/components/wizard/WizardView';
+
+export default function App() {
+  const view = useRouteStore((s) => s.view);
+  const askOpen = useAskStore((s) => s.open);
+  const setAskOpen = useAskStore((s) => s.setOpen);
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void (async () => {
+      await useConfigStore.getState().init();
+      const config = useConfigStore.getState().config;
+      if (config && !config.setup_completed) {
+        useRouteStore.getState().goto('wizard');
+      }
+      await useStackStore.getState().init();
+      await useNotesStore.getState().init();
+    })();
+    const unApproval = onApprovalDecided((a) => {
+      if (a.decision === 'reject') {
+        useToastStore
+          .getState()
+          .show(`Denied ${a.tool_name}: ${a.reason ?? 'not a read inside Bacon’s data'}`, 'warn');
+      }
+    });
+    const unFiling = onFilingFiled((f) => {
+      void useNotesStore.getState().refreshLists();
+      useToastStore
+        .getState()
+        .show(`Filed “${f.title || 'Untitled'}” to ${f.folder_name}.`, 'info', {
+          label: 'Undo',
+          run: () => {
+            void ipc
+              .undoFiling(f.entry_id)
+              .then(() => useNotesStore.getState().refreshLists())
+              .catch((e) => useToastStore.getState().show(String(e), 'warn'));
+          },
+        });
+    });
+    return () => {
+      void unApproval.then((fn) => fn());
+      void unFiling.then((fn) => fn());
+    };
+  }, []);
+
+  // Ask-everything shortcut: one keystroke from anywhere, including while
+  // editing (spec rule 1). Rebindable in Advanced settings.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const spec = useConfigStore.getState().config?.ask_shortcut ?? 'Ctrl+K';
+      const shortcut = parseShortcut(spec);
+      if (shortcut && matchesShortcut(e, shortcut)) {
+        e.preventDefault();
+        setAskOpen(!useAskStore.getState().open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setAskOpen]);
+
+  return (
+    <div className="app">
+      <TitleBar />
+      <Banners />
+      {view === 'notes' && <NotesView />}
+      {view === 'search' && <SearchView />}
+      {view === 'chat' && <FolderChatView />}
+      {view === 'settings' && <SettingsView />}
+      {view === 'wizard' && <WizardView />}
+      {askOpen && <AskBox onClose={() => setAskOpen(false)} />}
+      <Toast />
+    </div>
+  );
+}

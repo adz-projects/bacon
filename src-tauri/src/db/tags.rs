@@ -1,0 +1,215 @@
+//! Tags: flat, many per note (the WordPress category/tag split).
+
+use serde::Serialize;
+use sqlx::SqlitePool;
+
+use super::new_id;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+}
+
+pub async fn list(pool: &SqlitePool) -> Result<Vec<Tag>, String> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, name FROM tags ORDER BY name COLLATE NOCASE",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| Tag { id, name })
+        .collect())
+}
+
+pub async fn create_tag(pool: &SqlitePool, name: &str) -> Result<Tag, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A tag needs a name".to_string());
+    }
+    let existing = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some((id, name)) = existing {
+        return Ok(Tag { id, name });
+    }
+    let tag = Tag {
+        id: new_id("tag"),
+        name: name.to_string(),
+    };
+    sqlx::query("INSERT INTO tags (id, name) VALUES (?, ?)")
+        .bind(&tag.id)
+        .bind(&tag.name)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(tag)
+}
+
+pub async fn rename(pool: &SqlitePool, id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A tag needs a name".to_string());
+    }
+    sqlx::query("UPDATE tags SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM tags WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn for_note(pool: &SqlitePool, note_id: &str) -> Result<Vec<Tag>, String> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT t.id, t.name FROM tags t JOIN note_tags nt ON nt.tag_id = t.id
+         WHERE nt.note_id = ? ORDER BY t.name COLLATE NOCASE",
+    )
+    .bind(note_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| Tag { id, name })
+        .collect())
+}
+
+/// Replace the note's tags with the given set (the user's explicit edit is
+/// authoritative). `added_by` records who attached them.
+pub async fn set_note_tags(
+    pool: &SqlitePool,
+    note_id: &str,
+    tag_ids: &[String],
+    added_by: &str,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM note_tags WHERE note_id = ?")
+        .bind(note_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    for tag_id in tag_ids {
+        sqlx::query("INSERT INTO note_tags (note_id, tag_id, added_by) VALUES (?, ?, ?)")
+            .bind(note_id)
+            .bind(tag_id)
+            .bind(added_by)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    // A user edit can detach the last note from a tag; tags exist only to
+    // label notes, so prune any that are now orphaned.
+    prune_orphans(pool).await?;
+    Ok(())
+}
+
+/// Merge tags onto a note without touching the ones already there (the
+/// model's additions must never replace the user's). `added_by` records who
+/// attached them, which is what filing-undo keys on.
+pub async fn add_note_tags(
+    pool: &SqlitePool,
+    note_id: &str,
+    tag_ids: &[String],
+    added_by: &str,
+) -> Result<(), String> {
+    for tag_id in tag_ids {
+        sqlx::query(
+            "INSERT INTO note_tags (note_id, tag_id, added_by) VALUES (?, ?, ?)
+             ON CONFLICT(note_id, tag_id) DO NOTHING",
+        )
+        .bind(note_id)
+        .bind(tag_id)
+        .bind(added_by)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Whether the note already carries at least one model-added tag. Auto-tagging
+/// uses this to run once per note rather than on every idle tick.
+pub async fn has_model_tags(pool: &SqlitePool, note_id: &str) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM note_tags WHERE note_id = ? AND added_by = 'model'",
+    )
+    .bind(note_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// Delete tags that are not attached to any note. Tags exist only to label
+/// notes — an orphan tag (created then detached, or left by a deleted note)
+/// is noise, so it is pruned. Returns how many were removed.
+pub async fn prune_orphans(pool: &SqlitePool) -> Result<u64, String> {
+    let removed =
+        sqlx::query("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM note_tags)")
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{notes, test_pool};
+
+    #[tokio::test]
+    async fn tag_names_are_unique_case_insensitively() {
+        let pool = test_pool().await;
+        let a = create_tag(&pool, "Research").await.unwrap();
+        let b = create_tag(&pool, "research").await.unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(list(&pool).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn setting_tags_replaces_the_previous_set() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        let a = create_tag(&pool, "a").await.unwrap();
+        let b = create_tag(&pool, "b").await.unwrap();
+        set_note_tags(&pool, &note.id, &[a.id.clone(), b.id.clone()], "user")
+            .await
+            .unwrap();
+        set_note_tags(&pool, &note.id, std::slice::from_ref(&b.id), "user")
+            .await
+            .unwrap();
+        let tags = for_note(&pool, &note.id).await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].id, b.id);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_tag_removes_it_from_notes() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        let tag = create_tag(&pool, "t").await.unwrap();
+        set_note_tags(&pool, &note.id, std::slice::from_ref(&tag.id), "user")
+            .await
+            .unwrap();
+        delete(&pool, &tag.id).await.unwrap();
+        assert!(for_note(&pool, &note.id).await.unwrap().is_empty());
+    }
+}

@@ -1,0 +1,205 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ipc } from '@/lib/ipc';
+import type { McpServer } from '@/lib/types';
+import Dialog from '@/components/shared/Dialog';
+
+const BUILTIN_NAMES = new Set(['kitty-tools']);
+
+function statusBadge(server: McpServer) {
+  if (!server.enabled) return <span className="badge">off</span>;
+  if (server.status === 'connected') return <span className="badge badge-ok">connected</span>;
+  return <span className="badge badge-warn">{server.status || 'disconnected'}</span>;
+}
+
+export default function McpServersPanel() {
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [toolsEnabled, setToolsEnabled] = useState(true);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [list, enabled] = await Promise.all([ipc.listMcpServers(), ipc.getKittyToolsEnabled()]);
+      setServers(list);
+      setToolsEnabled(enabled);
+    } catch {
+      setServers([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 10_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  const builtin = servers.find((s) => BUILTIN_NAMES.has(s.name));
+  const remote = servers.filter((s) => !BUILTIN_NAMES.has(s.name));
+
+  const toggleTools = async (enabled: boolean) => {
+    setError(null);
+    try {
+      await ipc.setKittyToolsEnabled(enabled);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const addRemote = async () => {
+    setError(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (token.trim()) headers.Authorization = `Bearer ${token.trim()}`;
+      await ipc.addMcpServer({
+        name: name.trim(),
+        transport: 'streamable_http',
+        url: url.trim(),
+        headers,
+        enabled: true,
+      });
+      setAdding(false);
+      setName('');
+      setUrl('');
+      setToken('');
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <>
+      <h2>MCP servers</h2>
+      <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
+        Bacon offers its sessions read-only file tools, scoped to its own data directory. Anything
+        else is denied automatically and shown as a notice.
+      </p>
+      {error && <p className="form-error">{error}</p>}
+      <div className="card">
+        <div className="card-row">
+          <div className="grow">
+            <div className="card-title">kitty-tools (read-only)</div>
+            <div className="card-sub">
+              Read PDFs, Word, Excel and text inside Bacon's data directory. Writes and shell are
+              denied.
+            </div>
+          </div>
+          {builtin && statusBadge(builtin)}
+          <label className="field-row" style={{ fontSize: '0.85rem' }}>
+            <input
+              type="checkbox"
+              checked={toolsEnabled}
+              onChange={(e) => void toggleTools(e.target.checked)}
+            />
+            Enabled
+          </label>
+          {builtin && builtin.enabled && builtin.status !== 'connected' && (
+            <button
+              className="ghost-btn"
+              onClick={() => void ipc.connectMcpServer(builtin.id).then(refresh)}
+            >
+              Reconnect
+            </button>
+          )}
+        </div>
+      </div>
+
+      <h3>Remote servers</h3>
+      {remote.length === 0 && (
+        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          No remote servers registered.
+        </p>
+      )}
+      {remote.map((s) => (
+        <div className="card" key={s.id}>
+          <div className="card-row">
+            <div className="grow">
+              <div className="card-title">{s.name}</div>
+              <div className="card-sub">{s.url ?? s.command ?? s.transport}</div>
+            </div>
+            {statusBadge(s)}
+            <button
+              className="ghost-btn"
+              onClick={() =>
+                void ipc
+                  .setMcpServerEnabled(s.id, !s.enabled)
+                  .then(refresh)
+                  .catch((e) => setError(String(e)))
+              }
+            >
+              {s.enabled ? 'Disable' : 'Enable'}
+            </button>
+            <button
+              className="danger-btn"
+              onClick={() => void ipc.deleteMcpServer(s.id).then(refresh)}
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      ))}
+      <button className="primary-btn" onClick={() => setAdding(true)}>
+        Add remote server
+      </button>
+
+      {adding && (
+        <Dialog title="Add remote MCP server" onClose={() => setAdding(false)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void addRemote();
+            }}
+          >
+            <div className="field">
+              <label htmlFor="mcp-name">Name</label>
+              <input
+                id="mcp-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="mcp-url">URL</label>
+              <input
+                id="mcp-url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://…"
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="mcp-token">Bearer token (optional)</label>
+              <input
+                id="mcp-token"
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                autoComplete="off"
+              />
+              <span className="hint">Stored encrypted in the engine; never shown again.</span>
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="primary-btn">
+                Add and connect
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-close
+                onClick={() => setAdding(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </>
+  );
+}

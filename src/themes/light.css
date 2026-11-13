@@ -1,0 +1,21 @@
+:root {
+  --font-family: 'Montserrat', system-ui, sans-serif;
+  --bg: #faf7f2;
+  --surface: #f1ece4;
+  --surface-2: #e7e0d5;
+  --text: #241f1a;
+  --text-muted: #5c554b;
+  --accent: #8a5a00;
+  --accent-text: #fff8ec;
+  --border: #d8d0c3;
+  --radius: 8px;
+  --selection: #e9dcc0;
+  --overlay-opacity: rgba(36, 31, 26, 0.35);
+  --overlay-shadow: 0 8px 28px rgba(36, 31, 26, 0.18);
+  --ok: #2e6b2e;
+  --ok-bg: rgba(46, 107, 46, 0.1);
+  --warn-text: #7a5200;
+  --warn-bg: rgba(122, 82, 0, 0.1);
+  --danger-text: #9c3030;
+  --danger-bg: rgba(156, 48, 48, 0.1);
+}

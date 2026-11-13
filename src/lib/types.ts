@@ -1,0 +1,309 @@
+export type StackStatus = 'starting' | 'ok' | 'backend_down';
+export type StartupPhase = 'spawning_backend' | 'ready';
+export type NetworkTier = 'local' | 'personal' | 'remote';
+
+export interface FilingConfig {
+  confidence_threshold: number;
+  max_new_tags: number;
+}
+
+export interface Config {
+  providers: ProviderProfile[];
+  active_provider_id: string | null;
+  needs_default_provider: boolean;
+  theme: string;
+  ask_shortcut: string;
+  bigtiny_command: string | null;
+  bigtiny_args: string[] | null;
+  setup_completed: boolean;
+  kitty_tools_enabled: boolean;
+  filing: FilingConfig;
+}
+
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  provider_type: string;
+  base_url: string;
+  models: string[];
+  is_trusted: boolean;
+  temperature: number | null;
+  top_p: number | null;
+  top_k: number | null;
+  min_p: number | null;
+  presence_penalty: number | null;
+  frequency_penalty: number | null;
+  max_tokens: number | null;
+  context_length: number | null;
+  parallel_slots: number | null;
+  supports_tools: boolean | null;
+  supports_vision: boolean;
+  created_at: string;
+}
+
+export interface ProviderView extends ProviderProfile {
+  network_tier: NetworkTier;
+  requires_key: boolean;
+  has_secret: boolean;
+  active: boolean;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  transport: string;
+  command: string | null;
+  args: string[];
+  url: string | null;
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  timeout_s: number | null;
+  enabled: boolean;
+  status: string;
+  error_message: string | null;
+}
+
+export interface EngineInfo {
+  status: StackStatus;
+  port: number | null;
+  instance_id: string | null;
+  daemon_version: string | null;
+  spawned_by_us: boolean;
+  restart_needed: boolean;
+  startup_error: string | null;
+}
+
+export interface Folder {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  is_system: boolean;
+}
+
+export interface Note {
+  id: string;
+  folder_id: string;
+  title: string;
+  body_md: string;
+  created_at: string;
+  updated_at: string;
+  placed_by: 'default' | 'user' | 'model';
+  created_by: 'user' | 'tool';
+}
+
+export interface NoteSummary {
+  id: string;
+  folder_id: string;
+  title: string;
+  updated_at: string;
+  placed_by: 'default' | 'user' | 'model';
+  created_by: 'user' | 'tool';
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+}
+
+export interface VersionMeta {
+  id: string;
+  title: string;
+  created_at: string;
+  cause: 'edit' | 'suggestion' | 'tool' | 'restore';
+}
+
+export interface Version extends VersionMeta {
+  note_id: string;
+  body_md: string;
+}
+
+export interface FilingEntry {
+  id: string;
+  note_id: string;
+  from_folder: string;
+  to_folder: string;
+  tags_added: string[];
+  at: string;
+  undone: boolean;
+}
+
+export interface ApprovalDecided {
+  action_id: string;
+  session_id: string;
+  tool_name: string;
+  decision: 'allow' | 'reject';
+  reason: string | null;
+  answered: boolean;
+}
+
+export interface SearchHit {
+  chunk_id: string;
+  note_id: string | null;
+  source_id: string | null;
+  title: string;
+  folder_id: string;
+  text: string;
+  page: number | null;
+  read_by: 'text' | 'vision';
+  score: number;
+}
+
+export interface SearchResponse {
+  hits: SearchHit[];
+  embedding_available: boolean;
+  embedding_model: string | null;
+}
+
+export interface IndexStatus {
+  indexing: boolean;
+  model: string | null;
+}
+
+export interface EmbeddingStatus {
+  model_on_disk: boolean;
+  path: string | null;
+  using_kitty_copy: boolean;
+  engine_has_model: boolean;
+  downloading: boolean;
+  download_id: string | null;
+  received: number;
+  total: number | null;
+  partial: boolean;
+  restart_needed: boolean;
+}
+
+export interface DownloadProgress {
+  download_id: string;
+  model: string;
+  received: number;
+  total: number | null;
+  done: boolean;
+  error: string | null;
+}
+
+export interface Source {
+  id: string;
+  folder_id: string;
+  kind: string;
+  title: string;
+  origin: string;
+  fingerprint: string;
+  imported_at: string;
+}
+
+export interface ImportResult {
+  title: string;
+  status: 'imported' | 'updated' | 'already' | 'error';
+  source_id: string | null;
+  message: string | null;
+}
+
+export interface ExportCheck {
+  kind: 'heading_skip' | 'image_alt' | 'table_header';
+  line: number;
+  message: string;
+  image_src: string | null;
+}
+
+export interface CommentThread {
+  id: string;
+  note_id: string;
+  anchor_start: number;
+  anchor_end: number;
+  anchor_quote: string;
+  session_id: string | null;
+  status: 'open' | 'detached';
+}
+
+export interface Suggestion {
+  id: string;
+  thread_id: string;
+  range_start: number;
+  range_end: number;
+  replacement: string;
+  status: 'pending' | 'accepted' | 'rejected';
+}
+
+export interface ThreadView extends CommentThread {
+  suggestions: Suggestion[];
+}
+
+export interface HistoryMessage {
+  role: string;
+  text: string;
+}
+
+export interface Conversation {
+  id: string;
+  scope_folder_id: string | null;
+  session_id: string | null;
+  title: string;
+  created_at: string;
+}
+
+export interface AskContext {
+  engine_up: boolean;
+  provider_name: string | null;
+  embedding_available: boolean;
+}
+
+export interface Citation {
+  chunk_id: string;
+  note_id: string | null;
+  source_id: string | null;
+  title: string;
+  page: number | null;
+  read_by: 'text' | 'vision';
+}
+
+export interface AskDone {
+  conversation_id: string;
+  text: string;
+  error: string | null;
+  citations: Citation[];
+}
+
+export interface CommentDone {
+  thread_id: string;
+  text: string;
+  error: string | null;
+  suggestion_id: string | null;
+}
+
+export interface FilingSuggestion {
+  id: string;
+  note_id: string;
+  kind: 'move' | 'new_folder';
+  payload: {
+    folder_id?: string;
+    folder_name?: string;
+    name?: string;
+    confidence?: number;
+    tags?: string[];
+  };
+  status: string;
+  created_at: string;
+}
+
+export type FilingOutcome =
+  | { outcome: 'filed'; entry_id: string; folder_name: string; tags_added: string[] }
+  | { outcome: 'stayed'; suggestion_id: string | null }
+  | { outcome: 'skipped' };
+
+export interface FilingFiledEvent {
+  note_id: string;
+  entry_id: string;
+  title: string;
+  folder_name: string;
+  tags_added: string[];
+}
+
+export interface VisionResult {
+  pages_read: number;
+  pages_failed: number;
+  image_only_pages: number;
+}
+
+export interface AltDraft {
+  alt: string;
+}

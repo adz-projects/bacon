@@ -1,0 +1,341 @@
+//! Keep the daemon's provider registry in step with Bacon's provider cards.
+//! Every usable card is registered (not just the default); a deleted card's
+//! row is removed with its key; the default is set per-app via
+//! `PATCH /api/apps/me` — never by touching another app's rows.
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager};
+
+use crate::bigtiny::client::ensure_client;
+use crate::config::providers::{get_secret_async, ProviderProfile};
+use crate::state::AppState;
+
+/// Map a card onto BigTiny's `(provider_type, base_url)` pair. The engine's
+/// OpenAI-compatible client appends `/v1/chat/completions` itself, so a base
+/// URL already ending in `/v1` must be stripped.
+pub(crate) fn bigtiny_provider_target(profile: &ProviderProfile) -> (String, String) {
+    if profile.provider_type == "anthropic" {
+        return ("anthropic".to_string(), normalize_scheme(&profile.base_url));
+    }
+    let base = normalize_scheme(&profile.base_url);
+    let base = base.trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    ("openai_compat".to_string(), base.to_string())
+}
+
+/// Prepend `http://` to a scheme-less base URL: the daemon gets one URL and
+/// cannot fan out https-then-http the way Bacon's own probe does.
+fn normalize_scheme(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
+    let (profiles, default_id) = {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().unwrap();
+        (cfg.providers.clone(), cfg.active_provider_id.clone())
+    };
+    let mut cards = Vec::with_capacity(profiles.len());
+    for profile in &profiles {
+        let api_key = get_secret_async(&profile.id).await;
+        cards.push(provider_body(profile, api_key));
+    }
+    let client = ensure_client(app)?;
+    sync_cards(&client, &cards, default_id.as_deref()).await
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProviderCard {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String,
+    pub base_url: String,
+    pub config: Value,
+    pub api_key: Option<String>,
+}
+
+/// Every optional setting is present, `null` when unset: the daemon merges
+/// `config` key by key, so an omitted key would leave a stale value behind.
+pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) -> ProviderCard {
+    let (provider_type, base_url) = bigtiny_provider_target(profile);
+    let config = json!({
+        "model": profile.models.first(),
+        // The wire `provider_type` column is DB-constrained to
+        // openai_compat|anthropic; the granular dialect rides in the blob.
+        "provider_dialect": profile.provider_type,
+        "temperature": profile.temperature,
+        "top_p": profile.top_p,
+        "top_k": profile.top_k,
+        "min_p": profile.min_p,
+        "presence_penalty": profile.presence_penalty,
+        "frequency_penalty": profile.frequency_penalty,
+        "max_tokens": profile.max_tokens,
+        "context_length": profile.context_length,
+        "parallel_slots": profile.parallel_slots,
+        "supports_tools": profile.tools_supported(),
+        "supports_vision": profile.supports_vision,
+        "hosted": crate::config::providers::is_hosted_endpoint(&base_url),
+    });
+    ProviderCard {
+        id: profile.id.clone(),
+        name: profile.name.clone(),
+        provider_type,
+        base_url,
+        config,
+        api_key,
+    }
+}
+
+pub(crate) async fn sync_cards(
+    client: &super::client::BigTinyClient,
+    cards: &[ProviderCard],
+    default_id: Option<&str>,
+) -> Result<(), String> {
+    let (rows, result) = upsert_rows(client, cards).await?;
+    for stale in stale_rows(&rows, cards) {
+        if let Err(e) = client.delete(&format!("/api/providers/{stale}")).await {
+            tracing::warn!("could not remove provider {stale} from the engine: {e}");
+        }
+    }
+    if let Some(id) = default_id.filter(|id| cards.iter().any(|c| c.id == *id)) {
+        set_app_default(client, id).await;
+    }
+    result
+}
+
+async fn upsert_rows(
+    client: &super::client::BigTinyClient,
+    cards: &[ProviderCard],
+) -> Result<(Vec<Value>, Result<(), String>), String> {
+    let existing = client.get_json("/api/providers").await?;
+    let rows: Vec<Value> = existing
+        .get("providers")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let row_of = |id: &str| rows.iter().find(|r| r["id"].as_str() == Some(id));
+
+    let mut first_error: Option<String> = None;
+    for card in cards {
+        let result = match row_of(&card.id) {
+            // The wire type cannot be changed in place; replace the row.
+            Some(row) if row["provider_type"].as_str() != Some(card.provider_type.as_str()) => {
+                match client.delete(&format!("/api/providers/{}", card.id)).await {
+                    Ok(_) => create_row(client, card).await,
+                    Err(e) => Err(e),
+                }
+            }
+            Some(_) => {
+                let body = json!({
+                    "name": card.name,
+                    "base_url": card.base_url,
+                    "config": card.config,
+                    "fallback_priority": 1,
+                    // Explicit null when there is no key: an omitted api_key
+                    // means "leave the stored one alone".
+                    "api_key": card.api_key,
+                });
+                client
+                    .patch_json(&format!("/api/providers/{}", card.id), &body)
+                    .await
+                    .map(|_| ())
+            }
+            None => create_row(client, card).await,
+        };
+        if let Err(e) = result {
+            tracing::warn!("could not sync provider {} to the engine: {e}", card.id);
+            first_error.get_or_insert(e);
+        }
+    }
+    Ok((rows, first_error.map_or(Ok(()), Err)))
+}
+
+async fn create_row(
+    client: &super::client::BigTinyClient,
+    card: &ProviderCard,
+) -> Result<(), String> {
+    let mut body = json!({
+        "id": card.id,
+        "name": card.name,
+        "provider_type": card.provider_type,
+        "base_url": card.base_url,
+        "fallback_priority": 1,
+        "config": card.config,
+    });
+    if let Some(key) = &card.api_key {
+        body["api_key"] = Value::String(key.clone());
+    }
+    client.post_json("/api/providers", &body).await.map(|_| ())
+}
+
+/// Only Bacon's own rows that no card accounts for — never another app's,
+/// never a shared one.
+fn stale_rows(rows: &[Value], cards: &[ProviderCard]) -> Vec<String> {
+    rows.iter()
+        .filter(|r| r["app_id"].as_str() == Some(crate::lifecycle::bigtiny_app_key::APP_ID))
+        .filter_map(|r| r["id"].as_str())
+        .filter(|id| !cards.iter().any(|c| c.id == *id))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn set_app_default(client: &super::client::BigTinyClient, active_id: &str) {
+    if let Err(e) = client
+        .patch_json("/api/apps/me", &json!({ "default_provider_id": active_id }))
+        .await
+    {
+        tracing::warn!("could not set Bacon's default provider to {active_id}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(provider_type: &str, base_url: &str) -> ProviderProfile {
+        ProviderProfile {
+            id: "p1".into(),
+            name: "Test".into(),
+            provider_type: provider_type.into(),
+            base_url: base_url.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_optional_setting_is_sent_even_when_unset() {
+        let mut p = profile("openrouter", "https://openrouter.ai/api/v1");
+        p.models = vec!["a/b".into()];
+        let card = provider_body(&p, None);
+        let config = card.config.as_object().unwrap();
+        for key in [
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "max_tokens",
+            "context_length",
+            "parallel_slots",
+        ] {
+            assert!(config.contains_key(key), "{key} must be sent");
+            assert!(config[key].is_null(), "{key} is unset");
+        }
+        assert_eq!(config["model"], "a/b");
+        assert_eq!(config["supports_tools"], true);
+        p.supports_tools = Some(false);
+        assert_eq!(provider_body(&p, None).config["supports_tools"], false);
+    }
+
+    #[test]
+    fn stale_rows_are_bacons_rows_without_a_card() {
+        let rows = vec![
+            json!({"id": "keep", "app_id": "bacon"}),
+            json!({"id": "gone", "app_id": "bacon"}),
+            json!({"id": "theirs", "app_id": "kitty"}),
+            json!({"id": "shared", "app_id": null}),
+        ];
+        let cards = vec![provider_body(
+            &ProviderProfile {
+                id: "keep".into(),
+                ..profile("anthropic", "x")
+            },
+            None,
+        )];
+        assert_eq!(stale_rows(&rows, &cards), ["gone"]);
+    }
+
+    #[tokio::test]
+    async fn sync_brings_the_engine_in_line_with_the_cards() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/api/providers")
+            .with_body(
+                json!({"providers": [
+                    {"id": "old", "provider_type": "openai_compat", "app_id": "bacon"},
+                    {"id": "edited", "provider_type": "openai_compat", "app_id": "bacon"},
+                ]})
+                .to_string(),
+            )
+            .create_async()
+            .await;
+        let patched = server
+            .mock("PATCH", "/api/providers/edited")
+            .match_body(mockito::Matcher::PartialJson(
+                json!({"name": "Edited", "api_key": null}),
+            ))
+            .with_body("{}")
+            .create_async()
+            .await;
+        let created = server
+            .mock("POST", "/api/providers")
+            .match_body(mockito::Matcher::PartialJson(
+                json!({"id": "new", "api_key": "sk"}),
+            ))
+            .with_body(r#"{"id":"new"}"#)
+            .create_async()
+            .await;
+        let removed = server
+            .mock("DELETE", "/api/providers/old")
+            .with_body("{}")
+            .create_async()
+            .await;
+        let default = server
+            .mock("PATCH", "/api/apps/me")
+            .match_body(mockito::Matcher::Json(
+                json!({"default_provider_id": "new"}),
+            ))
+            .with_body("{}")
+            .create_async()
+            .await;
+
+        let edited = ProviderProfile {
+            id: "edited".into(),
+            name: "Edited".into(),
+            ..profile("openrouter", "https://x")
+        };
+        let new = ProviderProfile {
+            id: "new".into(),
+            ..profile("custom_openai", "http://box:1")
+        };
+        let cards = vec![
+            provider_body(&edited, None),
+            provider_body(&new, Some("sk".into())),
+        ];
+        let client = crate::bigtiny::client::BigTinyClient::new(server.url(), None);
+        sync_cards(&client, &cards, Some("new")).await.unwrap();
+
+        patched.assert_async().await;
+        created.assert_async().await;
+        removed.assert_async().await;
+        default.assert_async().await;
+    }
+
+    #[test]
+    fn anthropic_maps_to_native_provider() {
+        let (t, url) = bigtiny_provider_target(&profile("anthropic", "https://api.anthropic.com"));
+        assert_eq!(t, "anthropic");
+        assert_eq!(url, "https://api.anthropic.com");
+    }
+
+    #[test]
+    fn openrouter_strips_trailing_v1() {
+        let (t, url) =
+            bigtiny_provider_target(&profile("openrouter", "https://openrouter.ai/api/v1"));
+        assert_eq!(t, "openai_compat");
+        assert_eq!(url, "https://openrouter.ai/api");
+    }
+
+    #[test]
+    fn scheme_less_base_url_gets_http_prepended() {
+        let (t, url) = bigtiny_provider_target(&profile("custom_openai", "192.168.1.199:8081"));
+        assert_eq!(t, "openai_compat");
+        assert_eq!(url, "http://192.168.1.199:8081");
+    }
+}

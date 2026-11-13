@@ -1,0 +1,272 @@
+//! The embedding model: status, download (resumable, sha256-verified),
+//! cancel. The engine loads the model at spawn, so a fresh download needs
+//! an engine restart when Bacon was the spawner — surfaced, not automatic.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::models::{self, download};
+use crate::state::{ActiveDownload, AppState, DownloadProgress};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmbeddingStatus {
+    pub model_on_disk: bool,
+    pub path: Option<String>,
+    /// True when the file is Kitty's copy, used read-only.
+    pub using_kitty_copy: bool,
+    /// What the running engine actually loaded (may lag a fresh download).
+    pub engine_has_model: bool,
+    pub downloading: bool,
+    pub download_id: Option<String>,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub partial: bool,
+    pub restart_needed: bool,
+}
+
+#[tauri::command]
+pub async fn embedding_status(app: AppHandle) -> Result<EmbeddingStatus, String> {
+    let path = models::embedding_model_path();
+    let model_on_disk = path.is_some();
+    let own_dir = models::models_dir().ok();
+    let using_kitty_copy = path
+        .as_ref()
+        .zip(own_dir.as_ref())
+        .map(|(p, d)| !models::is_within(p, d))
+        .unwrap_or(false);
+
+    let engine_has_model = match crate::bigtiny::client::ensure_client(&app) {
+        Ok(client) => client
+            .get_json("/api/apps/me/plugins")
+            .await
+            .ok()
+            .and_then(|v| v.get("semantic_embeddings").and_then(|b| b.as_bool()))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+
+    let state = app.state::<AppState>();
+    let active = state
+        .downloads
+        .lock()
+        .unwrap()
+        .values()
+        .find(|d| d.progress.model == models::EMBEDDING_FILE)
+        .map(|d| d.progress.clone());
+    let spawned_by_us = state.bigtiny.lock().unwrap().spawned_by_us;
+
+    Ok(EmbeddingStatus {
+        model_on_disk,
+        path: path.map(|p| p.to_string_lossy().into_owned()),
+        using_kitty_copy,
+        engine_has_model,
+        downloading: active.is_some(),
+        download_id: active.as_ref().map(|p| p.download_id.clone()),
+        received: active.as_ref().map(|p| p.received).unwrap_or(0),
+        total: active.as_ref().and_then(|p| p.total),
+        partial: models::partial_embedding().is_some(),
+        restart_needed: model_on_disk && !engine_has_model && spawned_by_us,
+    })
+}
+
+#[tauri::command]
+pub async fn download_embedding_model(app: AppHandle) -> Result<String, String> {
+    if models::embedding_model_ready() {
+        return Err("The embedding model is already installed".to_string());
+    }
+    let id = {
+        let state = app.state::<AppState>();
+        let mut downloads = state.downloads.lock().unwrap();
+        if let Some((id, _)) = downloads
+            .iter()
+            .find(|(_, d)| d.progress.model == models::EMBEDDING_FILE)
+        {
+            return Ok(id.clone());
+        }
+        let id = format!("dl_{}", chrono::Utc::now().timestamp_millis());
+        downloads.insert(
+            id.clone(),
+            ActiveDownload {
+                progress: DownloadProgress {
+                    download_id: id.clone(),
+                    model: models::EMBEDDING_FILE.to_string(),
+                    received: 0,
+                    total: None,
+                    done: false,
+                    error: None,
+                },
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        id
+    };
+    let spec = download::DownloadSpec {
+        repo: models::EMBEDDING_REPO.to_string(),
+        file: models::EMBEDDING_FILE.to_string(),
+        rev: "main".to_string(),
+        sha256: None,
+        expected_size: None,
+    };
+    let app2 = app.clone();
+    let id2 = id.clone();
+    tauri::async_runtime::spawn(async move {
+        run_download(app2, spec, id2).await;
+    });
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let downloads = state.downloads.lock().unwrap();
+    let d = downloads
+        .get(&id)
+        .ok_or("That download is no longer running")?;
+    d.cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn emit_progress(app: &AppHandle, id: &str, mutate: impl FnOnce(&mut DownloadProgress)) {
+    let progress = {
+        let state = app.state::<AppState>();
+        let mut downloads = state.downloads.lock().unwrap();
+        let Some(d) = downloads.get_mut(id) else {
+            return;
+        };
+        mutate(&mut d.progress);
+        d.progress.clone()
+    };
+    let _ = app.emit("models://progress", progress);
+}
+
+async fn run_download(app: AppHandle, spec: download::DownloadSpec, id: String) {
+    let result = run_download_inner(&app, &spec, &id).await;
+    let finished = {
+        let state = app.state::<AppState>();
+        let mut downloads = state.downloads.lock().unwrap();
+        downloads.remove(&id)
+    };
+    let cancel = finished.map(|d| d.cancel);
+    match result {
+        Ok(path) => {
+            emit_progress(&app, &id, |p| {
+                p.done = true;
+                p.error = None;
+            });
+            let _ = app.emit(
+                "models://ready",
+                serde_json::json!({ "path": path.to_string_lossy() }),
+            );
+        }
+        Err(e) => {
+            let cancelled = cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false);
+            let message = if cancelled {
+                "The download was cancelled; its fragment is kept for resuming".to_string()
+            } else {
+                e.to_string()
+            };
+            emit_progress(&app, &id, |p| {
+                p.done = true;
+                p.error = Some(message);
+            });
+        }
+    }
+}
+
+async fn run_download_inner(
+    app: &AppHandle,
+    spec: &download::DownloadSpec,
+    id: &str,
+) -> Result<std::path::PathBuf, download::DownloadError> {
+    let dir = models::models_dir().map_err(download::DownloadError::Transport)?;
+    std::fs::create_dir_all(&dir)?;
+
+    let http = crate::util::http_client();
+    let (size, sha) = download::head_metadata(&http, spec, None).await;
+    let spec = download::DownloadSpec {
+        sha256: sha,
+        expected_size: size,
+        ..spec.clone()
+    };
+    download::check_space(&dir, spec.expected_size)?;
+    emit_progress(app, id, |p| p.total = spec.expected_size);
+
+    let cancel = {
+        let state = app.state::<AppState>();
+        let downloads = state.downloads.lock().unwrap();
+        downloads
+            .get(id)
+            .map(|d| d.cancel.clone())
+            .ok_or_else(|| download::DownloadError::Transport("download vanished".into()))?
+    };
+
+    download::write_meta(&dir, &spec.file, &spec)?;
+    let mut offset = download::resume_offset(&dir, &spec.file, &spec);
+
+    let mut req = http.get(spec.url());
+    if offset > 0 {
+        req = req.header("Range", format!("bytes={offset}-"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| download::DownloadError::Transport(e.to_string()))?;
+    match download::plan_resume(&spec.url(), resp.status(), offset)? {
+        download::ResumePlan::Append => {}
+        download::ResumePlan::DiscardFragment => {
+            let _ = std::fs::remove_file(download::part_path(&dir, &spec.file));
+            offset = 0;
+            let resp = http
+                .get(spec.url())
+                .send()
+                .await
+                .map_err(|e| download::DownloadError::Transport(e.to_string()))?;
+            if !resp.status().is_success() {
+                return Err(download::DownloadError::Transport(format!(
+                    "{} returned {}",
+                    spec.url(),
+                    resp.status()
+                )));
+            }
+            return stream_to_file(app, id, &dir, &spec, offset, resp, &cancel).await;
+        }
+    }
+    stream_to_file(app, id, &dir, &spec, offset, resp, &cancel).await
+}
+
+async fn stream_to_file(
+    app: &AppHandle,
+    id: &str,
+    dir: &std::path::Path,
+    spec: &download::DownloadSpec,
+    offset: u64,
+    resp: reqwest::Response,
+    cancel: &AtomicBool,
+) -> Result<std::path::PathBuf, download::DownloadError> {
+    let part = download::part_path(dir, &spec.file);
+    let mut last_emit = offset;
+    let app_for_progress = app.clone();
+    let id_for_progress = id.to_string();
+    let total = spec.expected_size;
+    let mut on_progress = move |received: u64| {
+        // Throttle events to ~1 MB steps; the final state is emitted by the
+        // caller regardless.
+        if received - last_emit >= 1_000_000 || Some(received) == total {
+            last_emit = received;
+            emit_progress(&app_for_progress, &id_for_progress, |p| {
+                p.received = received
+            });
+        }
+    };
+    download::append_stream(&part, offset, resp.bytes_stream(), &mut on_progress, cancel).await?;
+    let path = download::verify_and_finalize(dir, &spec.file, spec.sha256.as_deref())?;
+    emit_progress(app, id, |p| {
+        p.received = std::fs::metadata(&path)
+            .map(|m| m.len())
+            .unwrap_or(p.received);
+    });
+    Ok(path)
+}

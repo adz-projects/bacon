@@ -1,0 +1,278 @@
+import { create } from 'zustand';
+import { ipc, onDbChanged } from '@/lib/ipc';
+import type { Folder, Note, NoteSummary, Source, Tag } from '@/lib/types';
+
+export const TO_BE_FILED = 'to-be-filed';
+
+interface NotesState {
+  folders: Folder[];
+  notes: NoteSummary[];
+  sources: Source[];
+  tags: Tag[];
+  selectedFolderId: string | null;
+  selectedTagId: string | null;
+  currentNote: Note | null;
+  currentSource: Source | null;
+  currentTags: Tag[];
+  dirty: boolean;
+  treeOpen: boolean;
+  historyOpen: boolean;
+  /// A passage to scroll to once the note's editor is mounted (citations).
+  pendingReveal: { noteId: string; text: string } | null;
+  /// Text to insert at the cursor once the note's editor is mounted (a file
+  /// dropped onto the note imports a source and references it).
+  pendingInsert: { noteId: string; text: string } | null;
+
+  init: () => Promise<void>;
+  refreshLists: () => Promise<void>;
+  selectFolder: (id: string | null) => Promise<void>;
+  selectTag: (id: string | null) => Promise<void>;
+  toggleTree: () => void;
+  setHistoryOpen: (open: boolean) => void;
+
+  openNote: (id: string) => Promise<void>;
+  openNoteAtPassage: (id: string, text: string) => Promise<void>;
+  consumeReveal: () => { noteId: string; text: string } | null;
+  consumeInsert: () => { noteId: string; text: string } | null;
+  closeNote: () => Promise<void>;
+  openSource: (id: string) => Promise<void>;
+  closeSource: () => void;
+  deleteSource: (id: string) => Promise<void>;
+  createNote: (folderId: string | null) => Promise<void>;
+  saveCurrent: (title: string, bodyMd: string) => Promise<void>;
+  snapshotIfDirty: () => Promise<void>;
+  deleteCurrent: () => Promise<void>;
+  moveCurrent: (folderId: string) => Promise<void>;
+  /// Move a note or source (from a list row) to another folder.
+  moveNoteTo: (id: string, folderId: string) => Promise<void>;
+  moveSourceTo: (id: string, folderId: string) => Promise<void>;
+  moveCurrentSource: (folderId: string) => Promise<void>;
+  refreshCurrentTags: () => Promise<void>;
+  setCurrentTags: (tagIds: string[]) => Promise<void>;
+
+  createFolder: (name: string, parentId: string | null) => Promise<void>;
+  renameFolder: (id: string, name: string) => Promise<void>;
+  moveFolder: (id: string, parentId: string | null) => Promise<void>;
+  deleteFolder: (id: string) => Promise<void>;
+  createTag: (name: string) => Promise<Tag>;
+  deleteTag: (id: string) => Promise<void>;
+}
+
+export const useNotesStore = create<NotesState>((set, get) => ({
+  folders: [],
+  notes: [],
+  sources: [],
+  tags: [],
+  selectedFolderId: TO_BE_FILED,
+  selectedTagId: null,
+  currentNote: null,
+  currentSource: null,
+  currentTags: [],
+  dirty: false,
+  treeOpen: true,
+  historyOpen: false,
+  pendingReveal: null,
+  pendingInsert: null,
+
+  init: async () => {
+    await get().refreshLists();
+    await onDbChanged(() => {
+      const s = get();
+      void s.refreshLists();
+      if (s.currentNote && !s.dirty) {
+        void ipc.getNote(s.currentNote.id).then((note) => {
+          if (get().currentNote?.id === note.id && !get().dirty) {
+            set({ currentNote: note });
+          }
+        });
+      }
+    });
+  },
+
+  refreshLists: async () => {
+    const { selectedFolderId, selectedTagId } = get();
+    const [folders, notes, tags, sources] = await Promise.all([
+      ipc.listFolders(),
+      ipc.listNotes(selectedFolderId, selectedTagId),
+      ipc.listTags(),
+      selectedTagId ? Promise.resolve([]) : ipc.listSources(selectedFolderId),
+    ]);
+    set({ folders, notes, tags, sources });
+  },
+
+  selectFolder: async (id) => {
+    await get().closeNote();
+    get().closeSource();
+    set({ selectedFolderId: id, selectedTagId: null });
+    await get().refreshLists();
+  },
+
+  selectTag: async (id) => {
+    await get().closeNote();
+    get().closeSource();
+    set({ selectedTagId: id, selectedFolderId: null });
+    await get().refreshLists();
+  },
+
+  toggleTree: () => set((s) => ({ treeOpen: !s.treeOpen })),
+  setHistoryOpen: (open) => set({ historyOpen: open }),
+
+  openNote: async (id) => {
+    const current = get().currentNote;
+    if (current?.id === id) return;
+    await get().closeNote();
+    get().closeSource();
+    const [note, tags] = await Promise.all([ipc.getNote(id), ipc.tagsForNote(id)]);
+    set({ currentNote: note, currentTags: tags, dirty: false, historyOpen: false });
+  },
+
+  openNoteAtPassage: async (id, text) => {
+    await get().openNote(id);
+    set({ pendingReveal: { noteId: id, text } });
+  },
+
+  consumeReveal: () => {
+    const reveal = get().pendingReveal;
+    if (reveal) set({ pendingReveal: null });
+    return reveal;
+  },
+
+  consumeInsert: () => {
+    const insert = get().pendingInsert;
+    if (insert) set({ pendingInsert: null });
+    return insert;
+  },
+
+  closeNote: async () => {
+    const { currentNote, dirty } = get();
+    if (currentNote && dirty) {
+      await ipc.snapshotNote(currentNote.id);
+    }
+    if (currentNote) {
+      // Filing runs on close, never while editing (rule 6). Best-effort:
+      // no provider / engine down is a silent skip, not an error.
+      void ipc.maybeFileNote(currentNote.id).catch(() => {});
+    }
+    set({ currentNote: null, currentTags: [], dirty: false, historyOpen: false });
+  },
+
+  openSource: async (id) => {
+    await get().closeNote();
+    const source = await ipc.getSource(id);
+    set({ currentSource: source });
+  },
+
+  closeSource: () => set({ currentSource: null }),
+
+  deleteSource: async (id) => {
+    await ipc.deleteSource(id);
+    if (get().currentSource?.id === id) set({ currentSource: null });
+    await get().refreshLists();
+  },
+
+  createNote: async (folderId) => {
+    await get().closeNote();
+    const note = await ipc.createNote(folderId, null);
+    await get().refreshLists();
+    set({ currentNote: note, currentTags: [], dirty: false });
+  },
+
+  saveCurrent: async (title, bodyMd) => {
+    const note = get().currentNote;
+    if (!note) return;
+    const updated = await ipc.updateNote(note.id, title, bodyMd);
+    set({ currentNote: updated, dirty: true });
+  },
+
+  snapshotIfDirty: async () => {
+    const { currentNote, dirty } = get();
+    if (currentNote && dirty) {
+      await ipc.snapshotNote(currentNote.id);
+      set({ dirty: false });
+      await get().refreshLists();
+    }
+  },
+
+  deleteCurrent: async () => {
+    const note = get().currentNote;
+    if (!note) return;
+    await ipc.deleteNote(note.id);
+    set({ currentNote: null, currentTags: [], dirty: false });
+    await get().refreshLists();
+  },
+
+  moveCurrent: async (folderId) => {
+    const note = get().currentNote;
+    if (!note) return;
+    const moved = await ipc.moveNote(note.id, folderId);
+    set({ currentNote: moved });
+    await get().refreshLists();
+  },
+
+  moveNoteTo: async (id, folderId) => {
+    const moved = await ipc.moveNote(id, folderId);
+    if (get().currentNote?.id === id) set({ currentNote: moved });
+    await get().refreshLists();
+  },
+
+  moveSourceTo: async (id, folderId) => {
+    const moved = await ipc.moveSource(id, folderId);
+    if (get().currentSource?.id === id) set({ currentSource: moved });
+    await get().refreshLists();
+  },
+
+  moveCurrentSource: async (folderId) => {
+    const source = get().currentSource;
+    if (source) await get().moveSourceTo(source.id, folderId);
+  },
+
+  refreshCurrentTags: async () => {
+    const note = get().currentNote;
+    if (!note) return;
+    set({ currentTags: await ipc.tagsForNote(note.id) });
+  },
+
+  setCurrentTags: async (tagIds) => {
+    const note = get().currentNote;
+    if (!note) return;
+    await ipc.setNoteTags(note.id, tagIds);
+    await get().refreshCurrentTags();
+    await get().refreshLists();
+  },
+
+  createFolder: async (name, parentId) => {
+    await ipc.createFolder(name, parentId);
+    await get().refreshLists();
+  },
+
+  renameFolder: async (id, name) => {
+    await ipc.renameFolder(id, name);
+    await get().refreshLists();
+  },
+
+  moveFolder: async (id, parentId) => {
+    await ipc.moveFolder(id, parentId);
+    await get().refreshLists();
+  },
+
+  deleteFolder: async (id) => {
+    await ipc.deleteFolder(id);
+    const { selectedFolderId } = get();
+    if (selectedFolderId === id) set({ selectedFolderId: TO_BE_FILED });
+    await get().refreshLists();
+  },
+
+  createTag: async (name) => {
+    const tag = await ipc.createTag(name);
+    await get().refreshLists();
+    return tag;
+  },
+
+  deleteTag: async (id) => {
+    await ipc.deleteTag(id);
+    const { selectedTagId } = get();
+    if (selectedTagId === id) set({ selectedTagId: null });
+    await get().refreshLists();
+    await get().refreshCurrentTags();
+  },
+}));

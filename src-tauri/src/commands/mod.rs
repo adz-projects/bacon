@@ -1,0 +1,25 @@
+pub mod ask;
+pub mod comments;
+pub mod config;
+pub mod export;
+pub mod filing;
+pub mod mcp_servers;
+pub mod models;
+pub mod notes;
+pub mod provider;
+pub mod search;
+pub mod sources;
+pub mod stack;
+pub mod vision;
+
+use tauri::{AppHandle, Manager};
+
+use crate::state::AppState;
+
+pub(crate) fn pool(app: &AppHandle) -> Result<sqlx::SqlitePool, String> {
+    app.state::<AppState>()
+        .db
+        .get()
+        .cloned()
+        .ok_or_else(|| "The notes database is not ready yet".to_string())
+}

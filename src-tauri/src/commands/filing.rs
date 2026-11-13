@@ -62,6 +62,11 @@ fn provider_client(app: &AppHandle) -> Option<crate::bigtiny::client::BigTinyCli
 #[tauri::command]
 pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOutcome, String> {
     let pool = pool(&app)?;
+    // The vault is never shown to any model, so nothing is filed or tagged
+    // from it — checked before the note is even read.
+    if notes::in_vault(&pool, &note_id).await? {
+        return Ok(FilingOutcome::Skipped);
+    }
     let note = notes::get(&pool, &note_id).await?;
     let decider = decision_model(&app).await;
     let client = provider_client(&app);
@@ -99,7 +104,7 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     let decision = match decision {
         Some(d) => d,
         None => match &client {
-            Some(client) => run_filer(&pool, &note, client, max_new_tags).await?,
+            Some(client) => run_filer(&app, &pool, &note, client, max_new_tags).await?,
             None => return Ok(FilingOutcome::Skipped),
         },
     };
@@ -147,6 +152,7 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
 /// Run the filer specialist (with the plain-turn JSON fallback) and parse its
 /// decision. Shared by the filing and auto-tag paths.
 async fn run_filer(
+    app: &AppHandle,
     pool: &sqlx::SqlitePool,
     note: &notes::Note,
     client: &crate::bigtiny::client::BigTinyClient,
@@ -169,7 +175,7 @@ async fn run_filer(
     match decision {
         Some(d) => Ok(d),
         None => {
-            let fallback = fallback_turn(client, &session_id, &request).await?;
+            let fallback = fallback_turn(app, client, &session_id, &request).await?;
             filing::parse_decision(&fallback)
         }
     }
@@ -182,7 +188,8 @@ async fn build_request(
 ) -> Result<String, String> {
     let folders = crate::db::folders::list(pool).await?;
     let mut tree = String::new();
-    for folder in &folders {
+    // The vault is not a place a model may file into, nor know about.
+    for folder in folders.iter().filter(|f| f.id != crate::db::VAULT) {
         let path = filing::folder_path(&folders, folder);
         tree.push_str(&format!("- id: {} | path: {}\n", folder.id, path));
     }
@@ -202,6 +209,7 @@ async fn build_request(
 
 /// Plain-turn fallback: ask for JSON only, validate, one retry.
 async fn fallback_turn(
+    app: &AppHandle,
     client: &crate::bigtiny::client::BigTinyClient,
     session_id: &str,
     request: &str,
@@ -213,7 +221,15 @@ async fn fallback_turn(
     );
     let mut last_err = String::new();
     for _ in 0..2 {
-        let outcome = chat::stream_turn(client, session_id, &prompt, |_| {}).await?;
+        let outcome = crate::bigtiny::failover::send_turn(
+            app,
+            client,
+            session_id,
+            json!({ "message": prompt }),
+            false,
+            |_| {},
+        )
+        .await?;
         if let Some(err) = outcome.error {
             last_err = err;
             continue;

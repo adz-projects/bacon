@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { ipc } from '@/lib/ipc';
 import type { VisionResult } from '@/lib/types';
-import { useNotesStore } from '@/stores/notesStore';
+import { useNotesStore, VAULT } from '@/stores/notesStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import MarkdownView from './MarkdownView';
 
@@ -99,11 +99,13 @@ export default function SourceViewer() {
           }
           aria-label="Move source to folder"
         >
-          {folders.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}
-            </option>
-          ))}
+          {folders
+            .filter((f) => f.id !== VAULT)
+            .map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
         </select>
         <button className="icon-btn" onClick={() => void exportText()}>
           Export text

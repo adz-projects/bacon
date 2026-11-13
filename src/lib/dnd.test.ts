@@ -83,3 +83,23 @@ describe('canDrop — notes and sources', () => {
     expect(canDrop(source, 'd', folders)).toBe(false);
   });
 });
+
+describe('canDrop — the vault', () => {
+  const withVault: Folder[] = [
+    ...folders,
+    { id: 'vault', parent_id: null, name: 'Vault', is_system: true },
+  ];
+
+  it('takes notes, and nothing else', () => {
+    const note: DragItem = { kind: 'note', id: 'n1', label: 'Note', fromId: 'a' };
+    const source: DragItem = { kind: 'source', id: 's1', label: 'Paper', fromId: 'a' };
+    expect(canDrop(note, 'vault', withVault)).toBe(true);
+    expect(canDrop(source, 'vault', withVault)).toBe(false);
+    expect(canDrop(folder('a'), 'vault', withVault)).toBe(false);
+  });
+
+  it('is not offered as a parent for a folder', () => {
+    const b = withVault.find((f) => f.id === 'b')!;
+    expect(validParents(b, withVault).some((f) => f.id === 'vault')).toBe(false);
+  });
+});

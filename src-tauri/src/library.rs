@@ -90,7 +90,9 @@ struct FolderRow {
 
 async fn load_folders(pool: &SqlitePool) -> Result<Vec<FolderRow>, String> {
     let rows = sqlx::query_as::<_, (String, Option<String>, String, i64)>(
-        "SELECT id, parent_id, name, is_system FROM folders ORDER BY name COLLATE NOCASE",
+        // The vault does not exist as far as a model is concerned.
+        "SELECT id, parent_id, name, is_system FROM folders WHERE id <> 'vault'
+         ORDER BY name COLLATE NOCASE",
     )
     .fetch_all(pool)
     .await
@@ -157,7 +159,7 @@ pub async fn library_map(pool: &SqlitePool, scope: Option<&[String]>) -> Result<
                 END,
                 (SELECT group_concat(t.name, ', ') FROM note_tags nt
                    JOIN tags t ON t.id = nt.tag_id WHERE nt.note_id = n.id)
-         FROM notes n ORDER BY n.updated_at DESC",
+         FROM notes n WHERE n.folder_id <> 'vault' ORDER BY n.updated_at DESC",
     )
     .fetch_all(pool)
     .await
@@ -403,7 +405,7 @@ async fn named_documents(
     scope: Option<&[String]>,
 ) -> Result<Vec<String>, String> {
     let rows = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, title, folder_id FROM notes
+        "SELECT id, title, folder_id FROM notes WHERE folder_id <> 'vault'
          UNION ALL SELECT id, title, folder_id FROM sources",
     )
     .fetch_all(pool)
@@ -656,6 +658,34 @@ mod tests {
         assert!(scoped.contains("Totals: 0 notes, 1 sources, 1 folders"));
         assert!(!scoped.contains("Loose thought"));
         assert!(scoped.starts_with("Totals") && scoped.contains("FOLDER \"Papers\""));
+    }
+
+    #[tokio::test]
+    async fn the_vault_is_not_in_the_library_a_model_is_shown() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, Some(crate::db::VAULT), "Private diary")
+            .await
+            .unwrap();
+        notes::update(&pool, &note.id, None, Some("something secret"))
+            .await
+            .unwrap();
+        notes::create_note(&pool, None, "Loose thought")
+            .await
+            .unwrap();
+
+        let map = library_map(&pool, None).await.unwrap();
+        assert!(!map.contains("Private diary") && !map.contains("Vault"));
+        assert!(map.contains("Totals: 1 notes"));
+        // Naming it in a question does not pull it in either.
+        let named = named_documents(&pool, "what is in my private diary?", None)
+            .await
+            .unwrap();
+        assert!(named.is_empty());
+        assert!(load_folders(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|f| f.id != "vault"));
     }
 
     #[tokio::test]

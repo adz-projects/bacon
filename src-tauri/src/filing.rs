@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use crate::db::{filing, folders, notes, tags, TO_BE_FILED};
+use crate::db::{filing, folders, notes, tags, TO_BE_FILED, VAULT};
 use crate::decider::{self, Decider};
 
 pub const SOURCE_DECISION_MODEL: &str = "decision_model";
@@ -190,11 +190,12 @@ pub async fn apply_decision(
     if !can_file(note) {
         return Ok(FilingOutcome::Skipped);
     }
-    // Rule 2: only an existing folder is ever used, and never the inbox itself.
+    // Rule 2: only an existing folder is ever used, and never the inbox itself
+    // — nor the vault, which no model may put anything into.
     let all_folders = folders::list(pool).await?;
     let target = all_folders
         .iter()
-        .find(|f| f.id == decision.folder_id && f.id != TO_BE_FILED);
+        .find(|f| f.id == decision.folder_id && f.id != TO_BE_FILED && f.id != VAULT);
 
     // Rule 3: no folder, or not confident enough: the note stays. The tags
     // are still worth having, and the decision is still recorded.
@@ -772,6 +773,7 @@ mod tests {
             updated_at: String::new(),
             placed_by: "default".into(),
             created_by: "user".into(),
+            encrypted: false,
         };
         assert!(should_run(&note, false));
         assert!(!should_run(&note, true));
@@ -947,6 +949,7 @@ mod tests {
             updated_at: String::new(),
             placed_by: "default".into(),
             created_by: "user".into(),
+            encrypted: false,
         });
         assert_eq!(state, "Title: T\n\nbody");
     }

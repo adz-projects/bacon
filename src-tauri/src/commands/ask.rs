@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::bigtiny::{chat, embeddings};
+use crate::bigtiny::{chat, embeddings, failover};
 use crate::db::{chunks, conversations, notes, search};
 use crate::library::{self, Citation};
 use crate::state::AppState;
@@ -317,12 +317,19 @@ fn spawn_answer_turn(
         };
         let app2 = app.clone();
         let cid = conversation_id.clone();
-        let outcome = chat::stream_turn(&client, &session_id, &prompt, move |delta| {
-            let _ = app2.emit(
-                "ask://delta",
-                json!({ "conversation_id": cid, "text": delta }),
-            );
-        })
+        let outcome = failover::send_turn(
+            &app,
+            &client,
+            &session_id,
+            json!({ "message": prompt }),
+            false,
+            move |delta| {
+                let _ = app2.emit(
+                    "ask://delta",
+                    json!({ "conversation_id": cid, "text": delta }),
+                );
+            },
+        )
         .await;
         match outcome {
             Ok(outcome) => {

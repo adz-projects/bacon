@@ -6,7 +6,7 @@ import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
 import type { ThreadView } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
-import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
@@ -31,6 +31,9 @@ export default function NotesView() {
   const currentNote = useNotesStore((s) => s.currentNote);
   const currentSource = useNotesStore((s) => s.currentSource);
   const treeOpen = useNotesStore((s) => s.treeOpen);
+  const pendingVaultMove = useNotesStore((s) => s.pendingVaultMove);
+  const confirmVaultMove = useNotesStore((s) => s.confirmVaultMove);
+  const cancelVaultMove = useNotesStore((s) => s.cancelVaultMove);
 
   const fileHover = useDndStore((s) => s.fileHover);
 
@@ -127,6 +130,17 @@ export default function NotesView() {
         )}
       </div>
       <DragGhost />
+      {pendingVaultMove && (
+        <ConfirmDialog
+          title={`Move “${pendingVaultMove.title || 'Untitled'}” to the vault?`}
+          message="From then on the assistant never reads it: it is taken out of search, and its comments and tags are removed. If the vault is encrypted, its version history is removed too."
+          confirmLabel="Move to vault"
+          onConfirm={() =>
+            void confirmVaultMove().catch((e) => useToastStore.getState().show(String(e), 'warn'))
+          }
+          onClose={cancelVaultMove}
+        />
+      )}
     </div>
   );
 }
@@ -279,6 +293,12 @@ function NoteEditorView() {
   };
 
   const startComment = async () => {
+    if (note.folder_id === VAULT) {
+      useToastStore
+        .getState()
+        .show('Notes in the vault are never shared with the assistant, so they have no comments.');
+      return;
+    }
     const selection = controllerRef.current?.getSelection();
     if (!selection) {
       useToastStore.getState().show('Select some text in the note first.');
@@ -310,12 +330,18 @@ function NoteEditorView() {
             {tag.name}
           </span>
         ))}
-        <button className="icon-btn" onClick={() => setTagsOpen(true)}>
-          Tags
-        </button>
+        {note.folder_id !== VAULT && (
+          <button className="icon-btn" onClick={() => setTagsOpen(true)}>
+            Tags
+          </button>
+        )}
         <select
           value={note.folder_id}
-          onChange={(e) => void moveCurrent(e.target.value)}
+          onChange={(e) =>
+            void moveCurrent(e.target.value).catch((err) =>
+              useToastStore.getState().show(String(err), 'warn')
+            )
+          }
           aria-label="Move note to folder"
         >
           {folders.map((f) => (

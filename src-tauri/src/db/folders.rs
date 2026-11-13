@@ -4,7 +4,7 @@
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::{new_id, TO_BE_FILED};
+use super::{new_id, TO_BE_FILED, VAULT};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
@@ -41,6 +41,7 @@ pub async fn create_folder(
     if name.is_empty() {
         return Err("A folder needs a name".to_string());
     }
+    super::refuse_vault(parent_id)?;
     if let Some(parent) = parent_id {
         let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
             .bind(parent)
@@ -72,7 +73,7 @@ pub async fn rename(pool: &SqlitePool, id: &str, name: &str) -> Result<(), Strin
     if name.is_empty() {
         return Err("A folder needs a name".to_string());
     }
-    if id == TO_BE_FILED {
+    if id == TO_BE_FILED || id == VAULT {
         return Err("The system folder cannot be renamed".to_string());
     }
     sqlx::query("UPDATE folders SET name = ? WHERE id = ? AND is_system = 0")
@@ -89,9 +90,10 @@ pub async fn move_folder(
     id: &str,
     new_parent: Option<&str>,
 ) -> Result<(), String> {
-    if id == TO_BE_FILED {
+    if id == TO_BE_FILED || id == VAULT {
         return Err("The system folder cannot be moved".to_string());
     }
+    super::refuse_vault(new_parent)?;
     if let Some(parent) = new_parent {
         if parent == id || is_descendant(pool, parent, id).await? {
             return Err("A folder cannot be moved inside itself".to_string());
@@ -126,7 +128,7 @@ async fn is_descendant(pool: &SqlitePool, candidate: &str, ancestor: &str) -> Re
 /// Delete a folder: its subfolders move up to its parent, its notes move to
 /// `To Be Filed` (nothing is ever deleted with a folder).
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
-    if id == TO_BE_FILED {
+    if id == TO_BE_FILED || id == VAULT {
         return Err("The system folder cannot be deleted".to_string());
     }
     let parent: Option<String> = sqlx::query_scalar("SELECT parent_id FROM folders WHERE id = ?")
@@ -169,6 +171,25 @@ mod tests {
         assert!(rename(&pool, TO_BE_FILED, "x").await.is_err());
         assert!(move_folder(&pool, TO_BE_FILED, None).await.is_err());
         assert!(delete(&pool, TO_BE_FILED).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_vault_is_a_protected_folder_that_holds_notes_only() {
+        let pool = test_pool().await;
+        assert!(rename(&pool, VAULT, "x").await.is_err());
+        assert!(move_folder(&pool, VAULT, None).await.is_err());
+        assert!(delete(&pool, VAULT).await.is_err());
+        // No subfolders in it, and no folder moved into it.
+        assert!(create_folder(&pool, "Inside", Some(VAULT)).await.is_err());
+        let a = create_folder(&pool, "A", None).await.unwrap();
+        assert!(move_folder(&pool, &a.id, Some(VAULT)).await.is_err());
+        // It is there from the start, as a system folder.
+        let vault = list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == VAULT);
+        assert!(vault.is_some_and(|f| f.is_system && f.parent_id.is_none()));
     }
 
     #[tokio::test]

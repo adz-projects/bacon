@@ -5,7 +5,12 @@
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::{new_id, now, TO_BE_FILED};
+use crate::vault;
+
+use super::{new_id, now, TO_BE_FILED, VAULT};
+
+/// What a locked note's title reads as in a list.
+const LOCKED_TITLE: &str = "Locked note";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Note {
@@ -17,6 +22,9 @@ pub struct Note {
     pub updated_at: String,
     pub placed_by: String,
     pub created_by: String,
+    /// Stored sealed (a note in an encrypted vault); `title` and `body_md`
+    /// here are the opened text.
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +35,8 @@ pub struct NoteSummary {
     pub updated_at: String,
     pub placed_by: String,
     pub created_by: String,
+    /// Encrypted and the vault is locked: the title is a placeholder.
+    pub locked: bool,
 }
 
 type NoteRow = (
@@ -38,22 +48,32 @@ type NoteRow = (
     String,
     String,
     String,
+    i64,
 );
 
-fn from_row(row: NoteRow) -> Note {
-    Note {
+/// A row as stored; sealed text is opened with the vault key, so a locked
+/// vault note is an error here (`vault::LOCKED`).
+fn from_row(row: NoteRow) -> Result<Note, String> {
+    let encrypted = row.8 != 0;
+    let (title, body_md) = if encrypted {
+        vault::with_key(|key| Ok((vault::open(key, &row.2)?, vault::open(key, &row.3)?)))?
+    } else {
+        (row.2, row.3)
+    };
+    Ok(Note {
         id: row.0,
         folder_id: row.1,
-        title: row.2,
-        body_md: row.3,
+        title,
+        body_md,
         created_at: row.4,
         updated_at: row.5,
         placed_by: row.6,
         created_by: row.7,
-    }
+        encrypted,
+    })
 }
 
-const SELECT: &str = "SELECT id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by FROM notes";
+const SELECT: &str = "SELECT id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted FROM notes";
 
 pub async fn list(
     pool: &SqlitePool,
@@ -61,7 +81,7 @@ pub async fn list(
     tag_id: Option<&str>,
 ) -> Result<Vec<NoteSummary>, String> {
     let mut sql = String::from(
-        "SELECT n.id, n.folder_id, n.title, n.updated_at, n.placed_by, n.created_by FROM notes n",
+        "SELECT n.id, n.folder_id, n.title, n.updated_at, n.placed_by, n.created_by, n.encrypted FROM notes n",
     );
     if tag_id.is_some() {
         sql.push_str(" JOIN note_tags nt ON nt.note_id = n.id");
@@ -69,13 +89,18 @@ pub async fn list(
     sql.push_str(" WHERE 1=1");
     if folder_id.is_some() {
         sql.push_str(" AND n.folder_id = ?");
+    } else {
+        // "All notes" and tag views never show the vault: it is its own place,
+        // opened on purpose.
+        sql.push_str(&format!(" AND n.folder_id <> '{VAULT}'"));
     }
     if tag_id.is_some() {
         sql.push_str(" AND nt.tag_id = ?");
     }
     sql.push_str(" ORDER BY n.updated_at DESC");
 
-    let mut query = sqlx::query_as::<_, (String, String, String, String, String, String)>(&sql);
+    let mut query =
+        sqlx::query_as::<_, (String, String, String, String, String, String, i64)>(&sql);
     if let Some(folder) = folder_id {
         query = query.bind(folder);
     }
@@ -85,13 +110,25 @@ pub async fn list(
     let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|r| NoteSummary {
-            id: r.0,
-            folder_id: r.1,
-            title: r.2,
-            updated_at: r.3,
-            placed_by: r.4,
-            created_by: r.5,
+        .map(|r| {
+            let sealed = r.6 != 0;
+            // A sealed title opens only with the key; without it, a placeholder.
+            let opened = sealed
+                .then(|| vault::with_key(|key| vault::open(key, &r.2)).ok())
+                .flatten();
+            NoteSummary {
+                id: r.0,
+                folder_id: r.1,
+                locked: sealed && opened.is_none(),
+                title: match (sealed, opened) {
+                    (false, _) => r.2,
+                    (true, Some(title)) => title,
+                    (true, None) => LOCKED_TITLE.to_string(),
+                },
+                updated_at: r.3,
+                placed_by: r.4,
+                created_by: r.5,
+            }
         })
         .collect())
 }
@@ -118,6 +155,8 @@ pub async fn create_note(
         None => (TO_BE_FILED.to_string(), "default"),
     };
     let stamp = now();
+    // A note made in an encrypted vault is stored sealed from the start.
+    let sealed = folder == VAULT && vault::is_encrypted(pool).await?;
     let note = Note {
         id: new_id("note"),
         folder_id: folder,
@@ -127,33 +166,54 @@ pub async fn create_note(
         updated_at: stamp,
         placed_by: placed_by.to_string(),
         created_by: "user".to_string(),
+        encrypted: sealed,
+    };
+    let (stored_title, stored_body) = if sealed {
+        vault::with_key(|key| Ok((vault::seal(key, &note.title)?, vault::seal(key, "")?)))?
+    } else {
+        (note.title.clone(), note.body_md.clone())
     };
     sqlx::query(
-        "INSERT INTO notes (id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO notes (id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&note.id)
     .bind(&note.folder_id)
-    .bind(&note.title)
-    .bind(&note.body_md)
+    .bind(stored_title)
+    .bind(stored_body)
     .bind(&note.created_at)
     .bind(&note.updated_at)
     .bind(&note.placed_by)
     .bind(&note.created_by)
+    .bind(i64::from(sealed))
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
     Ok(note)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Note, String> {
-    let row = sqlx::query_as::<_, NoteRow>(&format!("{SELECT} WHERE id = ?"))
+/// Whether the note is in the vault. Needs no key, so it can be asked of a
+/// locked note — this is the check every model-facing path makes first.
+pub async fn in_vault(pool: &SqlitePool, id: &str) -> Result<bool, String> {
+    let folder: Option<String> = sqlx::query_scalar("SELECT folder_id FROM notes WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
         .await
         .map_err(|e| e.to_string())?;
-    row.map(from_row)
+    Ok(folder.as_deref() == Some(VAULT))
+}
+
+async fn get_row(pool: &SqlitePool, id: &str) -> Result<NoteRow, String> {
+    sqlx::query_as::<_, NoteRow>(&format!("{SELECT} WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| "That note does not exist".to_string())
+}
+
+pub async fn get(pool: &SqlitePool, id: &str) -> Result<Note, String> {
+    from_row(get_row(pool, id).await?)
 }
 
 /// Save the user's typing. Deliberately does NOT create a version — versions
@@ -167,9 +227,14 @@ pub async fn update(
     let current = get(pool, id).await?;
     let title = title.unwrap_or(&current.title);
     let body = body_md.unwrap_or(&current.body_md);
+    let (stored_title, stored_body) = if current.encrypted {
+        vault::with_key(|key| Ok((vault::seal(key, title)?, vault::seal(key, body)?)))?
+    } else {
+        (title.to_string(), body.to_string())
+    };
     sqlx::query("UPDATE notes SET title = ?, body_md = ?, updated_at = ? WHERE id = ?")
-        .bind(title)
-        .bind(body)
+        .bind(stored_title)
+        .bind(stored_body)
         .bind(now())
         .bind(id)
         .execute(pool)
@@ -180,6 +245,11 @@ pub async fn update(
 
 /// A hand move is the user's placement: the model may never move it again
 /// (filing rule 1).
+///
+/// Into the vault a note leaves everything a model could reach: its chunks and
+/// vectors, its filing decisions, and (when the vault is encrypted) its
+/// version history are removed, and it is sealed. Out of the vault it is
+/// opened again; the caller re-indexes it.
 pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<Note, String> {
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
         .bind(folder_id)
@@ -189,13 +259,64 @@ pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<N
     if exists.is_none() {
         return Err("That folder does not exist".to_string());
     }
+    // Opening the note first means a locked vault note cannot be moved out.
+    let current = get(pool, id).await?;
+    let entering = folder_id == VAULT && current.folder_id != VAULT;
+    let leaving = current.folder_id == VAULT && folder_id != VAULT;
+
+    // Asked before the transaction starts: a one-connection pool would wait
+    // forever for the connection the transaction holds.
+    let seal_it = entering && vault::is_encrypted(pool).await?;
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    if entering || leaving {
+        let (stored_title, stored_body) = if seal_it {
+            vault::with_key(|key| {
+                Ok((
+                    vault::seal(key, &current.title)?,
+                    vault::seal(key, &current.body_md)?,
+                ))
+            })?
+        } else {
+            (current.title.clone(), current.body_md.clone())
+        };
+        sqlx::query("UPDATE notes SET title = ?, body_md = ?, encrypted = ? WHERE id = ?")
+            .bind(stored_title)
+            .bind(stored_body)
+            .bind(i64::from(seal_it))
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if entering {
+            let mut purge = vec![
+                "DELETE FROM chunks WHERE note_id = ?",
+                "DELETE FROM filing_decisions WHERE note_id = ?",
+                // Tag names show in the sidebar for everyone looking at the screen.
+                "DELETE FROM note_tags WHERE note_id = ?",
+            ];
+            if seal_it {
+                purge.push("DELETE FROM note_versions WHERE note_id = ?");
+            }
+            for sql in purge {
+                sqlx::query(sql)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
     sqlx::query("UPDATE notes SET folder_id = ?, placed_by = 'user', updated_at = ? WHERE id = ?")
         .bind(folder_id)
         .bind(now())
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    if entering {
+        super::tags::prune_orphans(pool).await?;
+    }
     get(pool, id).await
 }
 

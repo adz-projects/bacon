@@ -12,6 +12,7 @@ pub mod reference;
 pub mod search;
 pub mod sources;
 pub mod stack;
+pub mod vault;
 pub mod vision;
 
 use tauri::{AppHandle, Manager};

@@ -2,8 +2,11 @@ import { useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { ipc } from '@/lib/ipc';
 import { beginPointerDrag } from '@/lib/dnd';
-import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import LockIcon from '@/components/shared/LockIcon';
+import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
+import { isLocked, useVaultStore } from '@/stores/vaultStore';
+import VaultUnlock from './VaultUnlock';
 import ImportDialog from './ImportDialog';
 import ExportFolderDialog from './ExportFolderDialog';
 
@@ -45,6 +48,10 @@ export default function NoteList() {
   const newNoteFolder =
     selectedFolderId === null || selectedFolderId === TO_BE_FILED ? null : selectedFolderId;
   const importFolder = selectedFolderId ?? TO_BE_FILED;
+  const inVault = selectedFolderId === VAULT;
+  const vault = useVaultStore((s) => s.status);
+  const lockVault = useVaultStore((s) => s.lock);
+  const vaultLocked = inVault && isLocked(vault);
 
   const exportFolderList = async () => {
     if (!selectedFolderId) return;
@@ -60,11 +67,26 @@ export default function NoteList() {
     }
   };
 
+  // Locked: nothing of the vault is listed, only the way in.
+  if (vaultLocked) {
+    return (
+      <>
+        <div className="list-header">
+          <h2>{title}</h2>
+        </div>
+        <VaultUnlock />
+      </>
+    );
+  }
+
   return (
     <>
       <div className="list-header">
-        <h2>{title}</h2>
-        {selectedFolderId && (
+        <h2>
+          {inVault && <LockIcon closed={!!vault?.encrypted} size={16} />} {title}
+        </h2>
+        {/* The assistant never sees the vault, so it has no chat. */}
+        {selectedFolderId && !inVault && (
           <button className="ghost-btn" onClick={() => openChat(selectedFolderId)}>
             Chat
           </button>
@@ -79,15 +101,27 @@ export default function NoteList() {
             Export list
           </button>
         )}
-        {!selectedTagId && (
+        {!selectedTagId && !inVault && (
           <button className="ghost-btn" onClick={() => setImporting(true)}>
             Import
+          </button>
+        )}
+        {inVault && vault?.encrypted && (
+          <button className="ghost-btn" onClick={() => void lockVault()}>
+            Lock
           </button>
         )}
         <button className="primary-btn" onClick={() => void createNote(newNoteFolder)}>
           New note
         </button>
       </div>
+      {inVault && (
+        <p className="vault-note">
+          Notes here are never read by the assistant: not searched, not retrieved, not filed, not
+          commented on.
+          {vault?.encrypted ? ' They are stored encrypted.' : ' They are not encrypted yet.'}
+        </p>
+      )}
       {exportError && (
         <p className="form-error" style={{ padding: '0 1rem' }}>
           {exportError}
@@ -99,7 +133,9 @@ export default function NoteList() {
           <p>
             {selectedFolderId === TO_BE_FILED
               ? 'New notes land here until they are filed.'
-              : 'Create a note or import a source to get started.'}
+              : inVault
+                ? 'Move a note here, or make a new one, to keep it private.'
+                : 'Create a note or import a source to get started.'}
           </p>
         </div>
       ) : (

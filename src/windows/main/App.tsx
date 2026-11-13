@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ipc, onApprovalDecided, onFilingFiled } from '@/lib/ipc';
+import { ipc, onApprovalDecided, onFilingFiled, onProviderSwitched } from '@/lib/ipc';
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
@@ -7,6 +7,7 @@ import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
+import { useVaultStore } from '@/stores/vaultStore';
 import TitleBar from '@/components/shared/TitleBar';
 import Banners from '@/components/shared/Banners';
 import Toast from '@/components/shared/Toast';
@@ -34,6 +35,7 @@ export default function App() {
       }
       await useStackStore.getState().init();
       await useNotesStore.getState().init();
+      await useVaultStore.getState().init();
     })();
     const unApproval = onApprovalDecided((a) => {
       if (a.decision === 'reject') {
@@ -56,9 +58,13 @@ export default function App() {
           },
         });
     });
+    const unSwitched = onProviderSwitched((p) => {
+      useToastStore.getState().show(`${p.from} did not answer; using ${p.to}.`, 'info');
+    });
     return () => {
       void unApproval.then((fn) => fn());
       void unFiling.then((fn) => fn());
+      void unSwitched.then((fn) => fn());
     };
   }, []);
 

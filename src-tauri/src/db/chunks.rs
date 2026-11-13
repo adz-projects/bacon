@@ -128,6 +128,22 @@ fn split_oversized(block: &str) -> Vec<String> {
 /// Replace a note's chunks with fresh ones from its current body. Vectors
 /// cascade away with the old chunks; the indexer re-embeds afterwards.
 pub async fn reindex_note(pool: &SqlitePool, note_id: &str) -> Result<usize, String> {
+    // A vault note is never indexed (what is not indexed cannot be retrieved,
+    // searched or sent to a model); anything left over is removed. Decided
+    // from the folder alone, so a locked note needs no key to be skipped.
+    let folder: Option<String> = sqlx::query_scalar("SELECT folder_id FROM notes WHERE id = ?")
+        .bind(note_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if folder.as_deref() == Some(super::VAULT) {
+        sqlx::query("DELETE FROM chunks WHERE note_id = ?")
+            .bind(note_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
     let note = super::notes::get(pool, note_id).await?;
     let chunks = chunk_text(&note.body_md);
     replace_chunks(

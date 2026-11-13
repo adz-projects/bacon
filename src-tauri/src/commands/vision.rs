@@ -9,7 +9,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::bigtiny::chat;
+use crate::bigtiny::{chat, failover};
 use crate::db::{chunks, sources};
 use crate::state::AppState;
 
@@ -41,18 +41,17 @@ fn original_file(source_id: &str) -> Result<std::path::PathBuf, String> {
 fn require_vision_provider(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let cfg = state.config.lock().unwrap();
-    let active = cfg
-        .active_provider_id
-        .as_deref()
-        .and_then(|id| cfg.providers.iter().find(|p| p.id == id));
-    match active {
-        None => Err("No provider is set; vision reading needs a vision-capable provider".to_string()),
-        Some(p) if !p.supports_vision => Err(format!(
-            "“{}” is not marked as vision-capable. Enable “Supports vision” on the provider card first.",
-            p.name
-        )),
-        Some(_) => Ok(()),
+    // Any ranked provider that sees images will do: the turn goes to the first
+    // of those that answers.
+    if cfg.providers.is_empty() {
+        return Err(
+            "No provider is set; vision reading needs a vision-capable provider".to_string(),
+        );
     }
+    if cfg.providers.iter().any(|p| p.supports_vision) {
+        return Ok(());
+    }
+    Err("None of your providers is marked as vision-capable. Enable “Supports vision” on a provider card first.".to_string())
 }
 
 /// Read the image-only pages of a PDF source with a vision provider, up to
@@ -123,12 +122,16 @@ pub async fn read_source_vision(
                 continue;
             }
         };
-        let outcome = chat::stream_turn_with_images(
+        let outcome = failover::send_turn(
+            &app,
             &client,
             &session,
-            "Transcribe all text visible on this page exactly, preserving reading order. \
-             Output only the transcribed text, with no commentary or description.",
-            &[("image/png".to_string(), b64)],
+            chat::image_body(
+                "Transcribe all text visible on this page exactly, preserving reading order. \
+                 Output only the transcribed text, with no commentary or description.",
+                &[("image/png".to_string(), b64)],
+            ),
+            true,
             |_| {},
         )
         .await;
@@ -178,12 +181,16 @@ pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, Str
     };
     let client = crate::bigtiny::client::ensure_client(&app)?;
     let session = chat::create_session(&client, "bacon-alt").await?;
-    let outcome = chat::stream_turn_with_images(
+    let outcome = failover::send_turn(
+        &app,
         &client,
         &session,
-        "Write concise alt text for this image: one sentence describing what it shows, \
-         for a screen reader. Output only the alt text, no quotes or preamble.",
-        &[(mime.to_string(), base64_encode(&bytes))],
+        chat::image_body(
+            "Write concise alt text for this image: one sentence describing what it shows, \
+             for a screen reader. Output only the alt text, no quotes or preamble.",
+            &[(mime.to_string(), base64_encode(&bytes))],
+        ),
+        true,
         |_| {},
     )
     .await?;

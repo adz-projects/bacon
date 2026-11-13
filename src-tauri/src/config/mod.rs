@@ -70,9 +70,17 @@ impl DecisionModelSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// The provider cards, **in rank order**: the first is tried first, and when
+    /// it does not answer the next takes over, and so on. `active_provider_id`
+    /// is always the first (see `normalize_ranking`).
     pub providers: Vec<ProviderProfile>,
     pub active_provider_id: Option<String>,
     pub needs_default_provider: bool,
+    /// How long a provider may stay silent before the next one is tried, when
+    /// more than one is set up.
+    pub provider_timeout_secs: u32,
+    /// How the vault locks itself: minutes without use (0 = only when asked).
+    pub vault_autolock_minutes: u32,
     /// `dark` | `light` | `system`.
     pub theme: String,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
@@ -103,6 +111,8 @@ impl Default for Config {
             providers: Vec::new(),
             active_provider_id: None,
             needs_default_provider: true,
+            provider_timeout_secs: DEFAULT_PROVIDER_TIMEOUT_SECS,
+            vault_autolock_minutes: 15,
             theme: "dark".to_string(),
             ask_shortcut: "Ctrl+K".to_string(),
             hotkeys: std::collections::BTreeMap::new(),
@@ -115,6 +125,31 @@ impl Default for Config {
             kitty_tools_enabled: true,
             filing: FilingConfig::default(),
         }
+    }
+}
+
+pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u32 = 45;
+
+impl Config {
+    /// Keep the ranking and the default in step: the default provider is the
+    /// first-ranked one. A config from before ranking existed may have a
+    /// default further down the list; it moves to the top, so nothing changes
+    /// for anyone who has one provider or already used the first.
+    pub fn normalize_ranking(&mut self) {
+        let Some(id) = self.active_provider_id.clone() else {
+            return;
+        };
+        if let Some(at) = self.providers.iter().position(|p| p.id == id) {
+            if at > 0 {
+                let card = self.providers.remove(at);
+                self.providers.insert(0, card);
+            }
+        }
+    }
+
+    /// The silence allowed before failing over to the next provider.
+    pub fn provider_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.provider_timeout_secs.clamp(5, 600)))
     }
 }
 
@@ -155,7 +190,10 @@ pub fn load_with_recovery() -> (Config, bool) {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
-            Ok(cfg) => (cfg, false),
+            Ok(mut cfg) => {
+                cfg.normalize_ranking();
+                (cfg, false)
+            }
             Err(e) => {
                 tracing::warn!("config.json is corrupt ({e}); backing it up and using defaults");
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");

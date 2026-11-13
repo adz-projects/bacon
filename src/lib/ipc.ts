@@ -38,6 +38,7 @@ import type {
   ThreadView,
   Version,
   VersionMeta,
+  VaultStatus,
   VisionResult,
 } from './types';
 
@@ -52,6 +53,8 @@ export const ipc = {
   duplicateProvider: (id: string) => invoke<ProviderView>('duplicate_provider', { id }),
   deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
   setDefaultProvider: (id: string) => invoke<void>('set_default_provider', { id }),
+  /** The new ranking, first tried first. Every card id, once. */
+  reorderProviders: (ids: string[]) => invoke<void>('reorder_providers', { ids }),
   testProviderConnection: (id: string) => invoke<string>('test_provider_connection', { id }),
   testProviderDraft: (profile: ProviderProfile, secret: string | null) =>
     invoke<string>('test_provider_draft', { profile, secret }),
@@ -187,6 +190,16 @@ export const ipc = {
   testDecisionModel: (dialect: string, url: string, apiKey: string | null, model: string | null) =>
     invoke<ProbeResult>('test_decision_model', { dialect, url, apiKey, model }),
 
+  vaultStatus: () => invoke<VaultStatus>('vault_status'),
+  vaultEnableEncryption: (password: string) =>
+    invoke<VaultStatus>('vault_enable_encryption', { password }),
+  vaultDisableEncryption: (password: string) =>
+    invoke<VaultStatus>('vault_disable_encryption', { password }),
+  vaultChangePassword: (oldPassword: string, newPassword: string) =>
+    invoke<VaultStatus>('vault_change_password', { oldPassword, newPassword }),
+  vaultUnlock: (password: string) => invoke<VaultStatus>('vault_unlock', { password }),
+  vaultLock: () => invoke<VaultStatus>('vault_lock'),
+
   readSourceVision: (sourceId: string, pageCap: number) =>
     invoke<VisionResult>('read_source_vision', { sourceId, pageCap }),
   draftAltText: (src: string) => invoke<AltDraft>('draft_alt_text', { src }),
@@ -224,6 +237,15 @@ export const onAskDone = (cb: (p: AskDone) => void): Promise<UnlistenFn> =>
   listen<AskDone>('ask://done', (e) => cb(e.payload));
 export const onFilingFiled = (cb: (p: FilingFiledEvent) => void): Promise<UnlistenFn> =>
   listen<FilingFiledEvent>('filing://filed', (e) => cb(e.payload));
+export const onVaultChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('vault://changed', () => cb());
+export interface ProviderSwitched {
+  from: string;
+  to: string;
+  reason: string;
+}
+export const onProviderSwitched = (cb: (p: ProviderSwitched) => void): Promise<UnlistenFn> =>
+  listen<ProviderSwitched>('providers://failover', (e) => cb(e.payload));
 export const onFilingChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('filing://changed', () => cb());
 export type { Citation };

@@ -74,7 +74,32 @@ pub async fn create_thread(
     end: i64,
     quote: String,
 ) -> Result<comments::CommentThread, String> {
-    comments::create_thread(&pool(&app)?, &note_id, start, end, &quote).await
+    let pool = pool(&app)?;
+    refuse_in_vault(&pool, &note_id).await?;
+    comments::create_thread(&pool, &note_id, start, end, &quote).await
+}
+
+/// Comment threads are conversations with a model about the note's text, so a
+/// vault note cannot have them.
+async fn refuse_in_vault(pool: &sqlx::SqlitePool, note_id: &str) -> Result<(), String> {
+    if notes::in_vault(pool, note_id).await? {
+        return Err(
+            "Notes in the vault cannot be shared with the assistant, so they have no comments"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Remove every comment thread on a note — its proposed edits and its engine
+/// conversations too. Used when a note goes into the vault, since those
+/// conversations hold its text.
+pub async fn purge_threads(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    let pool = pool(app)?;
+    for thread in comments::list_threads(&pool, note_id).await? {
+        delete_thread(app.clone(), thread.id).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -128,6 +153,7 @@ pub async fn send_comment(
     if thread.status == "detached" {
         return Err("This thread's text no longer exists in the note".to_string());
     }
+    refuse_in_vault(&pool, &thread.note_id).await?;
     let note = notes::get(&pool, &thread.note_id).await?;
     let client = crate::bigtiny::client::ensure_client(&app)?;
 
@@ -179,12 +205,19 @@ pub async fn send_comment(
         };
         let app3 = app2.clone();
         let tid = thread_id2.clone();
-        let outcome = chat::stream_turn(&client, &session_id, &prompt, move |delta| {
-            let _ = app3.emit(
-                "comment://delta",
-                serde_json::json!({ "thread_id": tid, "text": delta }),
-            );
-        })
+        let outcome = crate::bigtiny::failover::send_turn(
+            &app2,
+            &client,
+            &session_id,
+            serde_json::json!({ "message": prompt }),
+            false,
+            move |delta| {
+                let _ = app3.emit(
+                    "comment://delta",
+                    serde_json::json!({ "thread_id": tid, "text": delta }),
+                );
+            },
+        )
         .await;
 
         match outcome {

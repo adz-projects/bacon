@@ -372,6 +372,51 @@ html.is-dragging * {
   text-align: left;
 }
 
+/* The vault: set apart at the bottom of the tree, with its padlock. */
+.tree-divider {
+  height: 1px;
+  margin: 0.4rem 0.6rem;
+  background: var(--border);
+  list-style: none;
+}
+
+.tree-row .folder-name .lock-icon,
+.list-header .lock-icon {
+  vertical-align: -2px;
+  margin-right: 0.35rem;
+  color: var(--text-muted);
+}
+
+.vault-note {
+  margin: 0;
+  padding: 0 1rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.vault-unlock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 3rem 1.5rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.vault-unlock h2 {
+  margin: 0.4rem 0 0;
+  color: var(--text);
+}
+
+.vault-unlock form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: center;
+  margin-top: 0.6rem;
+}
+
 .tree-row .row-actions {
   display: none;
   gap: 2px;
@@ -896,6 +941,24 @@ button.tree-toggle:hover {
 
 .card-title {
   font-weight: 600;
+}
+
+/* Provider ranking: arrows beside the card, and the position in front of the name. */
+.rank-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.rank-btn {
+  padding: 0 0.4rem;
+  font-size: 0.6rem;
+  line-height: 1.3;
+}
+
+.rank-number {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .card-sub {

@@ -20,6 +20,10 @@ const IDLE_LIMIT: Duration = Duration::from_secs(120);
 pub struct TurnOutcome {
     pub text: String,
     pub error: Option<String>,
+    /// The provider gave nothing back — it failed, or did not start answering
+    /// in time — so the same turn can be tried on the next provider. False once
+    /// any text has arrived: retrying then would repeat what was already shown.
+    pub failover: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,60 +78,64 @@ pub async fn create_session(client: &BigTinyClient, name: &str) -> Result<String
         .ok_or_else(|| "the engine did not return a session id".to_string())
 }
 
-/// Stream one turn, accumulating the assistant text. `on_delta` receives
-/// each text chunk as it arrives. Recoverable errors are recorded but the
-/// stream continues; the engine decides when the turn ends.
-pub async fn stream_turn(
-    client: &BigTinyClient,
-    session_id: &str,
-    message: &str,
-    on_delta: impl FnMut(&str),
-) -> Result<TurnOutcome, String> {
-    stream_send(client, session_id, json!({ "message": message }), on_delta).await
-}
-
-/// A turn that carries images (vision reading). `images` is `(mime, base64)`
-/// pairs; the engine wants raw base64 plus a mime type per image.
-pub async fn stream_turn_with_images(
-    client: &BigTinyClient,
-    session_id: &str,
-    message: &str,
-    images: &[(String, String)],
-    on_delta: impl FnMut(&str),
-) -> Result<TurnOutcome, String> {
+/// The request body of a turn that carries images (vision reading). `images`
+/// is `(mime, base64)` pairs; the engine wants raw base64 plus a mime type per
+/// image.
+pub fn image_body(message: &str, images: &[(String, String)]) -> Value {
     let blocks: Vec<Value> = images
         .iter()
         .map(|(mime, data)| json!({ "data": data, "mime_type": mime }))
         .collect();
-    stream_send(
-        client,
-        session_id,
-        json!({ "message": message, "images": blocks }),
-        on_delta,
-    )
-    .await
+    json!({ "message": message, "images": blocks })
 }
 
-async fn stream_send(
+/// Stop a turn that is still running (one that stalled), so the session can
+/// take another.
+pub async fn cancel(client: &BigTinyClient, session_id: &str) {
+    let _ = client
+        .post_json(&format!("/api/chat/{session_id}/cancel"), &json!({}))
+        .await;
+}
+
+/// Send one turn, accumulating the assistant text; `on_delta` receives each
+/// text chunk as it arrives. Callers go through `failover::send_turn`, which
+/// walks the ranked providers. With `first_response_limit`, a provider that has not begun
+/// answering by then is treated as down (`outcome.failover`), so the caller can
+/// move on; once text flows only the idle limit applies.
+pub async fn stream_send(
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
+    first_response_limit: Option<Duration>,
     mut on_delta: impl FnMut(&str),
 ) -> Result<TurnOutcome, String> {
-    let resp = client
+    let started = std::time::Instant::now();
+    let stalled = |limit: Duration| TurnOutcome {
+        error: Some(format!(
+            "the provider did not start answering within {} seconds",
+            limit.as_secs()
+        )),
+        failover: true,
+        ..Default::default()
+    };
+    let request = client
         .request_stream(
             reqwest::Method::POST,
             &format!("/api/chat/{session_id}/send"),
         )
         .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("could not reach the engine: {e}"))?;
+        .send();
+    let sent = match first_response_limit {
+        Some(limit) => match tokio::time::timeout(limit, request).await {
+            Ok(sent) => sent,
+            Err(_) => return Ok(stalled(limit)),
+        },
+        None => request.await,
+    };
+    let resp = sent.map_err(|e| format!("could not reach the engine: {e}"))?;
     let status = resp.status();
     if status == reqwest::StatusCode::CONFLICT {
-        return Err(
-            "That conversation is busy finishing a reply; try again in a moment".to_string(),
-        );
+        return Err(BUSY.to_string());
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
@@ -139,8 +147,25 @@ async fn stream_send(
     let mut buffer: Vec<u8> = Vec::new();
     let mut scan_from = 0usize;
     loop {
-        let chunk = match tokio::time::timeout(IDLE_LIMIT, bytes.next()).await {
+        // Until the first text arrives the wait is bounded by what is left of
+        // the first-response budget; after that, by the idle limit.
+        let wait = match first_response_limit {
+            Some(limit) if outcome.text.is_empty() => {
+                let left = limit.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Ok(stalled(limit));
+                }
+                left.min(IDLE_LIMIT)
+            }
+            _ => IDLE_LIMIT,
+        };
+        let chunk = match tokio::time::timeout(wait, bytes.next()).await {
             Err(_) => {
+                if let Some(limit) = first_response_limit.filter(|_| outcome.text.is_empty()) {
+                    if started.elapsed() >= limit {
+                        return Ok(stalled(limit));
+                    }
+                }
                 outcome.error = Some("the reply went quiet; it may be incomplete".to_string());
                 break;
             }
@@ -158,8 +183,13 @@ async fn stream_send(
             }
         }
     }
+    // Nothing came back and it ended badly: another provider may do better.
+    outcome.failover = outcome.error.is_some() && outcome.text.is_empty();
     Ok(outcome)
 }
+
+/// The engine runs one turn per session; a second send while one is running.
+pub const BUSY: &str = "That conversation is busy finishing a reply; try again in a moment";
 
 fn handle_event(event: &SSEEvent, outcome: &mut TurnOutcome, on_delta: &mut impl FnMut(&str)) {
     match event.event_type {
@@ -193,21 +223,38 @@ pub async fn history(
     let arr = rows
         .as_array()
         .ok_or("the engine's history was not a list")?;
-    Ok(arr
-        .iter()
-        .filter_map(|row| {
-            let role = row.get("role")?.as_str()?.to_string();
-            if role == "system" || role == "tool" {
-                return None;
-            }
-            let text = display_text(&role, &extract_text(row));
-            Some(HistoryMessage {
-                role,
-                text,
-                citations: Vec::new(),
-            })
-        })
-        .collect())
+    let mut out: Vec<HistoryMessage> = Vec::new();
+    for row in arr {
+        let Some(role) = row.get("role").and_then(|r| r.as_str()) else {
+            continue;
+        };
+        if role == "system" || role == "tool" {
+            continue;
+        }
+        let text = display_text(role, &extract_text(row));
+        out.push(HistoryMessage {
+            role: role.to_string(),
+            text,
+            citations: Vec::new(),
+        });
+    }
+    Ok(collapse_resends(out))
+}
+
+/// A turn that was sent again after a provider failed to answer leaves the
+/// same question in the transcript twice in a row; show it once.
+pub fn collapse_resends(messages: Vec<HistoryMessage>) -> Vec<HistoryMessage> {
+    let mut out: Vec<HistoryMessage> = Vec::with_capacity(messages.len());
+    for m in messages {
+        let again = m.role == "user"
+            && out
+                .last()
+                .is_some_and(|prev| prev.role == "user" && prev.text == m.text);
+        if !again {
+            out.push(m);
+        }
+    }
+    out
 }
 
 /// Displayable text of a stored message: plain string content, or the
@@ -250,6 +297,24 @@ mod tests {
         assert_eq!(display_text("user", &stored), "what is X?");
         assert_eq!(display_text("user", "untagged"), "untagged");
         assert_eq!(display_text("assistant", &stored), stored);
+    }
+
+    #[test]
+    fn a_resent_question_is_shown_once() {
+        let msg = |role: &str, text: &str| HistoryMessage {
+            role: role.into(),
+            text: text.into(),
+            citations: Vec::new(),
+        };
+        let shown = collapse_resends(vec![
+            msg("user", "what is X?"),
+            msg("user", "what is X?"),
+            msg("assistant", "X is Y"),
+            // Asking the same thing again after an answer is a real repeat.
+            msg("user", "what is X?"),
+        ]);
+        let roles: Vec<_> = shown.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
     }
 
     #[test]

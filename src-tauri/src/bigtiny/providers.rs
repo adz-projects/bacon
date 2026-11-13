@@ -41,9 +41,13 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
         (cfg.providers.clone(), cfg.active_provider_id.clone())
     };
     let mut cards = Vec::with_capacity(profiles.len());
-    for profile in &profiles {
+    for (rank, profile) in profiles.iter().enumerate() {
         let api_key = get_secret_async(&profile.id).await;
-        cards.push(provider_body(profile, api_key));
+        let mut card = provider_body(profile, api_key);
+        // The engine's own tie-breaker (when nothing pins a provider) follows
+        // the ranking too: lower is preferred.
+        card.priority = rank as i64 + 1;
+        cards.push(card);
     }
     let client = ensure_client(app)?;
     sync_cards(&client, &cards, default_id.as_deref()).await
@@ -57,6 +61,8 @@ pub(crate) struct ProviderCard {
     pub base_url: String,
     pub config: Value,
     pub api_key: Option<String>,
+    /// Rank, 1 = first. The engine's `fallback_priority`.
+    pub priority: i64,
 }
 
 /// Every optional setting is present, `null` when unset: the daemon merges
@@ -88,6 +94,7 @@ pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) 
         base_url,
         config,
         api_key,
+        priority: 1,
     }
 }
 
@@ -102,6 +109,8 @@ pub(crate) async fn sync_cards(
             tracing::warn!("could not remove provider {stale} from the engine: {e}");
         }
     }
+    // The default was just (re)set; the failover walk re-selects as needed.
+    super::failover::forget_selection();
     if let Some(id) = default_id.filter(|id| cards.iter().any(|c| c.id == *id)) {
         set_app_default(client, id).await;
     }
@@ -135,7 +144,7 @@ async fn upsert_rows(
                     "name": card.name,
                     "base_url": card.base_url,
                     "config": card.config,
-                    "fallback_priority": 1,
+                    "fallback_priority": card.priority,
                     // Explicit null when there is no key: an omitted api_key
                     // means "leave the stored one alone".
                     "api_key": card.api_key,
@@ -164,7 +173,7 @@ async fn create_row(
         "name": card.name,
         "provider_type": card.provider_type,
         "base_url": card.base_url,
-        "fallback_priority": 1,
+        "fallback_priority": card.priority,
         "config": card.config,
     });
     if let Some(key) = &card.api_key {

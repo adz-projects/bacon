@@ -11,6 +11,10 @@ export interface Config {
   providers: ProviderProfile[];
   active_provider_id: string | null;
   needs_default_provider: boolean;
+  /** Seconds a provider may stay silent before the next-ranked one is tried. */
+  provider_timeout_secs: number;
+  /** Minutes of vault inactivity before it locks itself (0 = only when asked). */
+  vault_autolock_minutes: number;
   theme: string;
   ask_shortcut: string;
   hotkeys: Record<string, string>;
@@ -93,6 +97,8 @@ export interface Note {
   updated_at: string;
   placed_by: 'default' | 'user' | 'model';
   created_by: 'user' | 'tool';
+  /** Stored sealed (a note in an encrypted vault); the text here is opened. */
+  encrypted: boolean;
 }
 
 export interface NoteSummary {
@@ -102,6 +108,15 @@ export interface NoteSummary {
   updated_at: string;
   placed_by: 'default' | 'user' | 'model';
   created_by: 'user' | 'tool';
+  /** Encrypted and the vault is locked: the title is a placeholder. */
+  locked: boolean;
+}
+
+export interface VaultStatus {
+  encrypted: boolean;
+  /** Readable now: not encrypted, or encrypted and unlocked. */
+  unlocked: boolean;
+  note_count: number;
 }
 
 export interface Tag {

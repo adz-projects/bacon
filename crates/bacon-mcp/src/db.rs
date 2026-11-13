@@ -10,6 +10,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 pub const TO_BE_FILED: &str = "to-be-filed";
+/// The vault: notes no model may read. This server hands text to a model, so
+/// it behaves as though the vault were not there — it never lists it, searches
+/// it, reads from it, or writes to it, however the note ids come by.
+pub const VAULT: &str = "vault";
 
 /// `%APPDATA%/Bacon/bacon.db` on Windows; the app-private config dir elsewhere.
 pub fn db_path() -> Result<PathBuf, String> {
@@ -79,10 +83,12 @@ pub async fn search_keyword(
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
          WHERE chunks_fts MATCH ?
+           AND COALESCE(n.folder_id, '') <> ?
          ORDER BY bm25(chunks_fts)
          LIMIT ?",
     )
     .bind(&match_query)
+    .bind(VAULT)
     .bind(limit as i64)
     .fetch_all(pool)
     .await
@@ -117,9 +123,11 @@ pub struct NoteView {
 pub async fn read_note(pool: &SqlitePool, note_id: &str) -> Result<NoteView, String> {
     let row = sqlx::query_as::<_, (String, String, String, String, String, String, String)>(
         "SELECT n.id, n.title, n.body_md, n.folder_id, COALESCE(f.name, ''), n.created_by, n.updated_at
-         FROM notes n LEFT JOIN folders f ON f.id = n.folder_id WHERE n.id = ?",
+         FROM notes n LEFT JOIN folders f ON f.id = n.folder_id
+         WHERE n.id = ? AND n.folder_id <> ?",
     )
     .bind(note_id)
+    .bind(VAULT)
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?
@@ -160,9 +168,10 @@ pub async fn read_passage(pool: &SqlitePool, chunk_id: &str) -> Result<PassageVi
          FROM chunks c
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
-         WHERE c.id = ?",
+         WHERE c.id = ? AND COALESCE(n.folder_id, '') <> ?",
     )
     .bind(chunk_id)
+    .bind(VAULT)
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?
@@ -188,8 +197,10 @@ pub struct FolderView {
 
 pub async fn list_folders(pool: &SqlitePool) -> Result<Vec<FolderView>, String> {
     let rows = sqlx::query_as::<_, (String, Option<String>, String, i64)>(
-        "SELECT id, parent_id, name, is_system FROM folders ORDER BY name COLLATE NOCASE",
+        "SELECT id, parent_id, name, is_system FROM folders WHERE id <> ?
+         ORDER BY name COLLATE NOCASE",
     )
+    .bind(VAULT)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -237,13 +248,15 @@ pub async fn create_note(pool: &SqlitePool, title: &str, body: &str) -> Result<S
 /// 'tool', version rule 1), then the text is appended. Never overwrites,
 /// moves or deletes.
 pub async fn append_note(pool: &SqlitePool, note_id: &str, text: &str) -> Result<(), String> {
-    let row =
-        sqlx::query_as::<_, (String, String)>("SELECT title, body_md FROM notes WHERE id = ?")
-            .bind(note_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or("note not found")?;
+    let row = sqlx::query_as::<_, (String, String)>(
+        "SELECT title, body_md FROM notes WHERE id = ? AND folder_id <> ?",
+    )
+    .bind(note_id)
+    .bind(VAULT)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("note not found")?;
     let (title, body) = row;
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
@@ -281,9 +294,13 @@ pub async fn vectors_for_model(
     model: &str,
 ) -> Result<Vec<(String, Vec<f32>)>, String> {
     let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
-        "SELECT chunk_id, vector FROM chunk_vectors WHERE model = ?",
+        "SELECT chunk_id, vector FROM chunk_vectors WHERE model = ?
+           AND chunk_id NOT IN (
+               SELECT c.id FROM chunks c JOIN notes n ON n.id = c.note_id
+               WHERE n.folder_id = ?)",
     )
     .bind(model)
+    .bind(VAULT)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -396,6 +413,50 @@ mod tests {
         let hits = search_keyword(&pool, "fox", 10).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note_id.as_deref(), Some(id.as_str()));
+    }
+
+    /// Whatever else is true of the data, nothing in the vault is reachable
+    /// through this server: not by search, by note id, by passage id, by vector,
+    /// in the folder list, or as a place to append.
+    #[tokio::test]
+    async fn the_vault_is_invisible_to_every_tool() {
+        let pool = test_pool().await;
+        sqlx::query("INSERT INTO folders VALUES ('vault', NULL, 'Vault', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let id = create_note(&pool, "Diary", "secret fox").await.unwrap();
+        sqlx::query("UPDATE notes SET folder_id = 'vault' WHERE id = ?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Even a chunk that should never exist (a bug, an old index) stays hidden.
+        let chunk = format!("note:{id}:0");
+        sqlx::query(
+            "INSERT INTO chunks (id, note_id, ordinal, text) VALUES (?, ?, 0, 'secret fox')",
+        )
+        .bind(&chunk)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO chunk_vectors VALUES (?, 'm', 2, x'0000803f00000000')")
+            .bind(&chunk)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(search_keyword(&pool, "fox", 10).await.unwrap().is_empty());
+        assert!(read_note(&pool, &id).await.is_err());
+        assert!(read_passage(&pool, &chunk).await.is_err());
+        assert!(vectors_for_model(&pool, "m").await.unwrap().is_empty());
+        assert!(append_note(&pool, &id, "more").await.is_err());
+        assert!(list_folders(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|f| f.id != VAULT));
     }
 
     #[test]

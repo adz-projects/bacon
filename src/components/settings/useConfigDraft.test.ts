@@ -6,6 +6,8 @@ const base: Config = {
   providers: [],
   active_provider_id: null,
   needs_default_provider: true,
+  provider_timeout_secs: 45,
+  vault_autolock_minutes: 15,
   theme: 'dark',
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',

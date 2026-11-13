@@ -110,7 +110,23 @@ pub async fn move_note(
     id: String,
     folder_id: String,
 ) -> Result<notes::Note, String> {
-    notes::move_note(&pool(&app)?, &id, &folder_id).await
+    let pool = pool(&app)?;
+    let was_in_vault = notes::in_vault(&pool, &id).await?;
+    let entering = folder_id == crate::db::VAULT && !was_in_vault;
+    // Move first (it fails when the vault is locked and must be sealed), then
+    // drop what a model could have kept of the note: its comment threads and
+    // their conversations.
+    let note = notes::move_note(&pool, &id, &folder_id).await?;
+    if entering {
+        if let Err(e) = super::comments::purge_threads(&app, &id).await {
+            tracing::warn!("could not remove a vault note's comment threads: {e}");
+        }
+    }
+    // Out of the vault the note becomes searchable again.
+    if was_in_vault && folder_id != crate::db::VAULT {
+        reindex_in_background(&app, &id);
+    }
+    Ok(note)
 }
 
 #[tauri::command]
@@ -144,7 +160,11 @@ pub async fn set_note_tags(
     note_id: String,
     tag_ids: Vec<String>,
 ) -> Result<(), String> {
-    tags::set_note_tags(&pool(&app)?, &note_id, &tag_ids, "user").await
+    let pool = pool(&app)?;
+    if notes::in_vault(&pool, &note_id).await? {
+        return Err("Notes in the vault do not take tags".to_string());
+    }
+    tags::set_note_tags(&pool, &note_id, &tag_ids, "user").await
 }
 
 #[tauri::command]

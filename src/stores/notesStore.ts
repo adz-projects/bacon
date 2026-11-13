@@ -3,6 +3,8 @@ import { ipc, onDbChanged } from '@/lib/ipc';
 import type { Folder, Note, NoteSummary, Source, Tag } from '@/lib/types';
 
 export const TO_BE_FILED = 'to-be-filed';
+/** The vault: notes only, never read by a model, optionally encrypted. */
+export const VAULT = 'vault';
 
 interface NotesState {
   folders: Folder[];
@@ -22,6 +24,8 @@ interface NotesState {
   /// Text to insert at the cursor once the note's editor is mounted (a file
   /// dropped onto the note imports a source and references it).
   pendingInsert: { noteId: string; text: string } | null;
+  /// A note waiting for the user to confirm moving it into the vault.
+  pendingVaultMove: { id: string; title: string } | null;
 
   init: () => Promise<void>;
   refreshLists: () => Promise<void>;
@@ -45,6 +49,16 @@ interface NotesState {
   moveCurrent: (folderId: string) => Promise<void>;
   /// Move a note or source (from a list row) to another folder.
   moveNoteTo: (id: string, folderId: string) => Promise<void>;
+  /// Like `moveNoteTo`, but a move into the vault first asks (it removes the
+  /// note's comments, tags and, if encrypted, history).
+  requestMoveNote: (
+    id: string,
+    title: string,
+    fromFolderId: string,
+    folderId: string
+  ) => Promise<void>;
+  confirmVaultMove: () => Promise<void>;
+  cancelVaultMove: () => void;
   moveSourceTo: (id: string, folderId: string) => Promise<void>;
   moveCurrentSource: (folderId: string) => Promise<void>;
   refreshCurrentTags: () => Promise<void>;
@@ -73,6 +87,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   historyOpen: false,
   pendingReveal: null,
   pendingInsert: null,
+  pendingVaultMove: null,
 
   init: async () => {
     await get().refreshLists();
@@ -204,10 +219,24 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   moveCurrent: async (folderId) => {
     const note = get().currentNote;
     if (!note) return;
-    const moved = await ipc.moveNote(note.id, folderId);
-    set({ currentNote: moved });
-    await get().refreshLists();
+    await get().requestMoveNote(note.id, note.title, note.folder_id, folderId);
   },
+
+  requestMoveNote: async (id, title, fromFolderId, folderId) => {
+    if (folderId === VAULT && fromFolderId !== VAULT) {
+      set({ pendingVaultMove: { id, title } });
+      return;
+    }
+    await get().moveNoteTo(id, folderId);
+  },
+
+  confirmVaultMove: async () => {
+    const pending = get().pendingVaultMove;
+    set({ pendingVaultMove: null });
+    if (pending) await get().moveNoteTo(pending.id, VAULT);
+  },
+
+  cancelVaultMove: () => set({ pendingVaultMove: null }),
 
   moveNoteTo: async (id, folderId) => {
     const moved = await ipc.moveNote(id, folderId);

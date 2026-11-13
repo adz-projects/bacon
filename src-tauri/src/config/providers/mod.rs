@@ -87,17 +87,6 @@ impl ProviderProfile {
     }
 }
 
-/// The profile to make the default after `removed` is deleted: the next one
-/// in list order after it, else the one before it.
-pub fn next_default(providers: &[ProviderProfile], removed_index: usize) -> Option<String> {
-    providers
-        .iter()
-        .skip(removed_index + 1)
-        .chain(providers.iter().take(removed_index).rev())
-        .map(|p| p.id.clone())
-        .next()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,15 +96,6 @@ mod tests {
             id: id.to_string(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn next_default_prefers_the_following_card() {
-        let cards = vec![card("a"), card("b"), card("c")];
-        assert_eq!(next_default(&cards, 0).as_deref(), Some("b"));
-        assert_eq!(next_default(&cards, 2).as_deref(), Some("b"));
-        assert_eq!(next_default(&cards, 1).as_deref(), Some("c"));
-        assert_eq!(next_default(&[], 0), None);
     }
 
     #[test]

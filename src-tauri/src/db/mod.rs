@@ -23,6 +23,17 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 
 pub const TO_BE_FILED: &str = "to-be-filed";
+/// The vault folder: notes only, never read by a model, optionally encrypted
+/// (see `crate::vault`).
+pub const VAULT: &str = "vault";
+
+/// The vault holds notes and nothing else: no subfolders, no sources.
+pub fn refuse_vault(folder_id: Option<&str>) -> Result<(), String> {
+    if folder_id == Some(VAULT) {
+        return Err("The vault holds notes only".to_string());
+    }
+    Ok(())
+}
 
 pub async fn init(path: &Path) -> Result<SqlitePool, String> {
     if let Some(parent) = path.parent() {

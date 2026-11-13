@@ -43,6 +43,12 @@ pub async fn snapshot_if_changed(
     cause: &str,
 ) -> Result<Option<Version>, String> {
     let note = super::notes::get(pool, note_id).await?;
+    // An encrypted note keeps no history: old versions would be the text in
+    // the clear (or need sealing of their own, and a locked vault could not
+    // restore them anyway).
+    if note.encrypted {
+        return Ok(None);
+    }
     let latest = latest(pool, note_id).await?;
     if let Some(v) = &latest {
         if v.title == note.title && v.body_md == note.body_md {

@@ -46,6 +46,17 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 - bacon-mcp opens bacon.db directly; schema changes must keep its raw SQL in
   step (it does not run the app's migrations).
 
+## Leftovers from ranked providers and the vault
+
+- Failover covers chat turns only. The filing specialist run (`/api/specialists/…/run`) is placed by the
+  engine's own scoring, not Bacon's ranking; its plain-turn fallback does follow the ranking.
+- The vault is not searchable (in-app search is the model index). A title/body search of an unlocked vault
+  would need its own non-model index.
+- Moving a note into the vault cannot scrub what past Ask conversations already quoted from it (they live
+  in the engine). Encrypting scrubs the database file best-effort (`VACUUM`), not free disk space.
+- Notes locked by auto-lock drop any keystrokes still inside the 600 ms save delay.
+- Vault notes that contain images keep the image files unencrypted on disk.
+
 ## Phase 9 — Android (skipped)
 
 - `gen/android` scaffold (com.bacon.app, minSdk 26, SecretStore.kt, BaconPlugin,

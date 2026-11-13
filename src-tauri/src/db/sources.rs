@@ -43,6 +43,7 @@ pub async fn create(
     origin: &str,
     fingerprint: &str,
 ) -> Result<Source, String> {
+    super::refuse_vault(Some(folder_id))?;
     let source = Source {
         id: new_id("src"),
         folder_id: folder_id.to_string(),
@@ -128,6 +129,7 @@ pub async fn move_to_folder(
     id: &str,
     folder_id: &str,
 ) -> Result<Source, String> {
+    super::refuse_vault(Some(folder_id))?;
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
         .bind(folder_id)
         .fetch_optional(pool)

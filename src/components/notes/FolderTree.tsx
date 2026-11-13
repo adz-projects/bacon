@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState, type PointerEvent } from 'react';
 import Dialog from '@/components/shared/Dialog';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useAskStore } from '@/stores/askStore';
-import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import LockIcon from '@/components/shared/LockIcon';
+import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { useVaultStore } from '@/stores/vaultStore';
 import { beginPointerDrag, ROOT_DROP, useDndStore, validParents } from '@/lib/dnd';
 import type { Folder } from '@/lib/types';
 
@@ -60,6 +62,14 @@ export default function FolderTree() {
   const deleteFolder = useNotesStore((s) => s.deleteFolder);
   const deleteTag = useNotesStore((s) => s.deleteTag);
   const openAsk = useAskStore((s) => s.setOpen);
+  const vault = useVaultStore((s) => s.status);
+  const vaultTitle = !vault
+    ? 'Vault'
+    : !vault.encrypted
+      ? 'Vault — not encrypted; never read by the assistant'
+      : vault.unlocked
+        ? 'Vault — encrypted, unlocked'
+        : 'Vault — encrypted, locked';
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<FolderDialog | null>(null);
@@ -197,17 +207,21 @@ export default function FolderTree() {
             className="folder-name"
             onClick={() => void selectFolder(folder.id)}
             aria-current={selectedFolderId === folder.id}
+            title={folder.id === VAULT ? vaultTitle : undefined}
           >
+            {folder.id === VAULT && <LockIcon closed={!!vault?.encrypted} />}
             {folder.name}
           </button>
           <span className="row-actions">
-            <button
-              aria-label={`New subfolder in ${folder.name}`}
-              title="New subfolder"
-              onClick={() => openDialog({ kind: 'new', parentId: folder.id, initial: '' })}
-            >
-              <NewSubfolderIcon />
-            </button>
+            {folder.id !== VAULT && (
+              <button
+                aria-label={`New subfolder in ${folder.name}`}
+                title="New subfolder"
+                onClick={() => openDialog({ kind: 'new', parentId: folder.id, initial: '' })}
+              >
+                <NewSubfolderIcon />
+              </button>
+            )}
             {!folder.is_system && (
               <>
                 <button
@@ -251,7 +265,8 @@ export default function FolderTree() {
 
   const roots = childrenOf.get(null) ?? [];
   const toBeFiled = roots.find((f) => f.id === TO_BE_FILED);
-  const otherRoots = roots.filter((f) => f.id !== TO_BE_FILED);
+  const vaultFolder = roots.find((f) => f.id === VAULT);
+  const otherRoots = roots.filter((f) => f.id !== TO_BE_FILED && f.id !== VAULT);
 
   return (
     <>
@@ -293,6 +308,8 @@ export default function FolderTree() {
           </li>
           {toBeFiled && renderFolder(toBeFiled, 0)}
           {otherRoots.map((f) => renderFolder(f, 0))}
+          {vaultFolder && <li className="tree-divider" aria-hidden="true" />}
+          {vaultFolder && renderFolder(vaultFolder, 0)}
         </ul>
       </div>
       <div className="tags-pane">

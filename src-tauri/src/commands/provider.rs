@@ -4,9 +4,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::config::providers::{
-    self, get_secret_checked, next_default, set_secret_async, ProviderProfile,
-};
+use crate::config::providers::{self, get_secret_checked, set_secret_async, ProviderProfile};
 use crate::config::{self, Config};
 use crate::state::AppState;
 
@@ -141,13 +139,80 @@ pub async fn delete_provider(app: AppHandle, id: String) -> Result<(), String> {
             .ok_or("That provider does not exist")?;
         cfg.providers.remove(index);
         if cfg.active_provider_id.as_deref() == Some(id.as_str()) {
-            cfg.active_provider_id = next_default(&cfg.providers, index);
+            // The default is the top-ranked card, so the next-ranked one takes over.
+            cfg.active_provider_id = cfg.providers.first().map(|p| p.id.clone());
             cfg.needs_default_provider = cfg.active_provider_id.is_none();
         }
         cfg.clone()
     };
     config::save(&cfg)?;
     crate::bigtiny::providers::sync_all_providers(&app).await
+}
+
+/// Set the ranking: `ids` is the new order, first tried first. Every card must
+/// appear exactly once. The first becomes the default provider.
+#[tauri::command]
+pub async fn reorder_providers(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let cfg = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.providers = ranked_by(cfg.providers.clone(), &ids)?;
+        cfg.active_provider_id = cfg.providers.first().map(|p| p.id.clone());
+        cfg.needs_default_provider = cfg.active_provider_id.is_none();
+        cfg.clone()
+    };
+    config::save(&cfg)?;
+    crate::bigtiny::providers::sync_all_providers(&app).await
+}
+
+/// `cards` arranged in the order of `ids`. Refuses a list that drops, repeats
+/// or invents a card, so a stale view of the list can never lose one.
+fn ranked_by(cards: Vec<ProviderProfile>, ids: &[String]) -> Result<Vec<ProviderProfile>, String> {
+    const CHANGED: &str = "The provider list changed; reopen Providers and try again";
+    let mut remaining = cards;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let at = remaining
+            .iter()
+            .position(|p| &p.id == id)
+            .ok_or_else(|| CHANGED.to_string())?;
+        out.push(remaining.remove(at));
+    }
+    if !remaining.is_empty() {
+        return Err(CHANGED.to_string());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(id: &str) -> ProviderProfile {
+        ProviderProfile {
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(cards: &[ProviderProfile]) -> Vec<&str> {
+        cards.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_new_order_is_applied() {
+        let order = ["c", "a", "b"].map(String::from);
+        let ranked = ranked_by(vec![card("a"), card("b"), card("c")], &order).unwrap();
+        assert_eq!(ids(&ranked), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn a_list_that_drops_repeats_or_invents_a_card_is_refused() {
+        let cards = || vec![card("a"), card("b")];
+        assert!(ranked_by(cards(), &["a".to_string()]).is_err());
+        assert!(ranked_by(cards(), &["a", "a", "b"].map(String::from)).is_err());
+        assert!(ranked_by(cards(), &["a", "zzz"].map(String::from)).is_err());
+    }
 }
 
 #[tauri::command]
@@ -167,6 +232,8 @@ pub async fn set_default_provider(app: AppHandle, id: String) -> Result<(), Stri
         let mut cfg = state.config.lock().unwrap();
         cfg.active_provider_id = Some(id);
         cfg.needs_default_provider = false;
+        // The default is the top-ranked card.
+        cfg.normalize_ranking();
         cfg.clone()
     };
     config::save(&cfg)?;

@@ -17,6 +17,7 @@ mod models;
 mod reference;
 mod state;
 mod util;
+mod vault;
 mod windows;
 
 use tauri::{Emitter, Manager};
@@ -88,6 +89,8 @@ pub fn run() {
                 }
             });
 
+            commands::vault::spawn_autolock(&handle);
+
             windows::create_main(&handle)?;
             lifecycle::start_stack(&handle);
             Ok(())
@@ -96,11 +99,18 @@ pub fn run() {
             commands::config::get_config,
             commands::config::patch_config,
             commands::config::get_config_recovered,
+            commands::vault::vault_status,
+            commands::vault::vault_enable_encryption,
+            commands::vault::vault_disable_encryption,
+            commands::vault::vault_change_password,
+            commands::vault::vault_unlock,
+            commands::vault::vault_lock,
             commands::provider::list_providers,
             commands::provider::upsert_provider,
             commands::provider::duplicate_provider,
             commands::provider::delete_provider,
             commands::provider::set_default_provider,
+            commands::provider::reorder_providers,
             commands::provider::test_provider_connection,
             commands::provider::test_provider_draft,
             commands::provider::discover_provider_models,

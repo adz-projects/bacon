@@ -13,7 +13,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { create } from 'zustand';
 import type { Folder } from '@/lib/types';
-import { useNotesStore } from '@/stores/notesStore';
+import { useNotesStore, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
 export const ROOT_DROP = '__root__';
@@ -68,6 +68,8 @@ export function isInside(folders: Folder[], candidate: string, ancestor: string)
 export function canDrop(item: DragItem, targetId: string, folders: Folder[]): boolean {
   if (targetId === ROOT_DROP) return item.kind === 'folder' && item.fromId !== null;
   if (!folders.some((f) => f.id === targetId)) return false;
+  // The vault holds notes and nothing else.
+  if (targetId === VAULT && item.kind !== 'note') return false;
   if (item.kind === 'folder') {
     return (
       targetId !== item.fromId && // already its parent
@@ -108,7 +110,8 @@ export function folderIdAtPhysicalPoint(x: number, y: number): string | null {
 async function performDrop(item: DragItem, targetId: string): Promise<void> {
   const store = useNotesStore.getState();
   try {
-    if (item.kind === 'note') await store.moveNoteTo(item.id, targetId);
+    if (item.kind === 'note')
+      await store.requestMoveNote(item.id, item.label, item.fromId ?? '', targetId);
     else if (item.kind === 'source') await store.moveSourceTo(item.id, targetId);
     else await store.moveFolder(item.id, targetId === ROOT_DROP ? null : targetId);
     if (targetId !== ROOT_DROP) useDndStore.setState({ revealFolderId: targetId });

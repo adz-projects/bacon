@@ -44,6 +44,8 @@ pub struct Config {
     pub theme: String,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
     pub ask_shortcut: String,
+    /// Bibliography style the Cite action formats in: `apa` | `mla` | `chicago`.
+    pub citation_style: String,
     /// Engine launch override (Advanced settings). `None` = bundled binary,
     /// then the dev fallback.
     pub bigtiny_command: Option<String>,
@@ -62,6 +64,7 @@ impl Default for Config {
             needs_default_provider: true,
             theme: "dark".to_string(),
             ask_shortcut: "Ctrl+K".to_string(),
+            citation_style: "apa".to_string(),
             bigtiny_command: None,
             bigtiny_args: None,
             setup_completed: false,

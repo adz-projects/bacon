@@ -13,6 +13,7 @@ export interface Config {
   needs_default_provider: boolean;
   theme: string;
   ask_shortcut: string;
+  citation_style: string;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
   setup_completed: boolean;
@@ -203,6 +204,12 @@ export interface ExportCheck {
   line: number;
   message: string;
   image_src: string | null;
+}
+
+export interface FolderExportPreview {
+  note_count: number;
+  folder_count: number;
+  checks: ExportCheck[];
 }
 
 export interface CommentThread {

@@ -13,6 +13,7 @@ mod import;
 mod library;
 mod lifecycle;
 mod models;
+mod reference;
 mod state;
 mod util;
 mod windows;
@@ -157,7 +158,10 @@ pub fn run() {
             commands::sources::move_source,
             commands::sources::delete_source,
             commands::export::preexport_checks,
+            commands::reference::lookup_reference,
             commands::export::export_note_docx,
+            commands::export::preview_folder_docx,
+            commands::export::export_folder_docx,
             commands::export::export_note_csv,
             commands::export::export_folder_csv,
             commands::export::export_source_text,

@@ -1,10 +1,11 @@
 //! Export commands: pre-export checks, Word, per-table CSV, folder list CSV.
 //! All deterministic — no model in the path.
 
+use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::db::{notes, sources, tags};
-use crate::export::{self, ExportCheck};
+use crate::export::{self, AssemblePart, ExportCheck};
 
 use super::pool;
 
@@ -20,6 +21,166 @@ pub async fn export_note_docx(app: AppHandle, note_id: String, dest: String) -> 
     let dest = std::path::PathBuf::from(dest);
     let title = note.title.clone();
     let body = note.body_md.clone();
+    tokio::task::spawn_blocking(move || export::export_docx(&title, &body, &dest))
+        .await
+        .map_err(|e| format!("export task panicked: {e}"))?
+}
+
+/// What assembling a folder would produce, and what the pre-export checks
+/// say about it, so the user can decide before anything is written.
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderExportPreview {
+    pub note_count: usize,
+    pub folder_count: usize,
+    pub checks: Vec<ExportCheck>,
+}
+
+struct Assembled {
+    folder_name: String,
+    parts: Vec<AssemblePart>,
+    note_count: usize,
+    folder_count: usize,
+}
+
+/// Sort notes for assembly: `title` (A–Z), `oldest` or `newest` first by
+/// creation time. Ties fall back to the id so the order is always the same.
+fn sort_notes(notes: &mut [notes::Note], order: &str) {
+    match order {
+        "oldest" => notes.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id))),
+        "newest" => notes.sort_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id))),
+        _ => notes
+            .sort_by(|a, b| (a.title.to_lowercase(), &a.id).cmp(&(b.title.to_lowercase(), &b.id))),
+    }
+}
+
+async fn assemble_folder(
+    pool: &sqlx::SqlitePool,
+    folder_id: &str,
+    include_subfolders: bool,
+    order: &str,
+) -> Result<Assembled, String> {
+    let folders = crate::db::folders::list(pool).await?;
+    let root = folders
+        .iter()
+        .find(|f| f.id == folder_id)
+        .ok_or("That folder does not exist")?
+        .clone();
+
+    // The folders taking part, each with its notes loaded and sorted.
+    let mut included: Vec<&crate::db::folders::Folder> = vec![&root];
+    if include_subfolders {
+        for id in crate::db::search::folder_subtree(pool, folder_id).await? {
+            if id != folder_id {
+                if let Some(f) = folders.iter().find(|f| f.id == id) {
+                    included.push(f);
+                }
+            }
+        }
+    }
+    let mut by_folder: std::collections::HashMap<String, Vec<notes::Note>> =
+        std::collections::HashMap::new();
+    for f in &included {
+        let mut full = Vec::new();
+        for summary in notes::list(pool, Some(&f.id), None).await? {
+            full.push(notes::get(pool, &summary.id).await?);
+        }
+        sort_notes(&mut full, order);
+        by_folder.insert(f.id.clone(), full);
+    }
+
+    // Depth-first: a folder's own notes, then its subfolders (A–Z). A
+    // subfolder with nothing in it (at any depth) is left out.
+    fn walk(
+        id: &str,
+        depth: usize,
+        folders: &[crate::db::folders::Folder],
+        by_folder: &std::collections::HashMap<String, Vec<notes::Note>>,
+        parts: &mut Vec<AssemblePart>,
+        folder_count: &mut usize,
+    ) -> usize {
+        let mut count = 0;
+        for n in by_folder.get(id).map(Vec::as_slice).unwrap_or_default() {
+            parts.push(AssemblePart::Note {
+                title: n.title.clone(),
+                body: n.body_md.clone(),
+                depth,
+            });
+            count += 1;
+        }
+        let mut kids: Vec<&crate::db::folders::Folder> = folders
+            .iter()
+            .filter(|f| f.parent_id.as_deref() == Some(id) && by_folder.contains_key(&f.id))
+            .collect();
+        kids.sort_by_key(|f| f.name.to_lowercase());
+        for kid in kids {
+            let before = parts.len();
+            parts.push(AssemblePart::Folder {
+                name: kid.name.clone(),
+                depth: depth + 1,
+            });
+            let inner = walk(&kid.id, depth + 1, folders, by_folder, parts, folder_count);
+            if inner == 0 {
+                parts.truncate(before);
+            } else {
+                *folder_count += 1;
+                count += inner;
+            }
+        }
+        count
+    }
+
+    let mut parts = Vec::new();
+    let mut folder_count = 0;
+    let note_count = walk(
+        &root.id,
+        0,
+        &folders,
+        &by_folder,
+        &mut parts,
+        &mut folder_count,
+    );
+    Ok(Assembled {
+        folder_name: root.name,
+        parts,
+        note_count,
+        folder_count,
+    })
+}
+
+#[tauri::command]
+pub async fn preview_folder_docx(
+    app: AppHandle,
+    folder_id: String,
+    include_subfolders: bool,
+    order: String,
+) -> Result<FolderExportPreview, String> {
+    let a = assemble_folder(&pool(&app)?, &folder_id, include_subfolders, &order).await?;
+    let body = export::assemble_document(&a.parts);
+    Ok(FolderExportPreview {
+        note_count: a.note_count,
+        folder_count: a.folder_count,
+        checks: export::preexport_checks(&body),
+    })
+}
+
+/// Every note in a folder (and optionally its subfolders), assembled into one
+/// Word document: a title page heading per note, the notes' own headings
+/// nested beneath. Deterministic like the single-note export.
+#[tauri::command]
+pub async fn export_folder_docx(
+    app: AppHandle,
+    folder_id: String,
+    dest: String,
+    include_subfolders: bool,
+    order: String,
+) -> Result<(), String> {
+    let a = assemble_folder(&pool(&app)?, &folder_id, include_subfolders, &order).await?;
+    if a.note_count == 0 {
+        return Err("There are no notes in this folder to export".to_string());
+    }
+    let body = export::assemble_document(&a.parts);
+    let dest = std::path::PathBuf::from(dest);
+    let title = a.folder_name;
     tokio::task::spawn_blocking(move || export::export_docx(&title, &body, &dest))
         .await
         .map_err(|e| format!("export task panicked: {e}"))?
@@ -92,4 +253,109 @@ pub async fn export_source_text(
     let text = sources::text(&pool, &source_id).await?;
     let header = format!("{}\nOrigin: {}\n\n", source.title, source.origin);
     std::fs::write(&dest, format!("{header}{text}")).map_err(|e| format!("{dest}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{folders, test_pool};
+
+    async fn add_note(pool: &sqlx::SqlitePool, folder: &str, title: &str, body: &str) {
+        let n = notes::create_note(pool, Some(folder), title).await.unwrap();
+        notes::update(pool, &n.id, None, Some(body)).await.unwrap();
+    }
+
+    fn titles(parts: &[AssemblePart]) -> Vec<String> {
+        parts
+            .iter()
+            .map(|p| match p {
+                AssemblePart::Folder { name, depth } => format!("[{depth}]{name}"),
+                AssemblePart::Note { title, depth, .. } => format!("{depth}:{title}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_folders_notes_assemble_in_the_chosen_order() {
+        let pool = test_pool().await;
+        let f = folders::create_folder(&pool, "Book", None).await.unwrap();
+        add_note(&pool, &f.id, "banana", "b").await;
+        add_note(&pool, &f.id, "Apple", "a").await;
+        add_note(&pool, &f.id, "cherry", "c").await;
+
+        let a = assemble_folder(&pool, &f.id, false, "title").await.unwrap();
+        assert_eq!(a.folder_name, "Book");
+        assert_eq!(titles(&a.parts), ["0:Apple", "0:banana", "0:cherry"]);
+        assert_eq!((a.note_count, a.folder_count), (3, 0));
+
+        // Creation order: the order they were written in (newest is the reverse).
+        let oldest = assemble_folder(&pool, &f.id, false, "oldest")
+            .await
+            .unwrap();
+        let newest = assemble_folder(&pool, &f.id, false, "newest")
+            .await
+            .unwrap();
+        let mut reversed = titles(&newest.parts);
+        reversed.reverse();
+        assert_eq!(titles(&oldest.parts), reversed);
+        assert_eq!(titles(&oldest.parts).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn subfolders_join_in_after_their_parents_notes_and_empty_ones_are_skipped() {
+        let pool = test_pool().await;
+        let root = folders::create_folder(&pool, "Book", None).await.unwrap();
+        let part_b = folders::create_folder(&pool, "Part B", Some(&root.id))
+            .await
+            .unwrap();
+        let part_a = folders::create_folder(&pool, "Part A", Some(&root.id))
+            .await
+            .unwrap();
+        let empty = folders::create_folder(&pool, "Empty", Some(&root.id))
+            .await
+            .unwrap();
+        folders::create_folder(&pool, "Deep empty", Some(&empty.id))
+            .await
+            .unwrap();
+        let deep = folders::create_folder(&pool, "Deeper", Some(&part_a.id))
+            .await
+            .unwrap();
+        add_note(&pool, &root.id, "Intro", "i").await;
+        add_note(&pool, &part_b.id, "B1", "b").await;
+        add_note(&pool, &part_a.id, "A1", "a").await;
+        add_note(&pool, &deep.id, "D1", "d").await;
+
+        let with = assemble_folder(&pool, &root.id, true, "title")
+            .await
+            .unwrap();
+        assert_eq!(
+            titles(&with.parts),
+            [
+                "0:Intro",
+                "[1]Part A",
+                "1:A1",
+                "[2]Deeper",
+                "2:D1",
+                "[1]Part B",
+                "1:B1"
+            ]
+        );
+        assert_eq!((with.note_count, with.folder_count), (4, 3));
+
+        // Without subfolders only the folder's own notes are taken.
+        let without = assemble_folder(&pool, &root.id, false, "title")
+            .await
+            .unwrap();
+        assert_eq!(titles(&without.parts), ["0:Intro"]);
+
+        // The assembled text nests the headings as the structure says.
+        let doc = export::assemble_document(&with.parts);
+        assert!(
+            doc.contains("# Part A\n\n## A1\n\na\n\n## Deeper\n\n### D1\n\nd"),
+            "{doc}"
+        );
+        assert!(assemble_folder(&pool, "nope", false, "title")
+            .await
+            .is_err());
+    }
 }

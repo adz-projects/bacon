@@ -149,6 +149,89 @@ pub fn export_docx(title: &str, body: &str, dest: &Path) -> Result<(), String> {
     .map_err(|e| format!("{e:?}"))
 }
 
+/// One piece of an assembled document, in reading order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssemblePart {
+    /// A subfolder heading. `depth` is how far below the exported folder it is (≥ 1).
+    Folder { name: String, depth: usize },
+    /// A note. `depth` 0 is a note directly in the exported folder.
+    Note {
+        title: String,
+        body: String,
+        depth: usize,
+    },
+}
+
+const MAX_HEADING: usize = 6;
+
+/// Shift every ATX heading in `body` down `by` levels (capped at 6), leaving
+/// fenced code alone, so a note's own `# Heading` nests under its title in
+/// the assembled document.
+pub fn shift_headings(body: &str, by: usize) -> String {
+    let mut in_fence = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push(line.to_string());
+            continue;
+        }
+        let level = trimmed.chars().take_while(|c| *c == '#').count();
+        if !in_fence && (1..=MAX_HEADING).contains(&level) && trimmed[level..].starts_with(' ') {
+            let new_level = (level + by).min(MAX_HEADING);
+            out.push(format!(
+                "{} {}",
+                "#".repeat(new_level),
+                trimmed[level..].trim()
+            ));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    out.join("\n")
+}
+
+/// Footnote labels are only unique within one note; two notes that both use
+/// `[^1]` would collide once joined, so each note's labels get its own prefix.
+fn prefix_footnotes(body: &str, prefix: &str) -> String {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\[\^([^\]\s]+)\]").expect("static regex"));
+    re.replace_all(body, |c: &regex::Captures| format!("[^{prefix}-{}]", &c[1]))
+        .into_owned()
+}
+
+/// Join a folder's notes into one markdown document. Each note's title
+/// becomes a heading (level 1 for a note directly in the folder, deeper for
+/// notes in subfolders, whose own folder names become headings), and the
+/// note's headings nest beneath it. Pure: the same parts give the same text.
+pub fn assemble_document(parts: &[AssemblePart]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        match part {
+            AssemblePart::Folder { name, depth } => {
+                let level = (*depth).clamp(1, MAX_HEADING);
+                out.push(format!("{} {}", "#".repeat(level), name.trim()));
+            }
+            AssemblePart::Note { title, body, depth } => {
+                let level = (depth + 1).clamp(1, MAX_HEADING);
+                let title = if title.trim().is_empty() {
+                    "Untitled"
+                } else {
+                    title.trim()
+                };
+                out.push(format!("{} {title}", "#".repeat(level)));
+                let nested = shift_headings(body.trim(), level);
+                let body = prefix_footnotes(&nested, &format!("n{index}"));
+                if !body.trim().is_empty() {
+                    out.push(body);
+                }
+            }
+        }
+    }
+    out.join("\n\n")
+}
+
 /// One CSV per table in the note, written into `dest_dir`. Returns the paths.
 pub fn export_tables_csv(title: &str, body: &str, dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let tables = parse_tables(body);
@@ -257,6 +340,85 @@ mod tests {
         export_docx("Test Note", BODY, &a).unwrap();
         export_docx("Test Note", BODY, &b).unwrap();
         assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    }
+
+    fn note(title: &str, body: &str, depth: usize) -> AssemblePart {
+        AssemblePart::Note {
+            title: title.to_string(),
+            body: body.to_string(),
+            depth,
+        }
+    }
+
+    #[test]
+    fn headings_shift_down_but_code_fences_are_left_alone() {
+        let body = "# One\ntext\n## Two\n```\n# not a heading\n```\n####### seven\n#tag";
+        assert_eq!(
+            shift_headings(body, 1),
+            "## One\ntext\n### Two\n```\n# not a heading\n```\n####### seven\n#tag"
+        );
+        // Capped at the deepest level Word's styles go to.
+        assert_eq!(shift_headings("##### Five", 3), "###### Five");
+    }
+
+    #[test]
+    fn a_folder_assembles_into_one_document_with_nested_headings() {
+        let doc = assemble_document(&[
+            note("Intro", "Opening words.\n\n# Background\nMore.", 0),
+            note("Methods", "# Setup\nSteps.", 0),
+            AssemblePart::Folder {
+                name: "Appendix".to_string(),
+                depth: 1,
+            },
+            note("Data", "Numbers.", 1),
+        ]);
+        assert_eq!(
+            doc,
+            "# Intro\n\nOpening words.\n\n## Background\nMore.\n\n# Methods\n\n## Setup\nSteps.\n\n# Appendix\n\n## Data\n\nNumbers."
+        );
+        // The assembled text passes through the same pre-export checks as any note.
+        assert!(preexport_checks(&doc).is_empty());
+    }
+
+    #[test]
+    fn a_note_without_a_title_or_body_still_gets_a_heading() {
+        assert_eq!(
+            assemble_document(&[note("  ", "", 0), note("B", "text", 0)]),
+            "# Untitled\n\n# B\n\ntext"
+        );
+    }
+
+    #[test]
+    fn footnote_labels_do_not_collide_between_notes() {
+        let doc = assemble_document(&[
+            note("A", "Claim[^1].\n\n[^1]: Source A.", 0),
+            note("B", "Claim[^1].\n\n[^1]: Source B.", 0),
+        ]);
+        assert!(doc.contains("[^n0-1]: Source A."), "{doc}");
+        assert!(doc.contains("[^n1-1]: Source B."), "{doc}");
+        assert!(!doc.contains("[^1]"), "{doc}");
+    }
+
+    #[test]
+    fn an_assembled_document_exports_to_word_deterministically() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = [
+            note("One", "# Alpha\ntext **bold**", 0),
+            note("Two", "more", 0),
+        ];
+        let body = assemble_document(&parts);
+        let a = dir.path().join("a.docx");
+        let b = dir.path().join("b.docx");
+        export_docx("Folder", &body, &a).unwrap();
+        export_docx("Folder", &body, &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        let text: String = kitty_doc::docx::read_paragraphs(&a)
+            .unwrap()
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("One") && text.contains("Alpha") && text.contains("Two"));
     }
 
     /// The editor writes strikethrough as `~~text~~`; Word gets a real strike

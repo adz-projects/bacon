@@ -7,6 +7,7 @@ pub mod mcp_servers;
 pub mod models;
 pub mod notes;
 pub mod provider;
+pub mod reference;
 pub mod search;
 pub mod sources;
 pub mod stack;

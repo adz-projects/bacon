@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { wordCount, type BlockStyle } from '@/lib/markdown';
+import { extractHeadings, headingIndexAt, wordCount, type BlockStyle } from '@/lib/markdown';
 import { ipc, onFilingChanged } from '@/lib/ipc';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
@@ -10,8 +10,10 @@ import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
 import Toolbar from './editor/Toolbar';
-import { NO_MARKS, type LinkContext, type MarkState } from './editor/formatting';
+import { NO_MARKS, type CiteContext, type LinkContext, type MarkState } from './editor/formatting';
+import CiteDialog from './CiteDialog';
 import LinkDialog from './LinkDialog';
+import SectionJump from './SectionJump';
 import HistoryView from './HistoryView';
 import TagsEditor from './TagsEditor';
 import ThreadPanel from './ThreadPanel';
@@ -145,7 +147,10 @@ function NoteEditorView() {
   const [body, setBody] = useState(note.body_md);
   const [style, setStyle] = useState<BlockStyle>({ kind: 'body' });
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
+  const [topPos, setTopPos] = useState(0);
+  const headings = useMemo(() => extractHeadings(body), [body]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
+  const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [threadsOpen, setThreadsOpen] = useState(false);
@@ -282,6 +287,12 @@ function NoteEditorView() {
     if (controller) setLinkContext(controller.getLinkContext());
   };
 
+  // Cite: the selection looks like a DOI, ISBN or author-and-title; look it up.
+  const requestCite = () => {
+    const ctx = controllerRef.current?.getCiteContext();
+    if (ctx) setCiteContext(ctx);
+  };
+
   const startComment = async () => {
     const selection = controllerRef.current?.getSelection();
     if (!selection) {
@@ -384,8 +395,10 @@ function NoteEditorView() {
           onBodyChange={setBody}
           onStyleChange={setStyle}
           onMarksChange={setMarks}
+          onViewportTop={setTopPos}
           onComment={() => void startComment()}
           onRequestLink={requestLink}
+          onRequestCite={requestCite}
           onOpenSource={(id) => void openSource(id)}
           threads={threads}
           activeThreadId={activeThreadId}
@@ -395,6 +408,11 @@ function NoteEditorView() {
           }}
         />
       </div>
+      <SectionJump
+        headings={headings}
+        activeIndex={headingIndexAt(headings, topPos)}
+        onJump={(h) => controllerRef.current?.jumpTo(h.from)}
+      />
       <Toolbar
         controllerRef={controllerRef}
         style={style}
@@ -404,6 +422,16 @@ function NoteEditorView() {
         onComment={() => void startComment()}
         onLink={requestLink}
       />
+      {citeContext && (
+        <CiteDialog
+          context={citeContext}
+          onReplace={(entry) =>
+            controllerRef.current?.replaceRange(citeContext.from, citeContext.to, entry)
+          }
+          onInsertBelow={(entry) => controllerRef.current?.insertBelow(citeContext.lineEnd, entry)}
+          onClose={() => setCiteContext(null)}
+        />
+      )}
       {linkContext && (
         <LinkDialog
           context={linkContext}

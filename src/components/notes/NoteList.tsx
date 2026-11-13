@@ -5,6 +5,7 @@ import { beginPointerDrag } from '@/lib/dnd';
 import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import ImportDialog from './ImportDialog';
+import ExportFolderDialog from './ExportFolderDialog';
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -31,6 +32,7 @@ export default function NoteList() {
   const createNote = useNotesStore((s) => s.createNote);
   const openChat = useRouteStore((s) => s.openChat);
   const [importing, setImporting] = useState(false);
+  const [exportingWord, setExportingWord] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const folderName =
@@ -65,6 +67,11 @@ export default function NoteList() {
         {selectedFolderId && (
           <button className="ghost-btn" onClick={() => openChat(selectedFolderId)}>
             Chat
+          </button>
+        )}
+        {selectedFolderId && (
+          <button className="ghost-btn" onClick={() => setExportingWord(true)}>
+            Export Word
           </button>
         )}
         {selectedFolderId && (
@@ -138,6 +145,13 @@ export default function NoteList() {
             </li>
           ))}
         </ul>
+      )}
+      {exportingWord && selectedFolderId && (
+        <ExportFolderDialog
+          folderId={selectedFolderId}
+          folderName={folderName}
+          onClose={() => setExportingWord(false)}
+        />
       )}
       {importing && <ImportDialog folderId={importFolder} onClose={() => setImporting(false)} />}
     </>

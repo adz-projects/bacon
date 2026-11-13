@@ -24,6 +24,10 @@ import {
   linkContext,
   NO_MARKS,
   removeLink,
+  citeContext,
+  insertBelow,
+  replaceRange,
+  type CiteContext,
   selectionBubble,
   toggleMark,
   toggleQuote,
@@ -52,6 +56,8 @@ export interface EditorController {
   getAnchors: () => AnchorSync[];
   /** Scroll a comment's passage into view. */
   revealThread: (id: string) => boolean;
+  /** Scroll to a position and put the cursor there (jumping to a section). */
+  jumpTo: (offset: number) => void;
   /** Inline formats: bold, italic, strikethrough, code. */
   toggleMark: (mark: InlineMark) => void;
   toggleQuote: () => void;
@@ -60,6 +66,10 @@ export interface EditorController {
   getLinkContext: () => LinkContext;
   applyLink: (ctx: LinkContext, url: string, text: string) => void;
   removeLink: (ctx: LinkContext) => void;
+  /** The selection as a reference to look up, if it looks like one. */
+  getCiteContext: () => CiteContext | null;
+  replaceRange: (from: number, to: number, text: string) => void;
+  insertBelow: (lineEnd: number, text: string) => void;
 }
 
 interface EditorProps {
@@ -73,6 +83,9 @@ interface EditorProps {
   /** The selection popup's and the shortcuts' requests. */
   onComment?: () => void;
   onRequestLink?: () => void;
+  onRequestCite?: () => void;
+  /** The document position at the top of the visible page, as it scrolls. */
+  onViewportTop?: (pos: number) => void;
   onOpenSource?: (sourceId: string) => void;
   /** Comment threads to highlight in the text, and the one in focus. */
   threads?: CommentThread[];
@@ -89,6 +102,8 @@ export default function Editor({
   onMarksChange,
   onComment,
   onRequestLink,
+  onRequestCite,
+  onViewportTop,
   onOpenSource,
   threads = [],
   activeThreadId = null,
@@ -102,6 +117,8 @@ export default function Editor({
     onMarksChange,
     onComment,
     onRequestLink,
+    onRequestCite,
+    onViewportTop,
     onOpenSource,
     onThreadClick,
   });
@@ -111,6 +128,8 @@ export default function Editor({
     onMarksChange,
     onComment,
     onRequestLink,
+    onRequestCite,
+    onViewportTop,
     onOpenSource,
     onThreadClick,
   };
@@ -163,6 +182,7 @@ export default function Editor({
             list: (ordered) => controllerRef.current?.toggleList(ordered),
             codeBlock: () => controllerRef.current?.toggleCodeBlock(),
             link: () => callbacks.current.onRequestLink?.(),
+            cite: () => callbacks.current.onRequestCite?.(),
             comment: () => callbacks.current.onComment?.(),
           }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
@@ -171,6 +191,7 @@ export default function Editor({
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           selectionBubble({
             link: () => callbacks.current.onRequestLink?.(),
+            cite: () => callbacks.current.onRequestCite?.(),
             comment: () => callbacks.current.onComment?.(),
           }),
           commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
@@ -206,12 +227,23 @@ export default function Editor({
 
     controllerRef.current = {
       focus: () => view.focus(),
+      jumpTo: (offset: number) => {
+        const at = Math.min(offset, view.state.doc.length);
+        view.dispatch({
+          selection: { anchor: at },
+          effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 24 }),
+        });
+        view.focus();
+      },
       toggleMark: (mark) => toggleMark(view, mark),
       toggleQuote: () => toggleQuote(view),
       toggleCodeBlock: () => controllerRef.current?.applyStyle({ kind: 'code' }),
       getLinkContext: () => linkContext(view.state),
       applyLink: (ctx, url, text) => applyLink(view, ctx, url, text),
       removeLink: (ctx) => removeLink(view, ctx),
+      getCiteContext: () => citeContext(view.state),
+      replaceRange: (from, to, text) => replaceRange(view, from, to, text),
+      insertBelow: (lineEnd, text) => insertBelow(view, lineEnd, text),
       getAnchors: () => readAnchors(view.state),
       revealThread: (id: string) => {
         const range = rangeOf(view.state, id);
@@ -310,7 +342,27 @@ export default function Editor({
       },
     };
 
+    // Tell the page which part of the note is at the top as it scrolls (the
+    // section-jump lines highlight it). The scrolling element is the page
+    // around the editor, not CodeMirror itself.
+    const scroller = host.current.closest('.editor-scroll');
+    let frame = 0;
+    const reportTop = () => {
+      frame = 0;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const pos = view.posAtCoords({ x: rect.left + rect.width / 2, y: rect.top + 32 }, false);
+      callbacks.current.onViewportTop?.(pos);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(reportTop);
+    };
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
+    reportTop();
+
     return () => {
+      scroller?.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
       controllerRef.current = null;
       view.destroy();
       viewRef.current = null;

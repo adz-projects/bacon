@@ -11,6 +11,9 @@ import {
   linkContext,
   removeLink,
   toggleMark,
+  citeContext,
+  insertBelow,
+  replaceRange,
   toggleQuote,
 } from './formatting';
 
@@ -151,5 +154,52 @@ describe('auto-linking as you type', () => {
       expect(view.state.doc.toString()).toBe(doc + ' ');
       view.destroy();
     }
+  });
+});
+
+describe('citing the selection', () => {
+  const entry = 'Smith, J. (2020). _A Study of Things_. Press.';
+
+  it('offers a DOI, an ISBN or an author-and-title line, and nothing else', () => {
+    let view = makeView('see 10.1038/nature14539 here', 4, 23);
+    expect(citeContext(view.state)).toMatchObject({
+      guess: { kind: 'doi', value: '10.1038/nature14539' },
+    });
+    view.destroy();
+
+    view = makeView('Smith, J. (2020). The Study of Things\nnext line', 0, 37);
+    expect(citeContext(view.state)).toMatchObject({ guess: { kind: 'text' }, from: 0, to: 37 });
+    view.destroy();
+
+    view = makeView('just some ordinary words here', 0, 29);
+    expect(citeContext(view.state)).toBeNull();
+    view.destroy();
+    // Nothing selected, or a selection across lines: no.
+    expect(citeContext(makeView('Smith, J. (2020). The Study of Things', 5).state)).toBeNull();
+    expect(
+      citeContext(makeView('Smith, J. (2020). A\nB. Jones (2019). C', 0, 36).state)
+    ).toBeNull();
+  });
+
+  it('treats a triple-click (the line plus its newline) as the line', () => {
+    const doc = 'Smith, J. (2020). The Study of Things\nnext line';
+    const view = makeView(doc, 0, 38);
+    const ctx = citeContext(view.state)!;
+    expect(ctx.to).toBe(37); // the newline is left alone
+    expect(ctx.lineEnd).toBe(37);
+    replaceRange(view, ctx.from, ctx.to, entry);
+    expect(view.state.doc.toString()).toBe(`${entry}\nnext line`);
+    view.destroy();
+  });
+
+  it('can insert the entry on a new line beneath instead', () => {
+    const doc = 'Smith, J. (2020). The Study of Things\nnext line';
+    const view = makeView(doc, 0, 37);
+    const ctx = citeContext(view.state)!;
+    insertBelow(view, ctx.lineEnd, entry);
+    expect(view.state.doc.toString()).toBe(
+      `Smith, J. (2020). The Study of Things\n${entry}\nnext line`
+    );
+    view.destroy();
   });
 });

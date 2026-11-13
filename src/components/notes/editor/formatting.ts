@@ -18,6 +18,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toggleInline, type InlineMark } from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
+import { guessReference, type ReferenceGuess } from '@/lib/reference';
 
 export interface MarkState {
   bold: boolean;
@@ -207,6 +208,55 @@ export function removeLink(view: EditorView, ctx: LinkContext): void {
   view.focus();
 }
 
+// ------------------------------------------------------------ citations
+
+export interface CiteContext {
+  /** The text to replace (a trailing newline from a triple-click is left out). */
+  from: number;
+  to: number;
+  text: string;
+  guess: ReferenceGuess;
+  /** End of the line the selection is on (where an entry inserted below goes). */
+  lineEnd: number;
+}
+
+/** The selection as something to look up: a DOI, an ISBN, or an author-and-title
+    line. Null when the selection is not one of those. */
+export function citeContext(state: EditorState): CiteContext | null {
+  const sel = state.selection.main;
+  if (sel.empty) return null;
+  const line = state.doc.lineAt(sel.from);
+  // Selecting a whole line by triple-click also takes its newline: ignore that.
+  const to = sel.to === line.to + 1 && sel.to <= state.doc.length ? line.to : sel.to;
+  if (to > line.to) return null; // a selection across lines is not one reference
+  const text = state.sliceDoc(sel.from, to);
+  const guess = guessReference(text, line.text);
+  return guess ? { from: sel.from, to, text, guess, lineEnd: line.to } : null;
+}
+
+/** Replace a range (the selection that was cited) with the finished entry. */
+export function replaceRange(view: EditorView, from: number, to: number, text: string): void {
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: EditorSelection.cursor(from + text.length),
+    scrollIntoView: true,
+    userEvent: 'input.cite',
+  });
+  view.focus();
+}
+
+/** Put the entry on its own line beneath the line that ends at `lineEnd`. */
+export function insertBelow(view: EditorView, lineEnd: number, text: string): void {
+  const insert = '\n' + text;
+  view.dispatch({
+    changes: { from: lineEnd, insert },
+    selection: EditorSelection.cursor(lineEnd + insert.length),
+    scrollIntoView: true,
+    userEvent: 'input.cite',
+  });
+  view.focus();
+}
+
 // ------------------------------------------------------------ auto-links
 
 /** The edit that turns the address ending at `pos` into a link, if there is
@@ -306,6 +356,8 @@ export interface FormattingActions {
   codeBlock: () => void;
   link: () => void;
   comment: () => void;
+  /** Look up the selected DOI, ISBN or author-and-title (only when it looks like one). */
+  cite: () => void;
 }
 
 /** Slack's shortcuts: Ctrl/Cmd+B, +I, +Shift+X (strikethrough), +Shift+C
@@ -324,6 +376,14 @@ export function formattingKeymap(actions: FormattingActions): Extension {
       { key: 'Mod-Shift-9', run: (v) => (toggleQuote(v), true) },
       { key: 'Mod-Alt-Shift-c', run: () => (actions.codeBlock(), true) },
       { key: 'Mod-Alt-m', run: () => (actions.comment(), true) },
+      {
+        key: 'Mod-Alt-c',
+        run: (v) => {
+          if (!citeContext(v.state)) return false;
+          actions.cite();
+          return true;
+        },
+      },
     ])
   );
 }
@@ -354,12 +414,19 @@ interface BubbleButton {
   text?: string;
   className?: string;
   mark?: keyof MarkState;
+  /** Only shown while this holds for the current selection. */
+  visible?: (state: EditorState) => boolean;
   run: (view: EditorView) => void;
 }
 
 /** The truncated toolbar that floats above a selection: bold, italic,
-    strikethrough, link and comment. */
-export function selectionBubble(actions: { link: () => void; comment: () => void }): Extension {
+    strikethrough, link and comment — plus Cite when the selection is a DOI,
+    an ISBN or an author-and-title line. */
+export function selectionBubble(actions: {
+  link: () => void;
+  comment: () => void;
+  cite: () => void;
+}): Extension {
   const buttons: BubbleButton[] = [
     {
       label: 'Bold',
@@ -393,6 +460,14 @@ export function selectionBubble(actions: { link: () => void; comment: () => void
       run: () => actions.link(),
     },
     { label: 'Comment', title: 'Comment', html: ICONS.comment, run: () => actions.comment() },
+    {
+      label: 'Create citation',
+      title: 'Turn this into a bibliographic entry (Ctrl+Alt+C)',
+      text: 'Cite',
+      className: 'cite-btn',
+      visible: (state) => citeContext(state) !== null,
+      run: () => actions.cite(),
+    },
   ];
 
   // One `create` function for every tooltip this extension produces, so
@@ -424,6 +499,7 @@ export function selectionBubble(actions: { link: () => void; comment: () => void
     const refresh = (state: EditorState) => {
       const marks = activeMarks(state);
       buttons.forEach((b, i) => {
+        if (b.visible) els[i].hidden = !b.visible(state);
         const on = b.mark ? marks[b.mark] : false;
         els[i].setAttribute('aria-pressed', String(on));
         els[i].classList.toggle('active', on);

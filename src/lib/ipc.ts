@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { Reference } from '@/lib/citation';
 import type {
   ApprovalDecided,
   AltDraft,
@@ -13,6 +14,7 @@ import type {
   EmbeddingStatus,
   EngineInfo,
   ExportCheck,
+  FolderExportPreview,
   FilingEntry,
   FilingFiledEvent,
   FilingOutcome,
@@ -131,6 +133,12 @@ export const ipc = {
     invoke<void>('export_note_docx', { noteId, dest }),
   exportNoteCsv: (noteId: string, destDir: string) =>
     invoke<string[]>('export_note_csv', { noteId, destDir }),
+  lookupReference: (kind: string, value: string) =>
+    invoke<Reference[]>('lookup_reference', { kind, value }),
+  previewFolderDocx: (folderId: string, includeSubfolders: boolean, order: string) =>
+    invoke<FolderExportPreview>('preview_folder_docx', { folderId, includeSubfolders, order }),
+  exportFolderDocx: (folderId: string, dest: string, includeSubfolders: boolean, order: string) =>
+    invoke<void>('export_folder_docx', { folderId, dest, includeSubfolders, order }),
   exportFolderCsv: (folderId: string, dest: string) =>
     invoke<void>('export_folder_csv', { folderId, dest }),
   exportSourceText: (sourceId: string, dest: string) =>

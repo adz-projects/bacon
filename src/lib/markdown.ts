@@ -174,6 +174,56 @@ export function toggleInline(doc: string, from: number, to: number, mark: Inline
   return { changes, select: { from: runs[0].a, to: runs[runs.length - 1].b }, cursor: null };
 }
 
+export interface Heading {
+  level: number;
+  text: string;
+  /** Offset of the heading line's first character (UTF-16, as CodeMirror counts). */
+  from: number;
+}
+
+/** The ATX headings of a note in order, skipping fenced code. Inline markers
+    (emphasis, links, trailing `#`s) are removed from the text shown. */
+export function extractHeadings(text: string): Heading[] {
+  const out: Heading[] = [];
+  let inFence = false;
+  let fenceMarker = '';
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const fence = line.match(FENCE_RE);
+    if (fence) {
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = fence[1];
+      } else if (line.startsWith(fenceMarker)) {
+        inFence = false;
+      }
+    } else if (!inFence) {
+      const m = line.match(HEADING_RE);
+      if (m) {
+        const label = line
+          .slice(m[0].length)
+          .replace(/\s+#+\s*$/, '')
+          .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+          .replace(/[*_`~]/g, '')
+          .trim();
+        if (label) out.push({ level: m[1].length, text: label, from: offset });
+      }
+    }
+    offset += line.length + 1;
+  }
+  return out;
+}
+
+/** Which heading's section `pos` is in: the last heading at or before it, or -1. */
+export function headingIndexAt(headings: Heading[], pos: number): number {
+  let index = -1;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i].from <= pos) index = i;
+    else break;
+  }
+  return index;
+}
+
 export const TABLE_SKELETON = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n';
 
 export function wordCount(text: string): number {

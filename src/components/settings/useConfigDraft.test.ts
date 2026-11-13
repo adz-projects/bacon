@@ -8,6 +8,7 @@ const base: Config = {
   needs_default_provider: true,
   theme: 'dark',
   ask_shortcut: 'Ctrl+K',
+  citation_style: 'apa',
   bigtiny_command: null,
   bigtiny_args: null,
   setup_completed: false,

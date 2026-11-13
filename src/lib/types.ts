@@ -13,6 +13,9 @@ export interface Config {
   needs_default_provider: boolean;
   theme: string;
   ask_shortcut: string;
+  hotkeys: Record<string, string>;
+  ribbon_position: string;
+  decision_model: DecisionModelSettings;
   citation_style: string;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
@@ -288,25 +291,49 @@ export interface AnchorSync {
   quote: string;
 }
 
-export interface FilingSuggestion {
+export type FilingOutcome =
+  | {
+      outcome: 'filed';
+      entry_id: string;
+      decision_id: string;
+      folder_name: string;
+      tags_added: string[];
+    }
+  | { outcome: 'stayed'; decision_id: string }
+  | { outcome: 'skipped' };
+
+/** One automatic filing decision, as Settings shows it. */
+export interface FilingDecision {
   id: string;
   note_id: string;
-  kind: 'move' | 'new_folder';
-  payload: {
-    folder_id?: string;
-    folder_name?: string;
-    name?: string;
-    confidence?: number;
-    tags?: string[];
-  };
-  status: string;
-  created_at: string;
+  note_title: string;
+  /** The folder the note was filed into; null when it stayed in To Be Filed. */
+  folder_id: string | null;
+  folder_name: string | null;
+  confidence: number;
+  source: 'decision_model' | 'provider';
+  alternatives: { folder_id: string; folder_name: string; score: number }[];
+  /** The log entry to undo, while the move is still in effect. */
+  undoable_entry_id: string | null;
+  corrected_to: string | null;
+  corrected_name: string | null;
+  current_folder_id: string;
+  current_folder_name: string;
+  at: string;
 }
 
-export type FilingOutcome =
-  | { outcome: 'filed'; entry_id: string; folder_name: string; tags_added: string[] }
-  | { outcome: 'stayed'; suggestion_id: string | null }
-  | { outcome: 'skipped' };
+export interface DecisionModelSettings {
+  enabled: boolean;
+  dialect: string;
+  url: string;
+  model: string | null;
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  rtt_ms: number | null;
+  error: string | null;
+}
 
 export interface FilingFiledEvent {
   note_id: string;

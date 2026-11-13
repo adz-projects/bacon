@@ -7,6 +7,7 @@ mod bigtiny;
 mod commands;
 mod config;
 mod db;
+mod decider;
 mod export;
 mod filing;
 mod import;
@@ -179,9 +180,12 @@ pub fn run() {
             commands::ask::compile_send,
             commands::ask::save_answer,
             commands::filing::maybe_file_note,
-            commands::filing::list_filing_suggestions,
-            commands::filing::approve_filing_suggestion,
-            commands::filing::dismiss_filing_suggestion,
+            commands::filing::list_filing_decisions,
+            commands::filing::correct_filing_decision,
+            commands::filing::refile_note,
+            commands::decision_model::get_decision_model_key_set,
+            commands::decision_model::set_decision_model_key,
+            commands::decision_model::test_decision_model,
             commands::vision::read_source_vision,
             commands::vision::draft_alt_text,
         ])

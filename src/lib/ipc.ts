@@ -18,7 +18,8 @@ import type {
   FilingEntry,
   FilingFiledEvent,
   FilingOutcome,
-  FilingSuggestion,
+  FilingDecision,
+  ProbeResult,
   Folder,
   AnchorSync,
   HistoryMessage,
@@ -174,11 +175,17 @@ export const ipc = {
   chunkText: (chunkId: string) => invoke<string>('chunk_text', { chunkId }),
 
   maybeFileNote: (noteId: string) => invoke<FilingOutcome>('maybe_file_note', { noteId }),
-  listFilingSuggestions: (noteId: string | null) =>
-    invoke<FilingSuggestion[]>('list_filing_suggestions', { noteId }),
-  approveFilingSuggestion: (id: string) =>
-    invoke<FilingOutcome>('approve_filing_suggestion', { id }),
-  dismissFilingSuggestion: (id: string) => invoke<void>('dismiss_filing_suggestion', { id }),
+  listFilingDecisions: (limit?: number) =>
+    invoke<FilingDecision[]>('list_filing_decisions', { limit: limit ?? null }),
+  correctFilingDecision: (decisionId: string, folderId: string) =>
+    invoke<void>('correct_filing_decision', { decisionId, folderId }),
+  refileNote: (noteId: string) => invoke<FilingOutcome>('refile_note', { noteId }),
+
+  getDecisionModelKeySet: () => invoke<boolean>('get_decision_model_key_set'),
+  setDecisionModelKey: (apiKey: string | null) =>
+    invoke<void>('set_decision_model_key', { apiKey }),
+  testDecisionModel: (dialect: string, url: string, apiKey: string | null, model: string | null) =>
+    invoke<ProbeResult>('test_decision_model', { dialect, url, apiKey, model }),
 
   readSourceVision: (sourceId: string, pageCap: number) =>
     invoke<VisionResult>('read_source_vision', { sourceId, pageCap }),

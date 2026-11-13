@@ -1,20 +1,32 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ipc, onFilingChanged } from '@/lib/ipc';
-import type { FilingEntry, FilingSuggestion } from '@/lib/types';
-import { useNotesStore } from '@/stores/notesStore';
+import type { FilingDecision } from '@/lib/types';
+import { useConfigStore } from '@/stores/configStore';
+import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
 
+const SOURCE_LABEL: Record<FilingDecision['source'], string> = {
+  decision_model: 'decision model',
+  provider: 'provider model',
+};
+
+function percent(p: number): string {
+  return `${Math.round(p * 100)}%`;
+}
+
+/** What Bacon did with each new note, and the means to change a wrong call. */
 export default function FilingPanel() {
-  const [suggestions, setSuggestions] = useState<FilingSuggestion[]>([]);
-  const [log, setLog] = useState<FilingEntry[]>([]);
+  const [decisions, setDecisions] = useState<FilingDecision[]>([]);
   const folders = useNotesStore((s) => s.folders);
   const refreshLists = useNotesStore((s) => s.refreshLists);
+  const openNote = useNotesStore((s) => s.openNote);
+  const goto = useRouteStore((s) => s.goto);
+  const decisionModel = useConfigStore((s) => s.config?.decision_model);
 
   const refresh = useCallback(async () => {
     try {
-      const [s, l] = await Promise.all([ipc.listFilingSuggestions(null), ipc.listFilingLog(null)]);
-      setSuggestions(s);
-      setLog(l);
+      setDecisions(await ipc.listFilingDecisions(100));
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
@@ -28,11 +40,9 @@ export default function FilingPanel() {
     };
   }, [refresh]);
 
-  const folderName = (id: string) => folders.find((f) => f.id === id)?.name ?? id;
-
-  const approve = async (id: string) => {
+  const run = async (action: () => Promise<unknown>) => {
     try {
-      await ipc.approveFilingSuggestion(id);
+      await action();
       await refresh();
       await refreshLists();
     } catch (e) {
@@ -40,86 +50,116 @@ export default function FilingPanel() {
     }
   };
 
-  const dismiss = async (id: string) => {
-    try {
-      await ipc.dismissFilingSuggestion(id);
-      await refresh();
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
-    }
-  };
-
-  const undo = async (id: string) => {
-    try {
-      await ipc.undoFiling(id);
-      await refresh();
-      await refreshLists();
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
-    }
-  };
+  const usingDecisionModel = !!decisionModel?.enabled && !!decisionModel.url.trim();
 
   return (
     <>
       <h2>Auto-filing</h2>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
-        After a note is closed or idle, the model proposes a folder and tags. Only notes still in To
-        Be Filed that you have not placed yourself are ever moved. Every action is logged and
-        undoable. Threshold and tag cap are in Advanced.
+        New notes are filed on their own after you close them or stop typing. Nothing is ever asked:
+        the most likely folder is used, or the note stays in To Be Filed when none is a good enough
+        match. Only notes still in To Be Filed that you have not placed yourself are moved. Every
+        decision is listed below, and you can change any of them. The confidence threshold and tag
+        cap are in Advanced.
+      </p>
+      <p style={{ fontSize: '0.85rem' }}>
+        Deciding with:{' '}
+        <strong>{usingDecisionModel ? 'the decision model' : 'your provider model'}</strong>
+        {usingDecisionModel
+          ? ' (falling back to the provider model if it cannot be reached).'
+          : '. A decision model can be set up under Helper models.'}
       </p>
 
-      <h3>Pending suggestions</h3>
-      {suggestions.length === 0 && (
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Nothing waiting.</p>
+      <h3>Decisions</h3>
+      {decisions.length === 0 && (
+        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+          No notes have been filed yet.
+        </p>
       )}
-      {suggestions.map((s) => (
-        <div className="card" key={s.id}>
-          <div className="card-row">
-            <div className="grow">
-              <div className="card-title">
-                {s.kind === 'new_folder'
-                  ? `New folder “${s.payload.name}”`
-                  : `Move to “${s.payload.folder_name}”`}
+      {decisions.map((d) => {
+        const moved = d.current_folder_id !== (d.corrected_to ?? d.folder_id ?? TO_BE_FILED);
+        const runnersUp = d.alternatives.filter((a) => a.folder_id !== d.folder_id).slice(0, 2);
+        return (
+          <div className="card" key={d.id}>
+            <div className="card-row">
+              <div className="grow">
+                <button
+                  className="card-title"
+                  style={{ textAlign: 'left', padding: 0 }}
+                  onClick={() => {
+                    void openNote(d.note_id).then(() => goto('notes'));
+                  }}
+                  title="Open this note"
+                >
+                  {d.note_title || 'Untitled'}
+                </button>
+                <div className="card-sub">
+                  {d.folder_name ? (
+                    <>
+                      Filed in <strong>{d.folder_name}</strong>
+                    </>
+                  ) : (
+                    'Left in To Be Filed — no folder was confident enough'
+                  )}
+                  {' · '}
+                  {percent(d.confidence)} · {SOURCE_LABEL[d.source]} ·{' '}
+                  {new Date(d.at).toLocaleString()}
+                </div>
+                {runnersUp.length > 0 && (
+                  <div className="card-sub">
+                    Next best:{' '}
+                    {runnersUp.map((a) => `${a.folder_name} ${percent(a.score)}`).join(', ')}
+                  </div>
+                )}
+                {d.corrected_name && (
+                  <div className="card-sub">You moved it to {d.corrected_name}.</div>
+                )}
+                {!d.corrected_name && moved && (
+                  <div className="card-sub">Now in {d.current_folder_name}.</div>
+                )}
               </div>
-              <div className="card-sub">
-                confidence {((s.payload.confidence ?? 0) * 100).toFixed(0)}%
-                {s.payload.tags && s.payload.tags.length > 0
-                  ? ` · tags: ${s.payload.tags.join(', ')}`
-                  : ''}
-              </div>
+              <label className="sr-only" htmlFor={`move-${d.id}`}>
+                Move “{d.note_title || 'Untitled'}” to a different folder
+              </label>
+              <select
+                id={`move-${d.id}`}
+                value=""
+                onChange={(e) => {
+                  const folderId = e.target.value;
+                  if (folderId) void run(() => ipc.correctFilingDecision(d.id, folderId));
+                }}
+              >
+                <option value="">Change folder…</option>
+                {folders
+                  .filter((f) => f.id !== d.current_folder_id)
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+              </select>
+              {d.undoable_entry_id && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => void run(() => ipc.undoFiling(d.undoable_entry_id!))}
+                  title="Put the note back in To Be Filed"
+                >
+                  Undo
+                </button>
+              )}
+              {d.current_folder_id === TO_BE_FILED && (
+                <button
+                  className="ghost-btn"
+                  onClick={() => void run(() => ipc.refileNote(d.note_id))}
+                  title="Decide again about this note"
+                >
+                  Try again
+                </button>
+              )}
             </div>
-            <button className="primary-btn" onClick={() => void approve(s.id)}>
-              Approve
-            </button>
-            <button className="ghost-btn" onClick={() => void dismiss(s.id)}>
-              Dismiss
-            </button>
           </div>
-        </div>
-      ))}
-
-      <h3>Filing log</h3>
-      {log.length === 0 && (
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>No filing actions yet.</p>
-      )}
-      {log.slice(0, 30).map((entry) => (
-        <div className="card" key={entry.id}>
-          <div className="card-row">
-            <div className="grow">
-              <div className="card-sub">
-                {folderName(entry.from_folder)} → {folderName(entry.to_folder)} ·{' '}
-                {new Date(entry.at).toLocaleString()}
-                {entry.undone ? ' · undone' : ''}
-              </div>
-            </div>
-            {!entry.undone && (
-              <button className="ghost-btn" onClick={() => void undo(entry.id)}>
-                Undo
-              </button>
-            )}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }

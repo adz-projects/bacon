@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { extractHeadings, headingIndexAt, wordCount, type BlockStyle } from '@/lib/markdown';
-import { ipc, onFilingChanged } from '@/lib/ipc';
+import { ipc } from '@/lib/ipc';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
-import type { FilingSuggestion, ThreadView } from '@/lib/types';
+import type { ThreadView } from '@/lib/types';
+import { useConfigStore } from '@/stores/configStore';
 import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -146,6 +147,7 @@ function NoteEditorView() {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body_md);
   const [style, setStyle] = useState<BlockStyle>({ kind: 'body' });
+  const ribbonTop = useConfigStore((c) => c.config?.ribbon_position) === 'top';
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
   const [topPos, setTopPos] = useState(0);
   const headings = useMemo(() => extractHeadings(body), [body]);
@@ -155,7 +157,6 @@ function NoteEditorView() {
   const [exportOpen, setExportOpen] = useState(false);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [filingSuggestions, setFilingSuggestions] = useState<FilingSuggestion[]>([]);
   const [threads, setThreads] = useState<ThreadView[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const lastSyncedAnchors = useRef('');
@@ -163,14 +164,6 @@ function NoteEditorView() {
   const titleRef = useRef<HTMLInputElement>(null);
   const latest = useRef({ title, body });
   latest.current = { title, body };
-
-  const refreshFilingSuggestions = useCallback(async () => {
-    try {
-      setFilingSuggestions(await ipc.listFilingSuggestions(note.id));
-    } catch {
-      setFilingSuggestions([]);
-    }
-  }, [note.id]);
 
   // Comment threads: highlighted in the text, listed in the panel.
   const refreshThreads = useCallback(async () => {
@@ -221,14 +214,6 @@ function NoteEditorView() {
   }, [saveCurrent, syncAnchors]);
 
   useEffect(() => {
-    void refreshFilingSuggestions();
-    const un = onFilingChanged(() => void refreshFilingSuggestions());
-    return () => {
-      void un.then((f) => f());
-    };
-  }, [refreshFilingSuggestions]);
-
-  useEffect(() => {
     const timer = setTimeout(() => {
       void (async () => {
         await saveCurrent(latest.current.title, latest.current.body);
@@ -242,13 +227,13 @@ function NoteEditorView() {
     const timer = setTimeout(() => {
       void (async () => {
         await snapshotIfDirty();
-        // Filing runs on close/idle, never while editing (rule 6).
+        // Filing runs on close/idle, never while editing (rule 6). It files the
+        // note on its own; nobody is asked.
         await ipc.maybeFileNote(note.id).catch(() => {});
-        await refreshFilingSuggestions();
       })();
     }, IDLE_SNAPSHOT_MS);
     return () => clearTimeout(timer);
-  }, [title, body, snapshotIfDirty, note.id, refreshFilingSuggestions]);
+  }, [title, body, snapshotIfDirty, note.id]);
 
   useEffect(() => {
     if (!useNotesStore.getState().dirty) {
@@ -309,29 +294,8 @@ function NoteEditorView() {
     }
   };
 
-  const approveFiling = async (id: string) => {
-    try {
-      await ipc.approveFilingSuggestion(id);
-      const fresh = await ipc.getNote(note.id);
-      useNotesStore.setState({ currentNote: fresh });
-      await useNotesStore.getState().refreshLists();
-      await refreshFilingSuggestions();
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
-    }
-  };
-
-  const dismissFiling = async (id: string) => {
-    try {
-      await ipc.dismissFilingSuggestion(id);
-      await refreshFilingSuggestions();
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
-    }
-  };
-
   return (
-    <div className="editor-view">
+    <div className={`editor-view${ribbonTop ? ' ribbon-top' : ''}`}>
       <div className="note-header">
         <input
           ref={titleRef}
@@ -374,19 +338,6 @@ function NoteEditorView() {
           Delete
         </button>
       </div>
-      {filingSuggestions.map((s) => (
-        <div className="banner banner-warn" key={s.id} role="status">
-          <span>
-            {s.kind === 'new_folder'
-              ? `Auto-filing suggests a new folder “${s.payload.name}” for this note.`
-              : `Auto-filing suggests moving this note to “${s.payload.folder_name}” (confidence ${(
-                  (s.payload.confidence ?? 0) * 100
-                ).toFixed(0)}%).`}
-          </span>
-          <button onClick={() => void approveFiling(s.id)}>Approve</button>
-          <button onClick={() => void dismissFiling(s.id)}>Dismiss</button>
-        </div>
-      ))}
       <div className="editor-scroll">
         <Editor
           noteId={note.id}

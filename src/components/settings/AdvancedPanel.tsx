@@ -96,19 +96,6 @@ export default function AdvancedPanel() {
         />
       </div>
 
-      <h3>Ask everything</h3>
-      <div className="field">
-        <label htmlFor="ask-shortcut">Shortcut</label>
-        <input
-          id="ask-shortcut"
-          value={draft.ask_shortcut}
-          onChange={(e) => set('ask_shortcut', e.target.value)}
-        />
-        <span className="hint">
-          Opens the question box over the whole library (arrives in phase 6).
-        </span>
-      </div>
-
       <h3>Auto-filing</h3>
       <div className="field-row">
         <div className="field" style={{ width: '200px' }}>

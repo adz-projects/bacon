@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 
 export type HubView = 'notes' | 'search' | 'chat' | 'settings' | 'wizard';
-export type SettingsSection = 'providers' | 'mcp' | 'search' | 'filing' | 'appearance' | 'advanced';
+export type SettingsSection =
+  'providers' | 'helpers' | 'mcp' | 'search' | 'filing' | 'appearance' | 'hotkeys' | 'advanced';
 
 interface RouteState {
   view: HubView;

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { hint, resolveBindings } from '@/lib/hotkeys';
 import { styleLabel, type BlockStyle } from '@/lib/markdown';
+import { useConfigStore } from '@/stores/configStore';
 import type { EditorController } from './Editor';
 import type { MarkState } from './formatting';
 import {
@@ -76,6 +78,13 @@ export default function Toolbar({
   onLink,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const hotkeys = useConfigStore((c) => c.config?.hotkeys);
+  const askShortcut = useConfigStore((c) => c.config?.ask_shortcut);
+  const bindings = useMemo(
+    () => resolveBindings({ hotkeys, ask_shortcut: askShortcut }),
+    [hotkeys, askShortcut]
+  );
+  const ribbonTop = useConfigStore((c) => c.config?.ribbon_position) === 'top';
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -100,7 +109,11 @@ export default function Toolbar({
   };
 
   return (
-    <div className="toolbar" role="toolbar" aria-label="Formatting">
+    <div
+      className={`toolbar${ribbonTop ? ' toolbar-top' : ''}`}
+      role="toolbar"
+      aria-label="Formatting"
+    >
       <div style={{ position: 'relative' }} ref={menuRef}>
         <button
           className="style-menu-trigger"
@@ -137,7 +150,7 @@ export default function Toolbar({
       <Divider />
       <ToolButton
         label="Bold"
-        title="Bold (Ctrl+B)"
+        title={`Bold${hint(bindings, 'bold')}`}
         className="is-bold"
         pressed={marks.bold}
         onClick={() => call((c) => c.toggleMark('bold'))}
@@ -146,7 +159,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Italic"
-        title="Italic (Ctrl+I)"
+        title={`Italic${hint(bindings, 'italic')}`}
         className="is-italic"
         pressed={marks.italic}
         onClick={() => call((c) => c.toggleMark('italic'))}
@@ -155,7 +168,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Strikethrough"
-        title="Strikethrough (Ctrl+Shift+X)"
+        title={`Strikethrough${hint(bindings, 'strike')}`}
         className="is-strike"
         pressed={marks.strike}
         onClick={() => call((c) => c.toggleMark('strike'))}
@@ -163,13 +176,18 @@ export default function Toolbar({
         S
       </ToolButton>
       <Divider />
-      <ToolButton label="Link" title="Link (Ctrl+Shift+U)" pressed={marks.link} onClick={onLink}>
+      <ToolButton
+        label="Link"
+        title={`Link${hint(bindings, 'link')}`}
+        pressed={marks.link}
+        onClick={onLink}
+      >
         <LinkIcon />
       </ToolButton>
       <Divider />
       <ToolButton
         label="Numbered list"
-        title="Numbered list (Ctrl+Shift+7)"
+        title={`Numbered list${hint(bindings, 'ordered')}`}
         pressed={style.kind === 'list' && style.ordered}
         onClick={() => call((c) => c.toggleList(true))}
       >
@@ -177,7 +195,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Bulleted list"
-        title="Bulleted list (Ctrl+Shift+8)"
+        title={`Bulleted list${hint(bindings, 'bullets')}`}
         pressed={style.kind === 'list' && !style.ordered}
         onClick={() => call((c) => c.toggleList(false))}
       >
@@ -185,7 +203,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Quote"
-        title="Quote (Ctrl+Shift+9)"
+        title={`Quote${hint(bindings, 'quote')}`}
         pressed={style.kind === 'quote'}
         onClick={() => call((c) => c.toggleQuote())}
       >
@@ -194,7 +212,7 @@ export default function Toolbar({
       <Divider />
       <ToolButton
         label="Code"
-        title="Code (Ctrl+Shift+C)"
+        title={`Code${hint(bindings, 'code')}`}
         pressed={marks.code}
         onClick={() => call((c) => c.toggleMark('code'))}
       >
@@ -202,7 +220,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Code block"
-        title="Code block (Ctrl+Alt+Shift+C)"
+        title={`Code block${hint(bindings, 'codeblock')}`}
         pressed={style.kind === 'code'}
         onClick={() => call((c) => c.toggleCodeBlock())}
       >
@@ -218,7 +236,7 @@ export default function Toolbar({
       </ToolButton>
       <ToolButton
         label="Comment on the selected text"
-        title="Comment (Ctrl+Alt+M) — select text first"
+        title={`Comment${hint(bindings, 'comment')} — select text first`}
         onClick={onComment}
       >
         <CommentIcon />

@@ -1,10 +1,14 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { breadcrumbFor } from '@/lib/breadcrumb';
 import { isAndroid } from '@/lib/platform';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 
 export default function TitleBar() {
-  const noteTitle = useNotesStore((s) => s.currentNote?.title);
+  const note = useNotesStore((s) => s.currentNote);
+  const source = useNotesStore((s) => s.currentSource);
+  const folders = useNotesStore((s) => s.folders);
+  const selectFolder = useNotesStore((s) => s.selectFolder);
   const view = useRouteStore((s) => s.view);
   const goto = useRouteStore((s) => s.goto);
   const toggleTree = useNotesStore((s) => s.toggleTree);
@@ -12,10 +16,49 @@ export default function TitleBar() {
   if (isAndroid()) return null;
   const win = getCurrentWindow();
 
+  // Where the open note (or source) lives: Folder > Subfolder > Title.
+  const item = note
+    ? { folderId: note.folder_id, title: note.title }
+    : source
+      ? { folderId: source.folder_id, title: source.title }
+      : null;
+  const crumbs = item ? breadcrumbFor(folders, item.folderId, item.title) : [];
+
   return (
     <div className="titlebar">
       <div className="titlebar-drag" data-tauri-drag-region>
-        <span className="titlebar-title">{noteTitle || 'Bacon'}</span>
+        {crumbs.length === 0 ? (
+          <span className="titlebar-title">Bacon</span>
+        ) : (
+          <nav className="breadcrumb" aria-label="Where this note is">
+            <ol>
+              {crumbs.map((c, i) => (
+                <li key={i}>
+                  {i > 0 && (
+                    <span className="crumb-sep" aria-hidden="true">
+                      ›
+                    </span>
+                  )}
+                  {c.folderId ? (
+                    <button
+                      className="crumb"
+                      title={`Show everything in ${c.label}`}
+                      onClick={() => {
+                        void selectFolder(c.folderId).then(() => goto('notes'));
+                      }}
+                    >
+                      {c.label}
+                    </button>
+                  ) : (
+                    <span className="crumb current" aria-current="page">
+                      {c.label}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </nav>
+        )}
       </div>
       <div className="titlebar-left">
         {view === 'notes' && (

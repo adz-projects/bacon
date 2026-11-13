@@ -1,6 +1,7 @@
 pub mod ask;
 pub mod comments;
 pub mod config;
+pub mod decision_model;
 pub mod export;
 pub mod filing;
 pub mod mcp_servers;

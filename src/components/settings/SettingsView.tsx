@@ -3,15 +3,19 @@ import ProvidersPanel from './ProvidersPanel';
 import McpServersPanel from './McpServersPanel';
 import SearchPanel from './SearchPanel';
 import FilingPanel from './FilingPanel';
+import HelperModelsPanel from './HelperModelsPanel';
+import HotkeysPanel from './HotkeysPanel';
 import AppearancePanel from './AppearancePanel';
 import AdvancedPanel from './AdvancedPanel';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'providers', label: 'Providers' },
+  { id: 'helpers', label: 'Helper models' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'search', label: 'Search' },
   { id: 'filing', label: 'Auto-filing' },
   { id: 'appearance', label: 'Appearance' },
+  { id: 'hotkeys', label: 'Hotkeys' },
   { id: 'advanced', label: 'Advanced' },
 ];
 
@@ -35,10 +39,12 @@ export default function SettingsView() {
       </nav>
       <div className="settings-panel">
         {section === 'providers' && <ProvidersPanel />}
+        {section === 'helpers' && <HelperModelsPanel />}
         {section === 'mcp' && <McpServersPanel />}
         {section === 'search' && <SearchPanel />}
         {section === 'filing' && <FilingPanel />}
         {section === 'appearance' && <AppearancePanel />}
+        {section === 'hotkeys' && <HotkeysPanel />}
         {section === 'advanced' && <AdvancedPanel />}
       </div>
     </div>

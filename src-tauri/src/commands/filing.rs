@@ -1,41 +1,73 @@
-//! Auto-tag and auto-file: run the Bacon-owned specialist after a note is
-//! closed or idle, enforce the filing rules in Rust, log everything. The
-//! model proposes; `crate::filing` decides.
+//! Auto-tag and auto-file. After a note is closed or idle a decision is made
+//! — by the decision model when one is set up (a yes/no question per folder,
+//! the most confident yes wins), otherwise by the provider model — the filing
+//! rules in `crate::filing` are enforced, and the decision is recorded. Nobody
+//! is asked: a note is simply filed, and Settings shows the decisions so a
+//! wrong one can be changed.
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bigtiny::{chat, specialists};
 use crate::db::{notes, tags};
+use crate::decider::Decider;
 use crate::filing::{self, FilingOutcome};
 use crate::state::AppState;
 
+use super::decision_model::DECISION_MODEL_KEY;
 use super::pool;
 
 const NOTE_CHAR_CAP: usize = 4000;
 
+/// The decision model, if one is switched on and set up.
+async fn decision_model(app: &AppHandle) -> Option<Decider> {
+    let settings = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .decision_model
+        .clone();
+    if !settings.configured() {
+        return None;
+    }
+    let key = crate::config::providers::get_secret_async(DECISION_MODEL_KEY).await;
+    Decider::from_settings(&settings, key)
+}
+
+/// Whether a provider is set and the engine can be reached.
+fn provider_client(app: &AppHandle) -> Option<crate::bigtiny::client::BigTinyClient> {
+    let has_provider = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .active_provider_id
+        .is_some();
+    if !has_provider {
+        return None;
+    }
+    crate::bigtiny::client::ensure_client(app).ok()
+}
+
 /// Triggered on note close/idle. Two behaviours:
-/// - Notes in To Be Filed (`placed_by='default'`) are auto-filed (moved +
-///   tagged), but only ever proposed ONCE: a note with any prior filing
-///   suggestion (pending, dismissed or approved) is never re-proposed.
+/// - A note in To Be Filed (`placed_by='default'`) is filed (moved + tagged),
+///   decided once: a note that already has a recorded decision is left alone
+///   (use "Try again" in Settings).
 /// - Every other note is auto-tagged (tags only, never moved), once — a note
 ///   that already carries model-added tags is skipped.
-/// Skips silently when no provider is set or the engine is down — filing is a
-/// background nicety, never an error state.
+///
+/// Skips silently when there is neither a decision model nor a provider to ask
+/// — filing is a background nicety, never an error state.
 #[tauri::command]
 pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOutcome, String> {
     let pool = pool(&app)?;
     let note = notes::get(&pool, &note_id).await?;
-    {
-        let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
-        if cfg.active_provider_id.is_none() {
-            return Ok(FilingOutcome::Skipped);
-        }
-    }
-    let Ok(client) = crate::bigtiny::client::ensure_client(&app) else {
+    let decider = decision_model(&app).await;
+    let client = provider_client(&app);
+    if decider.is_none() && client.is_none() {
         return Ok(FilingOutcome::Skipped);
-    };
+    }
     let (threshold, max_new_tags) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
@@ -46,19 +78,32 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     // not being edited; should_run also re-checks placement (rule 1).
     let fileable = filing::should_run(&note, false);
     if fileable {
-        // Ask once: any earlier suggestion (even a dismissed one) means we
-        // never propose filing for this note again.
-        if filing::has_prior_suggestion(&pool, &note_id).await? {
+        if filing::has_prior_decision(&pool, &note_id).await? {
             return Ok(FilingOutcome::Skipped);
         }
-    } else {
-        // Auto-tag only, and only until the note has model tags.
-        if tags::has_model_tags(&pool, &note_id).await? {
-            return Ok(FilingOutcome::Skipped);
-        }
+    } else if tags::has_model_tags(&pool, &note_id).await? {
+        return Ok(FilingOutcome::Skipped);
     }
 
-    let decision = run_filer(&pool, &note, &client, max_new_tags).await?;
+    // The decision model first; if it cannot be asked, the provider model.
+    let mut decision = None;
+    if let Some(d) = &decider {
+        match filing::decide_with_decider(&pool, d, &note, fileable, threshold).await {
+            Ok(found) => decision = found,
+            Err(e) => tracing::warn!("decision-model filing failed: {e}"),
+        }
+        if decision.is_none() {
+            tracing::info!("the decision model had no answer; using the provider model");
+        }
+    }
+    let decision = match decision {
+        Some(d) => d,
+        None => match &client {
+            Some(client) => run_filer(&pool, &note, client, max_new_tags).await?,
+            None => return Ok(FilingOutcome::Skipped),
+        },
+    };
+
     // Re-read: the note may have been moved or edited while the model ran.
     let current = notes::get(&pool, &note_id).await?;
 
@@ -78,6 +123,7 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
             entry_id,
             folder_name,
             tags_added,
+            ..
         } => {
             let _ = app.emit(
                 "filing://filed",
@@ -90,11 +136,8 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
                 }),
             );
         }
-        FilingOutcome::Stayed { suggestion_id } => {
-            let _ = app.emit(
-                "filing://suggested",
-                json!({ "note_id": note_id, "suggestion_id": suggestion_id }),
-            );
+        FilingOutcome::Stayed { .. } => {
+            let _ = app.emit("filing://changed", ());
         }
         FilingOutcome::Skipped => {}
     }
@@ -140,7 +183,7 @@ async fn build_request(
     let folders = crate::db::folders::list(pool).await?;
     let mut tree = String::new();
     for folder in &folders {
-        let path = folder_path(&folders, folder);
+        let path = filing::folder_path(&folders, folder);
         tree.push_str(&format!("- id: {} | path: {}\n", folder.id, path));
     }
     let tag_list: Vec<String> = tags::list(pool)
@@ -157,25 +200,6 @@ async fn build_request(
     ))
 }
 
-fn folder_path(
-    folders: &[crate::db::folders::Folder],
-    folder: &crate::db::folders::Folder,
-) -> String {
-    let mut parts = vec![folder.name.clone()];
-    let mut parent = folder.parent_id.clone();
-    while let Some(pid) = parent {
-        match folders.iter().find(|f| f.id == pid) {
-            Some(p) => {
-                parts.push(p.name.clone());
-                parent = p.parent_id.clone();
-            }
-            None => break,
-        }
-    }
-    parts.reverse();
-    parts.join(" / ")
-}
-
 /// Plain-turn fallback: ask for JSON only, validate, one retry.
 async fn fallback_turn(
     client: &crate::bigtiny::client::BigTinyClient,
@@ -184,8 +208,8 @@ async fn fallback_turn(
 ) -> Result<Value, String> {
     let prompt = format!(
         "{request}\n\nRespond with ONLY a JSON object: \
-         {{\"folder_id\": \"<existing folder id or empty>\", \"confidence\": <0..1>, \
-         \"tags\": [\"...\"], \"new_folder\": <name or null>}}. No prose, no code fence."
+         {{\"folder_id\": \"<existing folder id, or empty if none fits>\", \
+         \"confidence\": <0..1>, \"tags\": [\"...\"]}}. No prose, no code fence."
     );
     let mut last_err = String::new();
     for _ in 0..2 {
@@ -203,29 +227,39 @@ async fn fallback_turn(
     Err(format!("auto-filing failed: {last_err}"))
 }
 
+/// Recent filing decisions for Settings, newest first.
 #[tauri::command]
-pub async fn list_filing_suggestions(
+pub async fn list_filing_decisions(
     app: AppHandle,
-    note_id: Option<String>,
-) -> Result<Vec<filing::FilingSuggestion>, String> {
-    filing::list_suggestions(&pool(&app)?, note_id.as_deref()).await
+    limit: Option<i64>,
+) -> Result<Vec<filing::DecisionView>, String> {
+    filing::list_decisions(&pool(&app)?, limit.unwrap_or(100).clamp(1, 500)).await
 }
 
+/// The user changes a wrong decision: the note goes to the folder they choose.
 #[tauri::command]
-pub async fn approve_filing_suggestion(
+pub async fn correct_filing_decision(
     app: AppHandle,
-    id: String,
-) -> Result<FilingOutcome, String> {
-    let outcome = filing::approve_suggestion(&pool(&app)?, &id).await?;
-    let _ = app.emit("filing://changed", ());
-    Ok(outcome)
-}
-
-#[tauri::command]
-pub async fn dismiss_filing_suggestion(app: AppHandle, id: String) -> Result<(), String> {
-    filing::dismiss_suggestion(&pool(&app)?, &id).await?;
+    decision_id: String,
+    folder_id: String,
+) -> Result<(), String> {
+    filing::correct_decision(&pool(&app)?, &decision_id, &folder_id).await?;
     let _ = app.emit("filing://changed", ());
     Ok(())
+}
+
+/// Decide again about a note that is back in (or never left) To Be Filed.
+#[tauri::command]
+pub async fn refile_note(app: AppHandle, note_id: String) -> Result<FilingOutcome, String> {
+    let pool = pool(&app)?;
+    let note = notes::get(&pool, &note_id).await?;
+    if !filing::can_file(&note) {
+        return Err("That note is not waiting in To Be Filed".to_string());
+    }
+    filing::clear_decisions(&pool, &note_id).await?;
+    let outcome = maybe_file_note(app.clone(), note_id).await?;
+    let _ = app.emit("filing://changed", ());
+    Ok(outcome)
 }
 
 /// One sweep at a time: the data_version watcher can fire rapidly, and a
@@ -252,19 +286,14 @@ pub async fn file_pending_tool_notes(app: &AppHandle) {
 
 async fn sweep_tool_notes(app: &AppHandle) -> Result<(), String> {
     let pool = pool(app)?;
-    // No provider / engine down: nothing to do, and not an error.
-    {
-        let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
-        if cfg.active_provider_id.is_none() {
-            return Ok(());
-        }
-    }
-    if crate::bigtiny::client::ensure_client(app).is_err() {
+    // Nothing to ask (no decision model, no provider): not an error.
+    if decision_model(app).await.is_none() && provider_client(app).is_none() {
         return Ok(());
     }
     let ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM notes WHERE created_by = 'tool' AND placed_by = 'default' AND folder_id = ? ORDER BY created_at LIMIT 20",
+        "SELECT id FROM notes WHERE created_by = 'tool' AND placed_by = 'default' AND folder_id = ?
+           AND id NOT IN (SELECT note_id FROM filing_decisions)
+         ORDER BY created_at LIMIT 20",
     )
     .bind(crate::db::TO_BE_FILED)
     .fetch_all(&pool)

@@ -1547,3 +1547,103 @@ button.tree-toggle:hover {
   padding-left: 1.6rem;
   text-indent: -0.9rem;
 }
+
+/* Ribbon at the top: an attached bar above the note, like a word processor's,
+   instead of the floating pill at the bottom. */
+.toolbar.toolbar-top {
+  position: static;
+  transform: none;
+  order: -1;
+  width: 100%;
+  max-width: none;
+  border-radius: 0;
+  border-width: 0 0 1px;
+  box-shadow: none;
+  justify-content: flex-start;
+  padding: 0.3rem 0.75rem;
+  flex: none;
+}
+
+.toolbar.toolbar-top .word-count {
+  margin-left: auto;
+}
+
+.toolbar.toolbar-top .style-menu {
+  bottom: auto;
+  top: calc(100% + 4px);
+}
+
+.editor-view.ribbon-top .editor-scroll {
+  padding-bottom: 2rem;
+}
+
+/* The title bar's breadcrumb: Folder › Subfolder › Title. The folders open
+   their listing; the title is where you are. */
+.breadcrumb {
+  max-width: 55%;
+  min-width: 0;
+}
+
+.breadcrumb ol {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  font-size: 0.88rem;
+}
+
+.breadcrumb li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.breadcrumb .crumb-sep {
+  color: var(--text-muted);
+  padding: 0 0.35rem;
+  flex: none;
+}
+
+.breadcrumb .crumb {
+  color: var(--text-muted);
+  padding: 0.15rem 0.3rem;
+  border-radius: var(--radius);
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.breadcrumb button.crumb:hover {
+  color: var(--accent);
+  background: var(--surface-2);
+}
+
+.breadcrumb .crumb.current {
+  color: var(--text);
+  font-weight: 600;
+  max-width: 24rem;
+  /* The title takes whatever room the folders leave. */
+  flex: 0 1 auto;
+}
+
+kbd {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.78rem;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

@@ -210,10 +210,12 @@ filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
 1. Only notes with `placed_by = 'default'` in `To Be Filed` may be moved by
    the model. A note the user created in a folder, or moved by hand, is never
    moved.
-2. The model picks one **existing** folder. It may suggest a new folder; the
-   user approves it.
-3. Below the confidence threshold the note stays in `To Be Filed` with the
-   suggestion shown.
+2. The model picks one **existing** folder. It never creates a folder, and
+   nobody is asked: a confident decision is simply carried out.
+3. Below the confidence threshold the note stays in `To Be Filed`. Either way
+   the decision (folder, confidence, runners-up, which model made it) is
+   recorded in `filing_decisions`; Settings → Auto-filing lists them and the
+   user can move the note, undo the move, or have it decided again.
 4. Tagging prefers existing tags. New tags per note are capped.
 5. Every move and every model-added tag is written to `filing_log` and can be
    undone in one action.
@@ -257,7 +259,9 @@ The editor should feel inviting: a quiet page with one control surface.
 - **The page.** A single centred text column on a near-black background with
   warm off-white text. No sidebars, rulers or status bar by default; the
   folder tree is a collapsible panel that starts closed. The window chrome is
-  just the note's name, centred, and the window buttons.
+  just a breadcrumb for where the note lives (Folder › Subfolder › Title; the
+  folders open their listing), centred, and the window buttons. The formatting
+  ribbon floats at the bottom by default; Appearance can attach it to the top.
 - **Type.** Montserrat throughout, bold for the title and headings, regular
   for body, with generous line spacing (about 1.7 for body) and a column
   narrow enough to read comfortably (about 65–75 characters). The font files

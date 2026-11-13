@@ -19,6 +19,8 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { toggleInline, type InlineMark } from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
+import type { HotkeyId } from '@/lib/hotkeys';
+import { toCodeMirrorKey } from '@/lib/shortcut';
 
 export interface MarkState {
   bold: boolean;
@@ -360,31 +362,42 @@ export interface FormattingActions {
   cite: () => void;
 }
 
-/** Slack's shortcuts: Ctrl/Cmd+B, +I, +Shift+X (strikethrough), +Shift+C
-    (code), +Shift+U (link), +Shift+7/8/9 (numbered list / bullets / quote),
-    +Alt+Shift+C (code block). Comment is Ctrl/Cmd+Alt+M, as in Google Docs. */
-export function formattingKeymap(actions: FormattingActions): Extension {
-  return Prec.high(
-    keymap.of([
-      { key: 'Mod-b', run: (v) => (toggleMark(v, 'bold'), true) },
-      { key: 'Mod-i', run: (v) => (toggleMark(v, 'italic'), true) },
-      { key: 'Mod-Shift-x', run: (v) => (toggleMark(v, 'strike'), true) },
-      { key: 'Mod-Shift-c', run: (v) => (toggleMark(v, 'code'), true) },
-      { key: 'Mod-Shift-u', run: () => (actions.link(), true) },
-      { key: 'Mod-Shift-7', run: () => (actions.list(true), true) },
-      { key: 'Mod-Shift-8', run: () => (actions.list(false), true) },
-      { key: 'Mod-Shift-9', run: (v) => (toggleQuote(v), true) },
-      { key: 'Mod-Alt-Shift-c', run: () => (actions.codeBlock(), true) },
-      { key: 'Mod-Alt-m', run: () => (actions.comment(), true) },
-      {
-        key: 'Mod-Alt-c',
-        run: (v) => {
-          if (!citeContext(v.state)) return false;
-          actions.cite();
-          return true;
-        },
+/** The editor's formatting shortcuts, built from the user's bindings. The
+    defaults are Slack's (Ctrl+B, +I, +Shift+X strikethrough, +Shift+C code,
+    +Shift+U link, +Shift+7/8/9 lists and quote, +Alt+Shift+C code block);
+    comment is Ctrl+Alt+M, as in Google Docs. Rebuilt (in a compartment) when
+    the user changes a binding. */
+export function formattingKeymap(
+  actions: FormattingActions,
+  bindings: Record<HotkeyId, string>
+): Extension {
+  const commands: [HotkeyId, (v: EditorView) => boolean][] = [
+    ['bold', (v) => (toggleMark(v, 'bold'), true)],
+    ['italic', (v) => (toggleMark(v, 'italic'), true)],
+    ['strike', (v) => (toggleMark(v, 'strike'), true)],
+    ['code', (v) => (toggleMark(v, 'code'), true)],
+    ['link', () => (actions.link(), true)],
+    ['ordered', () => (actions.list(true), true)],
+    ['bullets', () => (actions.list(false), true)],
+    ['quote', (v) => (toggleQuote(v), true)],
+    ['codeblock', () => (actions.codeBlock(), true)],
+    ['comment', () => (actions.comment(), true)],
+    [
+      'cite',
+      (v) => {
+        if (!citeContext(v.state)) return false;
+        actions.cite();
+        return true;
       },
-    ])
+    ],
+  ];
+  return Prec.high(
+    keymap.of(
+      commands.flatMap(([id, run]) => {
+        const key = toCodeMirrorKey(bindings[id]);
+        return key ? [{ key, run }] : [];
+      })
+    )
   );
 }
 
@@ -410,6 +423,8 @@ const ICONS = {
 interface BubbleButton {
   label: string;
   title: string;
+  /** Its shortcut is appended to the title (the user may have changed it). */
+  hotkey?: HotkeyId;
   html?: string;
   text?: string;
   className?: string;
@@ -422,15 +437,19 @@ interface BubbleButton {
 /** The truncated toolbar that floats above a selection: bold, italic,
     strikethrough, link and comment — plus Cite when the selection is a DOI,
     an ISBN or an author-and-title line. */
-export function selectionBubble(actions: {
-  link: () => void;
-  comment: () => void;
-  cite: () => void;
-}): Extension {
+export function selectionBubble(
+  actions: {
+    link: () => void;
+    comment: () => void;
+    cite: () => void;
+  },
+  shortcuts: () => Record<HotkeyId, string>
+): Extension {
   const buttons: BubbleButton[] = [
     {
       label: 'Bold',
-      title: 'Bold (Ctrl+B)',
+      title: 'Bold',
+      hotkey: 'bold',
       text: 'B',
       className: 'is-bold',
       mark: 'bold',
@@ -438,7 +457,8 @@ export function selectionBubble(actions: {
     },
     {
       label: 'Italic',
-      title: 'Italic (Ctrl+I)',
+      title: 'Italic',
+      hotkey: 'italic',
       text: 'I',
       className: 'is-italic',
       mark: 'italic',
@@ -446,7 +466,8 @@ export function selectionBubble(actions: {
     },
     {
       label: 'Strikethrough',
-      title: 'Strikethrough (Ctrl+Shift+X)',
+      title: 'Strikethrough',
+      hotkey: 'strike',
       text: 'S',
       className: 'is-strike',
       mark: 'strike',
@@ -454,15 +475,23 @@ export function selectionBubble(actions: {
     },
     {
       label: 'Link',
-      title: 'Link (Ctrl+Shift+U)',
+      title: 'Link',
+      hotkey: 'link',
       html: ICONS.link,
       mark: 'link',
       run: () => actions.link(),
     },
-    { label: 'Comment', title: 'Comment', html: ICONS.comment, run: () => actions.comment() },
+    {
+      label: 'Comment',
+      title: 'Comment',
+      hotkey: 'comment',
+      html: ICONS.comment,
+      run: () => actions.comment(),
+    },
     {
       label: 'Create citation',
-      title: 'Turn this into a bibliographic entry (Ctrl+Alt+C)',
+      title: 'Turn this into a bibliographic entry',
+      hotkey: 'cite',
       text: 'Cite',
       className: 'cite-btn',
       visible: (state) => citeContext(state) !== null,
@@ -486,7 +515,6 @@ export function selectionBubble(actions: {
       const el = document.createElement('button');
       el.type = 'button';
       el.className = `bubble-btn ${b.className ?? ''}`;
-      el.title = b.title;
       el.setAttribute('aria-label', b.label);
       if (b.html) el.innerHTML = b.html;
       else el.textContent = b.text ?? '';
@@ -500,6 +528,7 @@ export function selectionBubble(actions: {
       const marks = activeMarks(state);
       buttons.forEach((b, i) => {
         if (b.visible) els[i].hidden = !b.visible(state);
+        els[i].title = b.hotkey ? `${b.title} (${shortcuts()[b.hotkey]})` : b.title;
         const on = b.mark ? marks[b.mark] : false;
         els[i].setAttribute('aria-pressed', String(on));
         els[i].classList.toggle('active', on);

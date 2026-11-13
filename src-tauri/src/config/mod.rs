@@ -18,8 +18,8 @@ use crate::config::providers::ProviderProfile;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilingConfig {
-    /// Below this confidence the note stays in To Be Filed with the
-    /// suggestion shown (filing rule 3).
+    /// Below this confidence the note stays in To Be Filed and the decision
+    /// is recorded (filing rule 3).
     pub confidence_threshold: f32,
     /// Cap on model-added tags per note (filing rule 4).
     pub max_new_tags: u32,
@@ -34,6 +34,39 @@ impl Default for FilingConfig {
     }
 }
 
+/// The optional decision model: a small classifier (Liquid d1 and compatible)
+/// that answers quick yes/no questions. Bacon asks it which folder a new note
+/// belongs in. Off, unset or unreachable, filing falls back to the provider
+/// model. The API key (hosted endpoints) lives in the secret store.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DecisionModelSettings {
+    pub enabled: bool,
+    /// `systemone` (a self-hosted server root) or `systemone-url` (a hosted
+    /// endpoint used as given, with a bearer key and a model id).
+    pub dialect: String,
+    pub url: String,
+    pub model: Option<String>,
+}
+
+impl Default for DecisionModelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dialect: "systemone".to_string(),
+            url: String::new(),
+            model: None,
+        }
+    }
+}
+
+impl DecisionModelSettings {
+    /// Switched on and pointing somewhere.
+    pub fn configured(&self) -> bool {
+        self.enabled && !self.url.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -44,6 +77,14 @@ pub struct Config {
     pub theme: String,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
     pub ask_shortcut: String,
+    /// Keyboard shortcuts the user has changed, action id → `Ctrl+Shift+X`
+    /// style (an empty value means the default). Ask-everything keeps its own
+    /// field above. The action list lives in the frontend's hotkey registry.
+    pub hotkeys: std::collections::BTreeMap<String, String>,
+    /// Where the formatting ribbon sits: `bottom` (floating pill, default) or
+    /// `top` (attached bar).
+    pub ribbon_position: String,
+    pub decision_model: DecisionModelSettings,
     /// Bibliography style the Cite action formats in: `apa` | `mla` | `chicago`.
     pub citation_style: String,
     /// Engine launch override (Advanced settings). `None` = bundled binary,
@@ -64,6 +105,9 @@ impl Default for Config {
             needs_default_provider: true,
             theme: "dark".to_string(),
             ask_shortcut: "Ctrl+K".to_string(),
+            hotkeys: std::collections::BTreeMap::new(),
+            ribbon_position: "bottom".to_string(),
+            decision_model: DecisionModelSettings::default(),
             citation_style: "apa".to_string(),
             bigtiny_command: None,
             bigtiny_args: None,
@@ -260,6 +304,35 @@ mod tests {
         let mut cfg = json!({"active_provider_id": "p1"});
         merge_patch(&mut cfg, &json!({"active_provider_id": null}));
         assert!(cfg["active_provider_id"].is_null());
+    }
+
+    #[test]
+    fn the_new_settings_have_safe_defaults_and_patch_cleanly() {
+        let cfg = Config::default();
+        assert_eq!(cfg.ribbon_position, "bottom");
+        assert!(cfg.hotkeys.is_empty());
+        assert!(!cfg.decision_model.configured());
+        let out = patched(
+            &cfg,
+            &json!({
+                "ribbon_position": "top",
+                "hotkeys": {"bold": "Ctrl+Alt+B"},
+                "decision_model": {"enabled": true, "url": "http://box:8080"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(out.ribbon_position, "top");
+        assert_eq!(
+            out.hotkeys.get("bold").map(String::as_str),
+            Some("Ctrl+Alt+B")
+        );
+        assert!(out.decision_model.configured());
+        // Patching one hotkey leaves the others; a url alone is not enough to be on.
+        let again = patched(&out, &json!({"hotkeys": {"italic": "Ctrl+Alt+I"}})).unwrap();
+        assert_eq!(again.hotkeys.len(), 2);
+        let off = patched(&again, &json!({"decision_model": {"enabled": false}})).unwrap();
+        assert!(!off.decision_model.configured());
+        assert_eq!(off.decision_model.url, "http://box:8080");
     }
 
     #[test]

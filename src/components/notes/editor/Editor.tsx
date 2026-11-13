@@ -1,5 +1,5 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
-import { EditorState } from '@codemirror/state';
+import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, dropCursor } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
@@ -13,6 +13,8 @@ import {
   type InlineMark,
 } from '@/lib/markdown';
 import { toByteOffset } from '@/lib/offsets';
+import { resolveBindings } from '@/lib/hotkeys';
+import { useConfigStore } from '@/stores/configStore';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
 import {
@@ -25,6 +27,7 @@ import {
   NO_MARKS,
   removeLink,
   citeContext,
+  type FormattingActions,
   insertBelow,
   replaceRange,
   type CiteContext,
@@ -134,6 +137,27 @@ export default function Editor({
     onThreadClick,
   };
   const lastMarks = useRef('');
+
+  // Keyboard shortcuts: the user's bindings over the defaults. They sit in a
+  // compartment so a change in Settings takes effect without reopening the note.
+  const hotkeys = useConfigStore((c) => c.config?.hotkeys);
+  const askShortcut = useConfigStore((c) => c.config?.ask_shortcut);
+  const bindings = useMemo(
+    () => resolveBindings({ hotkeys, ask_shortcut: askShortcut }),
+    [hotkeys, askShortcut]
+  );
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+  const keymapCompartment = useRef(new Compartment());
+  const formattingActions: FormattingActions = {
+    list: (ordered) => controllerRef.current?.toggleList(ordered),
+    codeBlock: () => controllerRef.current?.toggleCodeBlock(),
+    link: () => callbacks.current.onRequestLink?.(),
+    cite: () => callbacks.current.onRequestCite?.(),
+    comment: () => callbacks.current.onComment?.(),
+  };
+  const actionsRef = useRef(formattingActions);
+  actionsRef.current = formattingActions;
   const comments = useRef({ threads, activeThreadId });
   comments.current = { threads, activeThreadId };
 
@@ -178,22 +202,30 @@ export default function Editor({
           // GFM: strikethrough, tables and bare web/email addresses as links.
           markdown({ base: markdownLanguage }),
           search(),
-          formattingKeymap({
-            list: (ordered) => controllerRef.current?.toggleList(ordered),
-            codeBlock: () => controllerRef.current?.toggleCodeBlock(),
-            link: () => callbacks.current.onRequestLink?.(),
-            cite: () => callbacks.current.onRequestCite?.(),
-            comment: () => callbacks.current.onComment?.(),
-          }),
+          keymapCompartment.current.of(
+            formattingKeymap(
+              {
+                list: (o) => actionsRef.current.list(o),
+                codeBlock: () => actionsRef.current.codeBlock(),
+                link: () => actionsRef.current.link(),
+                cite: () => actionsRef.current.cite(),
+                comment: () => actionsRef.current.comment(),
+              },
+              bindingsRef.current
+            )
+          ),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           livePreview,
           autolink,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
-          selectionBubble({
-            link: () => callbacks.current.onRequestLink?.(),
-            cite: () => callbacks.current.onRequestCite?.(),
-            comment: () => callbacks.current.onComment?.(),
-          }),
+          selectionBubble(
+            {
+              link: () => callbacks.current.onRequestLink?.(),
+              cite: () => callbacks.current.onRequestCite?.(),
+              comment: () => callbacks.current.onComment?.(),
+            },
+            () => bindingsRef.current
+          ),
           commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
           EditorView.contentAttributes.of({
             spellcheck: 'true',
@@ -380,6 +412,24 @@ export default function Editor({
       pushComments(view);
     }
   }, [body]);
+
+  // A binding was changed in Settings: swap the keymap in place.
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: keymapCompartment.current.reconfigure(
+        formattingKeymap(
+          {
+            list: (o) => actionsRef.current.list(o),
+            codeBlock: () => actionsRef.current.codeBlock(),
+            link: () => actionsRef.current.link(),
+            cite: () => actionsRef.current.cite(),
+            comment: () => actionsRef.current.comment(),
+          },
+          bindings
+        )
+      ),
+    });
+  }, [bindings]);
 
   useEffect(() => {
     const view = viewRef.current;

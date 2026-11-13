@@ -442,6 +442,8 @@ export function selectionBubble(
     link: () => void;
     comment: () => void;
     cite: () => void;
+    /** False in the vault: nothing there is shared with the assistant. */
+    canComment: () => boolean;
   },
   shortcuts: () => Record<HotkeyId, string>
 ): Extension {
@@ -486,6 +488,7 @@ export function selectionBubble(
       title: 'Comment',
       hotkey: 'comment',
       html: ICONS.comment,
+      visible: () => actions.canComment(),
       run: () => actions.comment(),
     },
     {

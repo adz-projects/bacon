@@ -85,6 +85,8 @@ interface EditorProps {
   onMarksChange?: (marks: MarkState) => void;
   /** The selection popup's and the shortcuts' requests. */
   onComment?: () => void;
+  /** Whether comments are offered (not for vault notes). Default true. */
+  canComment?: boolean;
   onRequestLink?: () => void;
   onRequestCite?: () => void;
   /** The document position at the top of the visible page, as it scrolls. */
@@ -104,6 +106,7 @@ export default function Editor({
   onStyleChange,
   onMarksChange,
   onComment,
+  canComment = true,
   onRequestLink,
   onRequestCite,
   onViewportTop,
@@ -136,6 +139,8 @@ export default function Editor({
     onOpenSource,
     onThreadClick,
   };
+  const canCommentRef = useRef(canComment);
+  canCommentRef.current = canComment;
   const lastMarks = useRef('');
 
   // Keyboard shortcuts: the user's bindings over the defaults. They sit in a
@@ -223,6 +228,7 @@ export default function Editor({
               link: () => callbacks.current.onRequestLink?.(),
               cite: () => callbacks.current.onRequestCite?.(),
               comment: () => callbacks.current.onComment?.(),
+              canComment: () => canCommentRef.current,
             },
             () => bindingsRef.current
           ),

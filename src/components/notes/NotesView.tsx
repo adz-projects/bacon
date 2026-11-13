@@ -374,6 +374,7 @@ function NoteEditorView() {
           onMarksChange={setMarks}
           onViewportTop={setTopPos}
           onComment={() => void startComment()}
+          canComment={note.folder_id !== VAULT}
           onRequestLink={requestLink}
           onRequestCite={requestCite}
           onOpenSource={(id) => void openSource(id)}
@@ -397,6 +398,7 @@ function NoteEditorView() {
         words={wordCount(body)}
         onFocusTitle={() => titleRef.current?.focus()}
         onComment={() => void startComment()}
+        canComment={note.folder_id !== VAULT}
         onLink={requestLink}
       />
       {citeContext && (

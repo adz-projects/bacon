@@ -9,6 +9,7 @@ export default function TitleBar() {
   const source = useNotesStore((s) => s.currentSource);
   const folders = useNotesStore((s) => s.folders);
   const selectFolder = useNotesStore((s) => s.selectFolder);
+  const selectedFolderId = useNotesStore((s) => s.selectedFolderId);
   const view = useRouteStore((s) => s.view);
   const goto = useRouteStore((s) => s.goto);
   const toggleTree = useNotesStore((s) => s.toggleTree);
@@ -22,7 +23,15 @@ export default function TitleBar() {
     : source
       ? { folderId: source.folder_id, title: source.title }
       : null;
-  const crumbs = item ? breadcrumbFor(folders, item.folderId, item.title) : [];
+  // With nothing open, a folder being browsed shows its own path (the last
+  // folder is where you are, so it is not a link).
+  const browsed =
+    !item && view === 'notes' && selectedFolderId
+      ? breadcrumbFor(folders, selectedFolderId, null).map((c, i, all) =>
+          i === all.length - 1 ? { ...c, folderId: null } : c
+        )
+      : [];
+  const crumbs = item ? breadcrumbFor(folders, item.folderId, item.title) : browsed;
 
   return (
     <div className="titlebar">

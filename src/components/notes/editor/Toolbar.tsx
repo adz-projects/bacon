@@ -23,6 +23,8 @@ interface ToolbarProps {
   words: number;
   onFocusTitle: () => void;
   onComment: () => void;
+  /** Whether the comment button is offered (not for vault notes). Default true. */
+  canComment?: boolean;
   onLink: () => void;
 }
 
@@ -75,6 +77,7 @@ export default function Toolbar({
   words,
   onFocusTitle,
   onComment,
+  canComment = true,
   onLink,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -234,13 +237,15 @@ export default function Toolbar({
       >
         <TableIcon />
       </ToolButton>
-      <ToolButton
-        label="Comment on the selected text"
-        title={`Comment${hint(bindings, 'comment')} — select text first`}
-        onClick={onComment}
-      >
-        <CommentIcon />
-      </ToolButton>
+      {canComment && (
+        <ToolButton
+          label="Comment on the selected text"
+          title={`Comment${hint(bindings, 'comment')} — select text first`}
+          onClick={onComment}
+        >
+          <CommentIcon />
+        </ToolButton>
+      )}
       <span className="word-count" aria-live="polite">
         {words} words
       </span>

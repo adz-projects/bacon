@@ -1,11 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { ipc } from '@/lib/ipc';
-import { moveRanked } from '@/lib/ranking';
+import { dropIndex, moveToIndex } from '@/lib/ranking';
 import type { ProviderView } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
 import Dialog from '@/components/shared/Dialog';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import ProviderForm from './ProviderForm';
+
+function GripIcon() {
+  return (
+    <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
+      {[3, 8, 13].flatMap((y) =>
+        [3, 9].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.3" />)
+      )}
+    </svg>
+  );
+}
 
 const TIER_LABEL = { local: 'local', personal: 'personal network', remote: 'remote' } as const;
 
@@ -39,25 +56,73 @@ export default function ProvidersPanel() {
     }
   };
 
-  const [reordering, setReordering] = useState(false);
-  const move = async (index: number, delta: number) => {
-    setReordering(true);
+  // Ranking: drag a card by its grip (pointer events — HTML5 drag is swallowed
+  // by the window's native file-drop handler), or focus the grip and use the
+  // arrow keys.
+  const listRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ id: string; to: number } | null>(null);
+
+  const applyOrder = async (ids: string[]) => {
     setMessage(null);
+    // Show the new order at once; the engine and config catch up behind it.
+    setProviders((prev) =>
+      ids.flatMap((id) => {
+        const p = prev.find((x) => x.id === id);
+        return p ? [p] : [];
+      })
+    );
     try {
-      await ipc.reorderProviders(
-        moveRanked(
-          providers.map((p) => p.id),
-          index,
-          delta
-        )
-      );
-      await refresh();
+      await ipc.reorderProviders(ids);
     } catch (e) {
       setMessage({ ok: false, text: String(e) });
-      await refresh();
-    } finally {
-      setReordering(false);
     }
+    await refresh();
+  };
+
+  const startDrag = (e: ReactPointerEvent<HTMLElement>, id: string) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const ids = providers.map((p) => p.id);
+    const from = ids.indexOf(id);
+    let to = from;
+    const centres = () =>
+      [...(listRef.current?.querySelectorAll<HTMLElement>('[data-rank-card]') ?? [])].map((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top + r.height / 2;
+      });
+    const onMove = (ev: globalThis.PointerEvent) => {
+      to = dropIndex(centres(), from, ev.clientY);
+      setDrag({ id, to });
+    };
+    const end = (commit: boolean) => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('keydown', onKey, true);
+      document.documentElement.classList.remove('is-dragging');
+      setDrag(null);
+      if (commit && to !== from) void applyOrder(moveToIndex(ids, from, to));
+    };
+    const onUp = () => end(true);
+    const onCancel = () => end(false);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') end(false);
+    };
+    document.documentElement.classList.add('is-dragging');
+    setDrag({ id, to: from });
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('keydown', onKey, true);
+  };
+
+  const onGripKey = (e: ReactKeyboardEvent<HTMLElement>, index: number) => {
+    const delta = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+    if (!delta) return;
+    e.preventDefault();
+    const ids = providers.map((p) => p.id);
+    const next = moveToIndex(ids, index, index + delta);
+    if (next !== ids) void applyOrder(next);
   };
 
   const act = async (id: string, fn: () => Promise<unknown>, okText?: string) => {
@@ -101,82 +166,85 @@ export default function ProvidersPanel() {
               onChange={(e) => setTimeoutText(e.target.value)}
               onBlur={() => void saveTimeout()}
             />{' '}
-            seconds (or fails), the next one takes the question. Use the arrows to rank them.
+            seconds (or fails), the next one takes the question. Drag a provider by its grip to rank
+            it.
           </p>
         </div>
       )}
-      {providers.map((p, index) => (
-        <div className="card" key={p.id}>
-          <div className="card-row">
-            {providers.length > 1 && (
-              <div className="rank-controls" role="group" aria-label={`Rank of ${p.name}`}>
+      <div ref={listRef}>
+        {providers.map((p, index) => (
+          <div
+            className={`card${drag?.id === p.id ? ' dragging' : ''}${
+              drag && drag.to === index && drag.id !== p.id
+                ? drag.to > providers.findIndex((x) => x.id === drag.id)
+                  ? ' drop-after'
+                  : ' drop-before'
+                : ''
+            }`}
+            key={p.id}
+            data-rank-card
+          >
+            <div className="card-row">
+              {providers.length > 1 && (
                 <button
-                  className="ghost-btn rank-btn"
-                  disabled={index === 0 || reordering}
-                  onClick={() => void move(index, -1)}
-                  aria-label={`Rank ${p.name} higher`}
-                  title="Try this one earlier"
+                  className="rank-grip"
+                  aria-label={`Rank of ${p.name}: drag to reorder, or use the up and down arrow keys`}
+                  title="Drag to reorder"
+                  onPointerDown={(e) => startDrag(e, p.id)}
+                  onKeyDown={(e) => onGripKey(e, index)}
                 >
-                  ▲
+                  <GripIcon />
                 </button>
+              )}
+              <div className="grow">
+                <div className="card-title">
+                  {providers.length > 1 && <span className="rank-number">{index + 1}.</span>}{' '}
+                  {p.name}{' '}
+                  {p.active && (
+                    <span className="badge badge-ok">
+                      {providers.length > 1 ? 'first choice' : 'default'}
+                    </span>
+                  )}
+                </div>
+                <div className="card-sub">
+                  {p.provider_type} · {p.models[0] ?? 'no model'} · {TIER_LABEL[p.network_tier]}
+                  {p.requires_key && !p.has_secret ? ' · missing API key' : ''}
+                </div>
+              </div>
+              {!p.active && index === 0 && (
                 <button
-                  className="ghost-btn rank-btn"
-                  disabled={index === providers.length - 1 || reordering}
-                  onClick={() => void move(index, 1)}
-                  aria-label={`Rank ${p.name} lower`}
-                  title="Try this one later"
+                  className="ghost-btn"
+                  disabled={busyId === p.id}
+                  onClick={() => void act(p.id, () => ipc.setDefaultProvider(p.id), 'Default set')}
                 >
-                  ▼
+                  Set default
                 </button>
-              </div>
-            )}
-            <div className="grow">
-              <div className="card-title">
-                {providers.length > 1 && <span className="rank-number">{index + 1}.</span>} {p.name}{' '}
-                {p.active && (
-                  <span className="badge badge-ok">
-                    {providers.length > 1 ? 'first choice' : 'default'}
-                  </span>
-                )}
-              </div>
-              <div className="card-sub">
-                {p.provider_type} · {p.models[0] ?? 'no model'} · {TIER_LABEL[p.network_tier]}
-                {p.requires_key && !p.has_secret ? ' · missing API key' : ''}
-              </div>
-            </div>
-            {!p.active && index === 0 && (
+              )}
               <button
                 className="ghost-btn"
                 disabled={busyId === p.id}
-                onClick={() => void act(p.id, () => ipc.setDefaultProvider(p.id), 'Default set')}
+                onClick={() =>
+                  void act(p.id, () => ipc.testProviderConnection(p.id), 'Connection OK')
+                }
               >
-                Set default
+                Test
               </button>
-            )}
-            <button
-              className="ghost-btn"
-              disabled={busyId === p.id}
-              onClick={() =>
-                void act(p.id, () => ipc.testProviderConnection(p.id), 'Connection OK')
-              }
-            >
-              Test
-            </button>
-            <button className="ghost-btn" onClick={() => setEditing(p)}>
-              Edit
-            </button>
-            <button
-              className="ghost-btn"
-              onClick={() => void act(p.id, () => ipc.duplicateProvider(p.id))}
-            >
-              Duplicate
-            </button>
-            <button className="danger-btn" onClick={() => setDeleting(p)}>
-              Delete
-            </button>
+              <button className="ghost-btn" onClick={() => setEditing(p)}>
+                Edit
+              </button>
+              <button
+                className="ghost-btn"
+                onClick={() => void act(p.id, () => ipc.duplicateProvider(p.id))}
+              >
+                Duplicate
+              </button>
+              <button className="danger-btn" onClick={() => setDeleting(p)}>
+                Delete
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
       <button className="primary-btn" onClick={() => setEditing('new')}>
         Add provider
       </button>

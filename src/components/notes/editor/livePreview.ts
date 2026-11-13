@@ -8,6 +8,7 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import type { Range } from '@codemirror/state';
+import { hrefFor } from '@/lib/linkify';
 
 interface Pending {
   from: number;
@@ -40,10 +41,16 @@ class BulletWidget extends WidgetType {
   }
 }
 
+/** The hover hint for a link: where it goes, and how to follow it. */
+function linkTitle(href: string): string {
+  return href.startsWith('bacon-source:') ? 'Open source' : `${href} (Ctrl+click to open)`;
+}
+
 function build(view: EditorView): DecorationSet {
   const { state } = view;
   const doc = state.doc;
-  const cursorLine = doc.lineAt(state.selection.main.head).number;
+  const head = state.selection.main.head;
+  const cursorLine = doc.lineAt(head).number;
   // In a read-only viewer there is no editing cursor, so every marker is
   // hidden and the content reads as formatted text.
   const readOnly = !view.state.facet(EditorView.editable);
@@ -132,18 +139,57 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'HorizontalRule') {
           addLineClass(node.from, node.to, 'cm-hr');
           hide(node.from, node.to);
+        } else if (name === 'Strikethrough') {
+          ranges.push({
+            from: node.from,
+            to: node.to,
+            deco: Decoration.mark({ class: 'cm-strike' }),
+          });
+        } else if (name === 'StrikethroughMark') {
+          hideAlways(node.from, node.to);
         } else if (name === 'Link') {
-          const label = node.node.getChild('LinkLabel');
-          if (label) {
+          // [label](target): the label shows as a link; the brackets and target
+          // appear only while the cursor is inside, so the link can be edited.
+          const marks: { from: number; to: number }[] = [];
+          let child = node.node.firstChild;
+          let target = '';
+          while (child) {
+            if (child.name === 'LinkMark') marks.push({ from: child.from, to: child.to });
+            else if (child.name === 'URL') target = doc.sliceString(child.from, child.to);
+            child = child.nextSibling;
+          }
+          if (marks.length >= 2 && target) {
+            const open = marks[0];
+            const close = marks[1];
             ranges.push({
-              from: label.from,
-              to: label.to,
-              deco: Decoration.mark({ class: 'cm-link-label' }),
+              from: open.to,
+              to: close.from,
+              deco: Decoration.mark({
+                class: 'cm-link-label',
+                attributes: { 'data-href': target, title: linkTitle(target) },
+              }),
             });
-            let child = node.node.firstChild;
-            while (child) {
-              if (child.name !== 'LinkLabel') hide(child.from, child.to);
-              child = child.nextSibling;
+            const editing = !readOnly && head >= node.from && head <= node.to;
+            if (!editing) {
+              hideAlways(open.from, open.to);
+              hideAlways(close.from, node.to);
+            }
+          }
+        } else if (name === 'URL') {
+          // A bare address or email, or the target of an <autolink>: a link too.
+          const parent = node.node.parent?.name;
+          if (parent !== 'Link' && parent !== 'Image') {
+            const text = doc.sliceString(node.from, node.to);
+            const href = hrefFor(text);
+            if (href) {
+              ranges.push({
+                from: node.from,
+                to: node.to,
+                deco: Decoration.mark({
+                  class: 'cm-link-label',
+                  attributes: { 'data-href': href, title: linkTitle(href) },
+                }),
+              });
             }
           }
         } else if (name === 'TableRow' || name === 'TableHeader') {

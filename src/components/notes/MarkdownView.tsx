@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { markdown } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { livePreview } from './editor/livePreview';
+import { linkClicks } from './editor/formatting';
 
 /// Read-only rendered markdown for imported sources. Reuses the editor's
 /// live preview, which in read-only mode hides every marker so the content
@@ -19,8 +20,9 @@ export default function MarkdownView({ text }: { text: string }) {
         extensions: [
           EditorView.editable.of(false),
           EditorView.lineWrapping,
-          markdown(),
+          markdown({ base: markdownLanguage }),
           livePreview,
+          linkClicks(),
           EditorView.contentAttributes.of({
             'aria-label': 'Source content',
             role: 'document',

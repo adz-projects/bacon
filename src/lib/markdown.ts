@@ -77,6 +77,103 @@ export function toggleListPrefix(lines: string[], ordered: boolean): string[] {
   });
 }
 
+export function toggleQuotePrefix(lines: string[]): string[] {
+  const allQuoted = lines.every((l) => QUOTE_RE.test(l) || l.trim() === '');
+  return lines.map((l) => {
+    if (l.trim() === '') return l;
+    return allQuoted ? stripBlockPrefix(l) : `> ${stripBlockPrefix(l)}`;
+  });
+}
+
+export type InlineMark = 'bold' | 'italic' | 'strike' | 'code';
+
+/** The markdown each inline format is written with. Italic uses `_` so it can
+    never be confused with the `**` of bold. */
+export const INLINE_MARKERS: Record<InlineMark, string> = {
+  bold: '**',
+  italic: '_',
+  strike: '~~',
+  code: '`',
+};
+
+export interface TextChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+export interface InlineEdit {
+  changes: TextChange[];
+  /** Keep this range selected afterwards (mapped through the changes). */
+  select: { from: number; to: number } | null;
+  /** Or place the cursor here (absolute, after the changes) when nothing was selected. */
+  cursor: number | null;
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+/** Toggle an inline format over a selection. One run per line (emphasis does
+    not span paragraphs); spaces at the edges stay outside the markers, as
+    markdown requires. If every run is already wrapped the markers come off,
+    otherwise they go on. With no selection the word under the cursor is used;
+    with no word, an empty pair is inserted and the cursor placed inside. */
+export function toggleInline(doc: string, from: number, to: number, mark: InlineMark): InlineEdit {
+  const m = INLINE_MARKERS[mark];
+  const n = m.length;
+
+  if (from === to) {
+    let a = from;
+    let b = to;
+    while (a > 0 && WORD_CHAR.test(doc[a - 1])) a -= 1;
+    while (b < doc.length && WORD_CHAR.test(doc[b])) b += 1;
+    if (a === b) {
+      return { changes: [{ from, to, insert: m + m }], select: null, cursor: from + n };
+    }
+    from = a;
+    to = b;
+  }
+
+  // Runs: the non-blank part of each selected line.
+  const runs: { a: number; b: number }[] = [];
+  let lineStart = from;
+  for (const line of doc.slice(from, to).split('\n')) {
+    const lead = line.length - line.trimStart().length;
+    const body = line.trim();
+    if (body.length > 0) runs.push({ a: lineStart + lead, b: lineStart + lead + body.length });
+    lineStart += line.length + 1;
+  }
+  if (runs.length === 0) {
+    return { changes: [{ from, to, insert: m + m }], select: null, cursor: from + n };
+  }
+
+  const wrappedOutside = (r: { a: number; b: number }) =>
+    r.a >= n && doc.slice(r.a - n, r.a) === m && doc.slice(r.b, r.b + n) === m;
+  const wrappedInside = (r: { a: number; b: number }) =>
+    r.b - r.a >= 2 * n && doc.slice(r.a, r.a + n) === m && doc.slice(r.b - n, r.b) === m;
+
+  const changes: TextChange[] = [];
+  if (runs.every((r) => wrappedOutside(r) || wrappedInside(r))) {
+    for (const r of runs) {
+      if (wrappedOutside(r)) {
+        changes.push(
+          { from: r.a - n, to: r.a, insert: '' },
+          { from: r.b, to: r.b + n, insert: '' }
+        );
+      } else {
+        changes.push(
+          { from: r.a, to: r.a + n, insert: '' },
+          { from: r.b - n, to: r.b, insert: '' }
+        );
+      }
+    }
+  } else {
+    for (const r of runs) {
+      changes.push({ from: r.a, to: r.a, insert: m }, { from: r.b, to: r.b, insert: m });
+    }
+  }
+  return { changes, select: { from: runs[0].a, to: runs[runs.length - 1].b }, cursor: null };
+}
+
 export const TABLE_SKELETON = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n';
 
 export function wordCount(text: string): number {

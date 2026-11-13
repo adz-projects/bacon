@@ -10,6 +10,8 @@ import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
 import Toolbar from './editor/Toolbar';
+import { NO_MARKS, type LinkContext, type MarkState } from './editor/formatting';
+import LinkDialog from './LinkDialog';
 import HistoryView from './HistoryView';
 import TagsEditor from './TagsEditor';
 import ThreadPanel from './ThreadPanel';
@@ -142,6 +144,8 @@ function NoteEditorView() {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body_md);
   const [style, setStyle] = useState<BlockStyle>({ kind: 'body' });
+  const [marks, setMarks] = useState<MarkState>(NO_MARKS);
+  const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [threadsOpen, setThreadsOpen] = useState(false);
@@ -272,6 +276,12 @@ function NoteEditorView() {
     }
   }, [pendingInsert, note.id]);
 
+  // The link box starts from whatever is selected (or the link the cursor is in).
+  const requestLink = () => {
+    const controller = controllerRef.current;
+    if (controller) setLinkContext(controller.getLinkContext());
+  };
+
   const startComment = async () => {
     const selection = controllerRef.current?.getSelection();
     if (!selection) {
@@ -373,6 +383,9 @@ function NoteEditorView() {
           controllerRef={controllerRef}
           onBodyChange={setBody}
           onStyleChange={setStyle}
+          onMarksChange={setMarks}
+          onComment={() => void startComment()}
+          onRequestLink={requestLink}
           onOpenSource={(id) => void openSource(id)}
           threads={threads}
           activeThreadId={activeThreadId}
@@ -385,10 +398,20 @@ function NoteEditorView() {
       <Toolbar
         controllerRef={controllerRef}
         style={style}
+        marks={marks}
         words={wordCount(body)}
         onFocusTitle={() => titleRef.current?.focus()}
         onComment={() => void startComment()}
+        onLink={requestLink}
       />
+      {linkContext && (
+        <LinkDialog
+          context={linkContext}
+          onApply={(url, text) => controllerRef.current?.applyLink(linkContext, url, text)}
+          onRemove={() => controllerRef.current?.removeLink(linkContext)}
+          onClose={() => setLinkContext(null)}
+        />
+      )}
       {threadsOpen && (
         <ThreadPanel
           threads={threads}

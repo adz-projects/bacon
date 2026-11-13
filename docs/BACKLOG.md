@@ -5,17 +5,17 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 
 ## Leftovers from phases 0–8
 
+- Word export (kitty-doc writer) handles bold, italic and links but not strikethrough
+  (`~~text~~`); it comes out as literal tildes. Needs an additive change in the
+  Kitty repo (and a Python-oracle conformance case).
+- Bare addresses typed or imported before auto-linking exist as plain text in the
+  note; they render as links but are exported as plain text, not Word hyperlinks.
 - Download polish: wire `RetryBudget` (stall recovery) from `models/download.rs`
   into the embedding download; partial-download management UI (list/delete).
 - Web import uses a compact `scraper`-based article extractor; a full
   Readability port (e.g. dom_smoothie) would improve messy pages.
-- Comment anchors are shown in the thread panel but not highlighted inside
-  the editor (a decoration pass over thread ranges).
 - Source citations open the viewer but do not scroll to the page marker yet;
   note citations do scroll (revealText).
-- Folder chat history re-fetch renders past answers as plain text; citation
-  chips are live only on the streaming done event. Persist resolved citation
-  ids per turn if history needs clickable chips.
 - Filing triggers on close/idle of the note itself and on external writes
   (tool-created notes); no manual "File all" backfill action yet.
 - Bundle size: main chunk ~850 kB (CodeMirror + React). Code-split if it matters.

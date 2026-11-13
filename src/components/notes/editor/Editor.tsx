@@ -3,18 +3,33 @@ import { EditorState } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, dropCursor } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
-import { markdown } from '@codemirror/lang-markdown';
-import { syntaxTree } from '@codemirror/language';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   applyStyleToLine,
   styleAtLine,
   TABLE_SKELETON,
   toggleListPrefix,
   type BlockStyle,
+  type InlineMark,
 } from '@/lib/markdown';
 import { toByteOffset } from '@/lib/offsets';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
+import {
+  activeMarks,
+  applyLink,
+  autolink,
+  formattingKeymap,
+  linkClicks,
+  linkContext,
+  NO_MARKS,
+  removeLink,
+  selectionBubble,
+  toggleMark,
+  toggleQuote,
+  type LinkContext,
+  type MarkState,
+} from './formatting';
 import {
   commentAnchors,
   externalReplace,
@@ -37,6 +52,14 @@ export interface EditorController {
   getAnchors: () => AnchorSync[];
   /** Scroll a comment's passage into view. */
   revealThread: (id: string) => boolean;
+  /** Inline formats: bold, italic, strikethrough, code. */
+  toggleMark: (mark: InlineMark) => void;
+  toggleQuote: () => void;
+  toggleCodeBlock: () => void;
+  /** Links: what the dialog starts from, and applying or removing one. */
+  getLinkContext: () => LinkContext;
+  applyLink: (ctx: LinkContext, url: string, text: string) => void;
+  removeLink: (ctx: LinkContext) => void;
 }
 
 interface EditorProps {
@@ -45,6 +68,11 @@ interface EditorProps {
   controllerRef: MutableRefObject<EditorController | null>;
   onBodyChange: (body: string) => void;
   onStyleChange: (style: BlockStyle) => void;
+  /** Which inline formats the cursor or selection is in (for the toolbar). */
+  onMarksChange?: (marks: MarkState) => void;
+  /** The selection popup's and the shortcuts' requests. */
+  onComment?: () => void;
+  onRequestLink?: () => void;
   onOpenSource?: (sourceId: string) => void;
   /** Comment threads to highlight in the text, and the one in focus. */
   threads?: CommentThread[];
@@ -58,6 +86,9 @@ export default function Editor({
   controllerRef,
   onBodyChange,
   onStyleChange,
+  onMarksChange,
+  onComment,
+  onRequestLink,
   onOpenSource,
   threads = [],
   activeThreadId = null,
@@ -65,8 +96,25 @@ export default function Editor({
 }: EditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onBodyChange, onStyleChange, onOpenSource, onThreadClick });
-  callbacks.current = { onBodyChange, onStyleChange, onOpenSource, onThreadClick };
+  const callbacks = useRef({
+    onBodyChange,
+    onStyleChange,
+    onMarksChange,
+    onComment,
+    onRequestLink,
+    onOpenSource,
+    onThreadClick,
+  });
+  callbacks.current = {
+    onBodyChange,
+    onStyleChange,
+    onMarksChange,
+    onComment,
+    onRequestLink,
+    onOpenSource,
+    onThreadClick,
+  };
+  const lastMarks = useRef('');
   const comments = useRef({ threads, activeThreadId });
   comments.current = { threads, activeThreadId };
 
@@ -91,6 +139,14 @@ export default function Editor({
       callbacks.current.onStyleChange(styleAtLine(view.state.doc.toString(), line.number - 1));
     };
 
+    const reportMarks = (view: EditorView) => {
+      const marks = activeMarks(view.state);
+      const key = JSON.stringify(marks);
+      if (key === lastMarks.current) return;
+      lastMarks.current = key;
+      callbacks.current.onMarksChange?.(marks);
+    };
+
     const view = new EditorView({
       parent: host.current,
       state: EditorState.create({
@@ -100,31 +156,24 @@ export default function Editor({
           drawSelection(),
           dropCursor(),
           EditorView.lineWrapping,
-          markdown(),
+          // GFM: strikethrough, tables and bare web/email addresses as links.
+          markdown({ base: markdownLanguage }),
           search(),
+          formattingKeymap({
+            list: (ordered) => controllerRef.current?.toggleList(ordered),
+            codeBlock: () => controllerRef.current?.toggleCodeBlock(),
+            link: () => callbacks.current.onRequestLink?.(),
+            comment: () => callbacks.current.onComment?.(),
+          }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           livePreview,
-          commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
-          EditorView.domEventHandlers({
-            click: (event, view) => {
-              const openSource = callbacks.current.onOpenSource;
-              if (!openSource) return false;
-              const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-              if (pos == null) return false;
-              let node: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null =
-                syntaxTree(view.state).resolveInner(pos, 1);
-              while (node && node.name !== 'Link' && node.parent) node = node.parent;
-              if (node?.name !== 'Link') return false;
-              const urlNode = node.node.getChild('URL');
-              if (!urlNode) return false;
-              const url = view.state.sliceDoc(urlNode.from, urlNode.to);
-              if (url.startsWith('bacon-source:')) {
-                openSource(url.slice('bacon-source:'.length));
-                return true;
-              }
-              return false;
-            },
+          autolink,
+          linkClicks((id) => callbacks.current.onOpenSource?.(id)),
+          selectionBubble({
+            link: () => callbacks.current.onRequestLink?.(),
+            comment: () => callbacks.current.onComment?.(),
           }),
+          commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
           EditorView.contentAttributes.of({
             spellcheck: 'true',
             'aria-label': 'Note body, markdown',
@@ -135,6 +184,7 @@ export default function Editor({
             }
             if (update.selectionSet || update.docChanged) {
               reportStyle(update.view);
+              reportMarks(update.view);
             }
           }),
         ],
@@ -142,6 +192,7 @@ export default function Editor({
     });
     viewRef.current = view;
     reportStyle(view);
+    lastMarks.current = JSON.stringify(NO_MARKS);
     pushComments(view);
 
     const selectedLines = (v: EditorView) => {
@@ -155,6 +206,12 @@ export default function Editor({
 
     controllerRef.current = {
       focus: () => view.focus(),
+      toggleMark: (mark) => toggleMark(view, mark),
+      toggleQuote: () => toggleQuote(view),
+      toggleCodeBlock: () => controllerRef.current?.applyStyle({ kind: 'code' }),
+      getLinkContext: () => linkContext(view.state),
+      applyLink: (ctx, url, text) => applyLink(view, ctx, url, text),
+      removeLink: (ctx) => removeLink(view, ctx),
       getAnchors: () => readAnchors(view.state),
       revealThread: (id: string) => {
         const range = rangeOf(view.state, id);

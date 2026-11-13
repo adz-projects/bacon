@@ -5,9 +5,6 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 
 ## Leftovers from phases 0–8
 
-- Word export (kitty-doc writer) handles bold, italic and links but not strikethrough
-  (`~~text~~`); it comes out as literal tildes. Needs an additive change in the
-  Kitty repo (and a Python-oracle conformance case).
 - Bare addresses typed or imported before auto-linking exist as plain text in the
   note; they render as links but are exported as plain text, not Word hyperlinks.
 - Download polish: wire `RetryBudget` (stall recovery) from `models/download.rs`

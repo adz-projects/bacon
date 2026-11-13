@@ -259,6 +259,23 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
     }
 
+    /// The editor writes strikethrough as `~~text~~`; Word gets a real strike
+    /// run, not literal tildes.
+    #[test]
+    fn strikethrough_exports_as_formatting_not_tildes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.docx");
+        export_docx("Strike", "keep ~~dropped~~ keep", &path).unwrap();
+        let paragraphs = kitty_doc::docx::read_paragraphs(&path).unwrap();
+        let text: String = paragraphs
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("keep dropped keep"), "{text}");
+        assert!(!text.contains('~'), "{text}");
+    }
+
     #[test]
     fn csv_export_writes_one_file_per_table() {
         let dir = tempfile::tempdir().unwrap();

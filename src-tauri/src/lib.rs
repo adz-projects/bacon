@@ -47,7 +47,11 @@ pub fn run() {
     // rather than racing it for the engine identity.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window(windows::MAIN) {
+        // The first window if it is still open, else any other one.
+        let window = app
+            .get_webview_window(windows::MAIN)
+            .or_else(|| app.webview_windows().into_values().next());
+        if let Some(window) = window {
             let _ = window.show();
             let _ = window.set_focus();
         }
@@ -189,6 +193,7 @@ pub fn run() {
             commands::sources::update_source_note,
             commands::sources::delete_source_note,
             commands::links::open_link,
+            commands::links::new_window,
             commands::models::remove_embedding_model,
             commands::config::reset_app,
             commands::export::preexport_checks,

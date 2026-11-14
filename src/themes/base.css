@@ -2177,3 +2177,10 @@ kbd {
 .danger-row .hint {
   margin: 0.2rem 0 0;
 }
+
+/* A header button that is just an icon (folder chat). */
+.ghost-btn.icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

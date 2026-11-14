@@ -180,7 +180,9 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     await get().flushEditor();
     const { currentNote, dirty } = get();
     if (currentNote && dirty) {
-      await ipc.snapshotNote(currentNote.id);
+      // Leaving a note must always work, even when its snapshot cannot be
+      // taken (e.g. the vault just locked with the note open).
+      await ipc.snapshotNote(currentNote.id).catch(() => {});
     }
     if (currentNote) {
       // Filing runs on close, never while editing (rule 6). Best-effort:

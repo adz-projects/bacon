@@ -3,9 +3,11 @@ import Dialog from '@/components/shared/Dialog';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useAskStore } from '@/stores/askStore';
 import LockIcon from '@/components/shared/LockIcon';
+import ChatIcon from '@/components/shared/ChatIcon';
+import { useRouteStore } from '@/stores/routeStore';
 import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useVaultStore } from '@/stores/vaultStore';
-import { beginPointerDrag, ROOT_DROP, useDndStore, validParents } from '@/lib/dnd';
+import { beginPointerDrag, ROOT_DROP, useDndStore } from '@/lib/dnd';
 import type { Folder } from '@/lib/types';
 
 interface FolderDialog {
@@ -16,19 +18,6 @@ interface FolderDialog {
 }
 
 const HOVER_EXPAND_MS = 600;
-
-function ChatIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5V11H3.5A1.5 1.5 0 0 1 2 9.5v-6Z"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 function NewSubfolderIcon() {
   return (
@@ -58,10 +47,10 @@ export default function FolderTree() {
   const selectTag = useNotesStore((s) => s.selectTag);
   const createFolder = useNotesStore((s) => s.createFolder);
   const renameFolder = useNotesStore((s) => s.renameFolder);
-  const moveFolder = useNotesStore((s) => s.moveFolder);
   const deleteFolder = useNotesStore((s) => s.deleteFolder);
   const deleteTag = useNotesStore((s) => s.deleteTag);
   const openAsk = useAskStore((s) => s.setOpen);
+  const openChat = useRouteStore((s) => s.openChat);
   const vault = useVaultStore((s) => s.status);
   const vaultTitle = !vault
     ? 'Vault'
@@ -76,9 +65,6 @@ export default function FolderTree() {
   const [dialogName, setDialogName] = useState('');
   const [deleting, setDeleting] = useState<Folder | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [moving, setMoving] = useState<Folder | null>(null);
-  const [moveTarget, setMoveTarget] = useState<string>(ROOT_DROP);
-  const [moveError, setMoveError] = useState<string | null>(null);
   const dragOverId = useDndStore((s) => s.overId);
   const fileHoverId = useDndStore((s) => s.fileHover?.folderId ?? null);
   const revealFolderId = useDndStore((s) => s.revealFolderId);
@@ -107,26 +93,6 @@ export default function FolderTree() {
       setDialog(null);
     } catch (e) {
       setError(String(e));
-    }
-  };
-
-  const openMove = (folder: Folder) => {
-    setMoving(folder);
-    setMoveTarget(folder.parent_id ?? ROOT_DROP);
-    setMoveError(null);
-  };
-
-  const submitMove = async () => {
-    if (!moving) return;
-    try {
-      const target = moveTarget === ROOT_DROP ? null : moveTarget;
-      if (target !== moving.parent_id) {
-        await moveFolder(moving.id, target);
-        if (target) useDndStore.setState({ revealFolderId: target });
-      }
-      setMoving(null);
-    } catch (e) {
-      setMoveError(String(e));
     }
   };
 
@@ -213,6 +179,19 @@ export default function FolderTree() {
             {folder.name}
           </button>
           <span className="row-actions">
+            {/* The assistant never sees the vault, so it has no chat. */}
+            {folder.id !== VAULT && (
+              <button
+                aria-label={`Chat about ${folder.name} and its subfolders`}
+                title="Chat about this folder"
+                onClick={() => {
+                  void selectFolder(folder.id);
+                  openChat(folder.id);
+                }}
+              >
+                <ChatIcon />
+              </button>
+            )}
             {folder.id !== VAULT && folder.id !== TO_BE_FILED && (
               <button
                 aria-label={`New subfolder in ${folder.name}`}
@@ -237,13 +216,6 @@ export default function FolderTree() {
                   }
                 >
                   ✎
-                </button>
-                <button
-                  aria-label={`Move ${folder.name}`}
-                  title="Move to…"
-                  onClick={() => openMove(folder)}
-                >
-                  ⇄
                 </button>
                 <button
                   aria-label={`Delete ${folder.name}`}
@@ -362,50 +334,6 @@ export default function FolderTree() {
                 className="ghost-btn"
                 data-close
                 onClick={() => setDialog(null)}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </Dialog>
-      )}
-
-      {moving && (
-        <Dialog title={`Move ${moving.name}`} onClose={() => setMoving(null)}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitMove();
-            }}
-          >
-            <div className="field">
-              <label htmlFor="folder-move-target">Move into</label>
-              <select
-                id="folder-move-target"
-                value={moveTarget}
-                onChange={(e) => setMoveTarget(e.target.value)}
-              >
-                <option value={ROOT_DROP}>Top level</option>
-                {[
-                  ...folders.filter((f) => f.id === moving.parent_id), // where it is now
-                  ...validParents(moving, folders),
-                ].map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-              {moveError && <span className="form-error">{moveError}</span>}
-            </div>
-            <div className="form-actions">
-              <button type="submit" className="primary-btn">
-                Move
-              </button>
-              <button
-                type="button"
-                className="ghost-btn"
-                data-close
-                onClick={() => setMoving(null)}
               >
                 Cancel
               </button>

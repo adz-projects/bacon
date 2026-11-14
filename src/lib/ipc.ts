@@ -142,6 +142,8 @@ export const ipc = {
   /** Turn a source into an editable note in its place; returns the note's id. */
   /** Wipe Bacon's notes (`database`) or everything (`everything`) and restart. */
   resetApp: (kind: 'database' | 'everything') => invoke<void>('reset_app', { kind }),
+  /** Open another Bacon window. */
+  newWindow: () => invoke<void>('new_window'),
   /** Open a web or email link in the browser, brought to the front. */
   openLink: (url: string) => invoke<void>('open_link', { url }),
   convertSourceToNote: (id: string) => invoke<string>('convert_source_to_note', { id }),

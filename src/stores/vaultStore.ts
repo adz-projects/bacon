@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { ipc, onVaultChanged } from '@/lib/ipc';
 import type { VaultStatus } from '@/lib/types';
-import { useNotesStore } from '@/stores/notesStore';
+import { useNotesStore, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
 interface VaultState {
@@ -32,7 +32,12 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const notes = useNotesStore.getState();
     // The vault locked (by hand or by itself) with one of its notes open: the
     // text must leave the screen, not just stop saving.
-    if (isLocked(status) && notes.currentNote?.encrypted) {
+    // (By folder, not only the note's own `encrypted` flag: a note opened before
+    // the vault was encrypted still carries `encrypted: false`.)
+    if (
+      isLocked(status) &&
+      (notes.currentNote?.encrypted || notes.currentNote?.folder_id === VAULT)
+    ) {
       useNotesStore.setState({ currentNote: null, currentTags: [], dirty: false });
       if (!isLocked(before)) useToastStore.getState().show('The vault is locked.', 'info');
     }

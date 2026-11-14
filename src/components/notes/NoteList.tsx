@@ -8,6 +8,7 @@ import { useRouteStore } from '@/stores/routeStore';
 import { isLocked, useVaultStore } from '@/stores/vaultStore';
 import VaultUnlock from './VaultUnlock';
 import ImportDialog from './ImportDialog';
+import ChatIcon from '@/components/shared/ChatIcon';
 import ExportFolderDialog from './ExportFolderDialog';
 
 function relativeTime(iso: string): string {
@@ -87,8 +88,13 @@ export default function NoteList() {
         </h2>
         {/* The assistant never sees the vault, so it has no chat. */}
         {selectedFolderId && !inVault && (
-          <button className="ghost-btn" onClick={() => openChat(selectedFolderId)}>
-            Chat
+          <button
+            className="ghost-btn icon-only"
+            onClick={() => openChat(selectedFolderId)}
+            aria-label="Chat about this folder and its subfolders"
+            title="Chat about this folder"
+          >
+            <ChatIcon />
           </button>
         )}
         {selectedFolderId && (

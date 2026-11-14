@@ -16,6 +16,7 @@ import SearchView from '@/components/search/SearchView';
 import FolderChatView from '@/components/chat/FolderChatView';
 import AskBox from '@/components/ask/AskBox';
 import SettingsView from '@/components/settings/SettingsView';
+import { resolveBindings } from '@/lib/hotkeys';
 import WizardView from '@/components/wizard/WizardView';
 
 export default function App() {
@@ -78,11 +79,19 @@ export default function App() {
   // editing (spec rule 1). Rebindable in Advanced settings.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const spec = useConfigStore.getState().config?.ask_shortcut ?? 'Ctrl+K';
-      const shortcut = parseShortcut(spec);
-      if (shortcut && matchesShortcut(e, shortcut)) {
+      const config = useConfigStore.getState().config;
+      const bindings = resolveBindings(config);
+      const ask = parseShortcut(bindings.ask);
+      if (ask && matchesShortcut(e, ask)) {
         e.preventDefault();
         setAskOpen(!useAskStore.getState().open);
+        return;
+      }
+      // Another window over the same notes.
+      const newWindow = parseShortcut(bindings.newWindow);
+      if (newWindow && matchesShortcut(e, newWindow)) {
+        e.preventDefault();
+        void ipc.newWindow().catch((err) => useToastStore.getState().show(String(err), 'warn'));
       }
     };
     window.addEventListener('keydown', onKey);

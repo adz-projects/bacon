@@ -6,6 +6,7 @@ import { canonicalShortcut } from './shortcut';
 
 export type HotkeyId =
   | 'ask'
+  | 'newWindow'
   | 'bold'
   | 'italic'
   | 'strike'
@@ -27,6 +28,7 @@ export interface HotkeyAction {
 
 export const HOTKEY_ACTIONS: HotkeyAction[] = [
   { id: 'ask', label: 'Ask your library', group: 'General', default: 'Ctrl+K' },
+  { id: 'newWindow', label: 'New window', group: 'General', default: 'Ctrl+N' },
   { id: 'bold', label: 'Bold', group: 'Formatting', default: 'Ctrl+B' },
   { id: 'italic', label: 'Italic', group: 'Formatting', default: 'Ctrl+I' },
   { id: 'strike', label: 'Strikethrough', group: 'Formatting', default: 'Ctrl+Shift+X' },

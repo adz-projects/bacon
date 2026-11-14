@@ -146,6 +146,19 @@ fn decide_sync_action(existing: Option<&McpServer>, spec: &Value, enabled: bool)
     if wanted_env != row.env {
         patch.insert("env".to_string(), json!(wanted_env));
     }
+    // The spec carries no args (an empty list); any on the row are drift.
+    let wanted_args: Vec<String> = spec
+        .get("args")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if wanted_args != row.args {
+        patch.insert("args".to_string(), json!(wanted_args));
+    }
+    if let Some(wanted) = spec.get("timeout_s").and_then(Value::as_i64) {
+        if row.timeout_s != Some(wanted) {
+            patch.insert("timeout_s".to_string(), json!(wanted));
+        }
+    }
     if row.enabled != enabled {
         patch.insert("enabled".to_string(), json!(enabled));
     }
@@ -304,6 +317,24 @@ mod tests {
             decide_sync_action(Some(&row("error", true)), &spec(), true),
             SyncAction::Connect
         );
+    }
+
+    #[test]
+    fn drift_in_timeout_or_args_is_patched() {
+        let mut with_timeout = spec();
+        with_timeout["timeout_s"] = json!(120);
+        let mut short = row("connected", true);
+        short.timeout_s = Some(10);
+        match decide_sync_action(Some(&short), &with_timeout, true) {
+            SyncAction::Patch(patch) => assert_eq!(patch["timeout_s"], 120),
+            other => panic!("expected patch, got {other:?}"),
+        }
+        let mut extra = row("connected", true);
+        extra.args = vec!["--stray".into()];
+        match decide_sync_action(Some(&extra), &spec(), true) {
+            SyncAction::Patch(patch) => assert_eq!(patch["args"], json!([])),
+            other => panic!("expected patch, got {other:?}"),
+        }
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
 /// paginated sources).
 pub async fn text(pool: &SqlitePool, id: &str) -> Result<String, String> {
     let rows = sqlx::query_as::<_, (Option<i64>, String)>(
-        "SELECT page, text FROM chunks WHERE source_id = ? ORDER BY ordinal",
+        "SELECT page, text FROM chunks WHERE source_id = ? ORDER BY COALESCE(page, 0), ordinal",
     )
     .bind(id)
     .fetch_all(pool)

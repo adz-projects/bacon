@@ -11,6 +11,8 @@ interface AskBoxProps {
   onClose: () => void;
 }
 
+const SEARCH_DELAY_MS = 300;
+
 const STARTERS = [
   'What is in my library?',
   'What did I write most recently?',
@@ -32,6 +34,9 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const convRef = useRef<string | null>(null);
+  // The latest degraded-mode search; older answers are dropped.
+  const searchSeq = useRef(0);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const openNote = useNotesStore((s) => s.openNote);
   const openSource = useNotesStore((s) => s.openSource);
@@ -40,7 +45,9 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const adopt = useCallback(async (conv: Conversation) => {
     setConversation(conv);
     convRef.current = conv.id;
-    setMessages(await ipc.conversationHistory(conv.id).catch(() => []));
+    const history = await ipc.conversationHistory(conv.id).catch(() => []);
+    // Only if it is still the conversation on screen.
+    if (convRef.current === conv.id) setMessages(history);
   }, []);
 
   useEffect(() => {
@@ -49,10 +56,11 @@ export default function AskBox({ onClose }: AskBoxProps) {
       .askContext()
       .then(setContext)
       .catch(() => setContext(null));
-    // Pick the conversation up where it was left.
+    // Pick the conversation up where it was left — unless a chat was started
+    // (or picked) while the list was loading.
     void ipc
       .listConversations(null)
-      .then((all) => (all[0] ? adopt(all[0]) : undefined))
+      .then((all) => (all[0] && convRef.current === null ? adopt(all[0]) : undefined))
       .catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -70,7 +78,9 @@ export default function AskBox({ onClose }: AskBoxProps) {
       setBusy(false);
       setStreaming('');
       if (p.error) setError(p.error);
-      void ipc.conversationHistory(p.conversation_id).then(setMessages);
+      void ipc.conversationHistory(p.conversation_id).then((history) => {
+        if (convRef.current === p.conversation_id) setMessages(history);
+      });
     });
     return () => {
       void un1.then((f) => f());
@@ -79,17 +89,36 @@ export default function AskBox({ onClose }: AskBoxProps) {
   }, []);
 
   const fallbackSearch = useCallback(async (q: string) => {
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    const seq = ++searchSeq.current;
     if (q.trim().length < 2) {
       setHits(null);
       return;
     }
     try {
       const resp = await ipc.search(q.trim(), null, 15);
-      setHits(resp.hits);
+      if (seq === searchSeq.current) setHits(resp.hits);
     } catch (e) {
-      setError(String(e));
+      if (seq === searchSeq.current) setError(String(e));
     }
   }, []);
+
+  // While typing in degraded mode: search once the typing pauses.
+  const searchSoon = useCallback(
+    (q: string) => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+      searchTimer.current = setTimeout(() => void fallbackSearch(q), SEARCH_DELAY_MS);
+    },
+    [fallbackSearch]
+  );
+
+  useEffect(
+    () => () => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+      searchSeq.current += 1;
+    },
+    []
+  );
 
   const degraded = context !== null && (!context.engine_up || !context.provider_name);
 
@@ -246,7 +275,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
             value={question}
             onChange={(e) => {
               setQuestion(e.target.value);
-              if (degraded) void fallbackSearch(e.target.value);
+              if (degraded) searchSoon(e.target.value);
             }}
             placeholder={messages.length > 0 ? 'Ask a follow-up…' : 'Ask over the whole library…'}
             aria-label="Question"

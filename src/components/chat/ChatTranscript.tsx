@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { Citation, HistoryMessage } from '@/lib/types';
 import AnswerText from '@/components/shared/AnswerText';
 
@@ -27,6 +27,15 @@ export default function ChatTranscript({
   className = 'chat-messages',
 }: ChatTranscriptProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Each message's preceding question, in one pass (not a scan per message
+  // per streamed token).
+  const questions = useMemo(() => {
+    let last = '';
+    return messages.map((m) => {
+      if (m.role === 'user') last = m.text;
+      return last;
+    });
+  }, [messages]);
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
   }, [messages, streaming, busy]);
@@ -34,13 +43,7 @@ export default function ChatTranscript({
   return (
     <div className={className} role="log" aria-live="polite" aria-label="Conversation">
       {messages.map((m, i) => {
-        const question =
-          m.role === 'assistant'
-            ? (messages
-                .slice(0, i)
-                .reverse()
-                .find((x) => x.role === 'user')?.text ?? '')
-            : '';
+        const question = m.role === 'assistant' ? questions[i] : '';
         return (
           <div key={i} className={`thread-msg ${m.role}`}>
             {m.role === 'assistant' ? (

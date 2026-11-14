@@ -28,15 +28,15 @@ pub struct ThreadView {
 pub async fn list_threads(app: AppHandle, note_id: String) -> Result<Vec<ThreadView>, String> {
     let pool = pool(&app)?;
     let threads = comments::list_threads(&pool, &note_id).await?;
-    let mut out = Vec::with_capacity(threads.len());
-    for thread in threads {
-        let suggestions = comments::suggestions_for(&pool, &thread.id).await?;
-        out.push(ThreadView {
+    // Every thread's suggestions in one query, not one per thread.
+    let mut by_thread = comments::suggestions_for_note(&pool, &note_id).await?;
+    Ok(threads
+        .into_iter()
+        .map(|thread| ThreadView {
+            suggestions: by_thread.remove(&thread.id).unwrap_or_default(),
             thread,
-            suggestions,
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 /// Resolve (archive) a comment. The ✓ in the comments panel.

@@ -109,18 +109,25 @@ async fn import_one_file(pool: &sqlx::SqlitePool, folder_id: &str, path: &str) -
     };
 
     // Keep the original inside Bacon's data dir (the read-only tool scope).
+    // Off the async runtime: the original may be large.
     if let Ok(dir) = import::sources_dir() {
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            tracing::warn!("could not create the sources dir: {e}");
-        } else {
-            let file_name = src
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "original".to_string());
-            let dest = dir.join(format!("{}_{}", source.id, file_name));
-            if let Err(e) = std::fs::copy(src, &dest) {
-                tracing::warn!("could not keep the original {}: {e}", src.display());
-            }
+        let file_name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "original".to_string());
+        let dest = dir.join(format!("{}_{}", source.id, file_name));
+        let from = src.to_path_buf();
+        let kept = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("could not create the sources dir: {e}"))?;
+            std::fs::copy(&from, &dest)
+                .map(|_| ())
+                .map_err(|e| format!("could not keep the original {}: {e}", from.display()))
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("copy task panicked: {e}")));
+        if let Err(e) = kept {
+            tracing::warn!("{e}");
         }
     }
 
@@ -155,10 +162,8 @@ pub async fn import_web(
     if !resp.status().is_success() {
         return Err(format!("the page answered {}", resp.status()));
     }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| format!("could not read the page: {e}"))?;
+    // Read with a cap: a huge (or hostile) page must not exhaust memory.
+    let html = read_capped(resp, MAX_PAGE_BYTES).await?;
     let fingerprint = import::sha256_hex(html.as_bytes());
 
     if let Some(existing) = sources::find_by_origin(&pool, &url, &fingerprint).await? {
@@ -170,7 +175,11 @@ pub async fn import_web(
         });
     }
 
-    let (title, text) = import::extract_web(&html);
+    // HTML parsing is CPU work: off the async runtime.
+    let page = html.clone();
+    let (title, text) = tokio::task::spawn_blocking(move || import::extract_web(&page))
+        .await
+        .map_err(|e| format!("could not read the page: {e}"))?;
     if text.trim().is_empty() {
         return Err("no readable text found on the page".to_string());
     }
@@ -259,16 +268,41 @@ pub async fn delete_source(app: AppHandle, id: String) -> Result<(), String> {
 
 async fn delete_source_inner(pool: &sqlx::SqlitePool, id: &str) -> Result<(), String> {
     sources::delete(pool, id).await?;
-    // Remove kept originals belonging to this source (best-effort).
+    // Remove kept originals belonging to this source (best-effort, off the
+    // async runtime).
     if let Ok(dir) = import::sources_dir() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            let prefix = format!("{id}_");
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                    let _ = std::fs::remove_file(entry.path());
+        let prefix = format!("{id}_");
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
                 }
             }
-        }
+        })
+        .await;
     }
     Ok(())
+}
+
+/// Largest web page `import_web` reads.
+const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// The response body as text, refusing anything over `cap` bytes.
+async fn read_capped(resp: reqwest::Response, cap: usize) -> Result<String, String> {
+    use futures_util::StreamExt;
+    if resp.content_length().is_some_and(|n| n as usize > cap) {
+        return Err("the page is too large to import".to_string());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("could not read the page: {e}"))?;
+        if body.len() + chunk.len() > cap {
+            return Err("the page is too large to import".to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }

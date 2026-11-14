@@ -113,6 +113,27 @@ pub fn spawn_data_version_watcher(app: &AppHandle, pool: SqlitePool) {
     });
 }
 
+/// Per-note lock for Bacon's multi-step writes to one note (accepting a
+/// suggestion, restoring a version): each reads the body, writes a version,
+/// rewrites the body and re-anchors comments, and two of them interleaving
+/// would build on the same stale body. Held across awaits.
+pub async fn note_lock(note_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Locks = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+    static LOCKS: OnceLock<Locks> = OnceLock::new();
+    let lock = {
+        let mut locks = LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Drop locks nobody holds or waits on, so the map stays small.
+        locks.retain(|_, l| Arc::strong_count(l) > 1);
+        locks.entry(note_id.to_string()).or_default().clone()
+    };
+    lock.lock_owned().await
+}
+
 /// Timestamped random id, e.g. `note_18f3a2b1c4d5e6f7`.
 pub fn new_id(prefix: &str) -> String {
     use rand::Rng;

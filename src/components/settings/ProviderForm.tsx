@@ -56,6 +56,13 @@ export default function ProviderForm({ initial, onSaved, onCancel }: ProviderFor
   const set = <K extends keyof ProviderProfile>(key: K, value: ProviderProfile[K]) =>
     setProfile((p) => ({ ...p, [key]: value }));
 
+  // The form edits the first (default) model; any others the profile carries
+  // are kept as they are.
+  const withModel = () => {
+    const rest = profile.models.slice(1).filter((m) => m !== model);
+    return model ? [model, ...rest] : rest;
+  };
+
   const changeType = (typeId: string) => {
     const type = TYPES.find((t) => t.id === typeId);
     setProfile((p) => ({
@@ -69,10 +76,7 @@ export default function ProviderForm({ initial, onSaved, onCancel }: ProviderFor
     setTesting(true);
     setTestResult(null);
     try {
-      const text = await ipc.testProviderDraft(
-        { ...profile, models: model ? [model] : [] },
-        secret || null
-      );
+      const text = await ipc.testProviderDraft({ ...profile, models: withModel() }, secret || null);
       setTestResult({ ok: true, text });
     } catch (e) {
       setTestResult({ ok: false, text: String(e) });
@@ -97,7 +101,7 @@ export default function ProviderForm({ initial, onSaved, onCancel }: ProviderFor
     setError(null);
     try {
       const saved = await ipc.upsertProvider(
-        { ...profile, models: model ? [model] : [] },
+        { ...profile, models: withModel() },
         secret === '' ? null : secret
       );
       if (!initial) {

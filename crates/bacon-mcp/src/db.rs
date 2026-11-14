@@ -248,18 +248,24 @@ pub async fn create_note(pool: &SqlitePool, title: &str, body: &str) -> Result<S
 /// 'tool', version rule 1), then the text is appended. Never overwrites,
 /// moves or deletes.
 pub async fn append_note(pool: &SqlitePool, note_id: &str, text: &str) -> Result<(), String> {
+    // Read and write in one IMMEDIATE transaction: Bacon saves the same note
+    // from another process, and a read outside the transaction would let this
+    // append overwrite an edit that landed in between.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     let row = sqlx::query_as::<_, (String, String)>(
         "SELECT title, body_md FROM notes WHERE id = ? AND folder_id <> ?",
     )
     .bind(note_id)
     .bind(VAULT)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?
     .ok_or("note not found")?;
     let (title, body) = row;
 
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO note_versions (id, note_id, title, body_md, created_at, cause)
          VALUES (?, ?, ?, ?, ?, 'tool')",

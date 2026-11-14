@@ -80,10 +80,7 @@ async fn assemble_folder(
     let mut by_folder: std::collections::HashMap<String, Vec<notes::Note>> =
         std::collections::HashMap::new();
     for f in &included {
-        let mut full = Vec::new();
-        for summary in notes::list(pool, Some(&f.id), None).await? {
-            full.push(notes::get(pool, &summary.id).await?);
-        }
+        let mut full = notes::list_full(pool, &f.id).await?;
         sort_notes(&mut full, order);
         by_folder.insert(f.id.clone(), full);
     }
@@ -217,23 +214,21 @@ pub async fn export_folder_csv(
         .into_iter()
         .find(|f| f.id == folder_id)
         .ok_or("That folder does not exist")?;
-    let notes_in = notes::list(&pool, Some(&folder_id), None).await?;
-    let mut rows = Vec::new();
-    for summary in notes_in {
-        let tag_names: Vec<String> = tags::for_note(&pool, &summary.id)
-            .await?
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        let full = notes::get(&pool, &summary.id).await?;
-        rows.push((
-            full.title,
-            folder.name.clone(),
-            tag_names.join("; "),
-            full.created_at,
-            full.updated_at,
-        ));
-    }
+    let notes_in = notes::list_full(&pool, &folder_id).await?;
+    let mut tag_names = tags::names_by_note_in_folder(&pool, &folder_id).await?;
+    let rows: Vec<_> = notes_in
+        .into_iter()
+        .map(|full| {
+            let names = tag_names.remove(&full.id).unwrap_or_default();
+            (
+                full.title,
+                folder.name.clone(),
+                names.join("; "),
+                full.created_at,
+                full.updated_at,
+            )
+        })
+        .collect();
     let dest = std::path::PathBuf::from(dest);
     tokio::task::spawn_blocking(move || export::export_folder_csv(&rows, &dest))
         .await
@@ -252,7 +247,12 @@ pub async fn export_source_text(
     let source = sources::get(&pool, &source_id).await?;
     let text = sources::text(&pool, &source_id).await?;
     let header = format!("{}\nOrigin: {}\n\n", source.title, source.origin);
-    std::fs::write(&dest, format!("{header}{text}")).map_err(|e| format!("{dest}: {e}"))
+    let contents = format!("{header}{text}");
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&dest, contents).map_err(|e| format!("{dest}: {e}"))
+    })
+    .await
+    .map_err(|e| format!("export task panicked: {e}"))?
 }
 
 #[cfg(test)]

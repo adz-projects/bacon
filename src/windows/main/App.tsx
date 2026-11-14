@@ -24,6 +24,7 @@ export default function App() {
   const setAskOpen = useAskStore((s) => s.setOpen);
   const started = useRef(false);
 
+  // The stores start once (StrictMode mounts effects twice in development).
   useEffect(() => {
     if (started.current) return;
     started.current = true;
@@ -37,6 +38,11 @@ export default function App() {
       await useNotesStore.getState().init();
       await useVaultStore.getState().init();
     })();
+  }, []);
+
+  // The listeners follow the effect's own lifecycle, so StrictMode's
+  // mount/unmount/mount leaves exactly one of each registered.
+  useEffect(() => {
     const unApproval = onApprovalDecided((a) => {
       if (a.decision === 'reject') {
         useToastStore

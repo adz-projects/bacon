@@ -123,6 +123,8 @@ export default function ThreadPanel({
 
   const accept = async (suggestionId: string) => {
     try {
+      // The suggestion is applied to the saved body: save the typing first.
+      await onBeforeSend?.();
       const note = await ipc.acceptSuggestion(suggestionId);
       useNotesStore.setState({ currentNote: note, dirty: false });
       await onChanged();

@@ -484,52 +484,56 @@ pub async fn resolve_citations(
     text: &str,
     allowed: Option<&HashSet<String>>,
 ) -> Vec<Citation> {
-    let mut out = Vec::new();
-    for id in extract_citation_ids(text) {
-        if allowed.is_some_and(|a| !a.contains(&id)) {
-            continue;
-        }
-        let row = sqlx::query_as::<
-            _,
-            (
-                String,
-                Option<String>,
-                Option<String>,
-                Option<i64>,
-                String,
-                String,
-            ),
-        >(
-            "SELECT c.id, c.note_id, c.source_id, c.page, c.read_by,
-                    COALESCE(n.title, s.title, '')
-             FROM chunks c
-             LEFT JOIN notes n ON n.id = c.note_id
-             LEFT JOIN sources s ON s.id = c.source_id
-             WHERE c.id = ?",
-        )
-        .bind(&id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        if let Some((chunk_id, note_id, source_id, page, read_by, title)) = row {
-            out.push(Citation {
-                chunk_id,
-                note_id,
-                source_id,
-                title,
-                page,
-                read_by,
-            });
-        }
-    }
-    out
+    let ids: Vec<String> = extract_citation_ids(text)
+        .into_iter()
+        .filter(|id| allowed.map_or(true, |a| a.contains(id)))
+        .collect();
+    let rows = search::chunk_rows(pool, &ids).await.unwrap_or_default();
+    citations_for(&ids, &rows)
+}
+
+fn citations_for(
+    ids: &[String],
+    rows: &std::collections::HashMap<String, search::SearchHit>,
+) -> Vec<Citation> {
+    ids.iter()
+        .filter_map(|id| rows.get(id))
+        .map(|hit| Citation {
+            chunk_id: hit.chunk_id.clone(),
+            note_id: hit.note_id.clone(),
+            source_id: hit.source_id.clone(),
+            title: hit.title.clone(),
+            page: hit.page,
+            read_by: hit.read_by.clone(),
+        })
+        .collect()
 }
 
 /// Fill in the citation chips of re-fetched history, so they survive a reload.
+/// Every message's cited passages are looked up in one go.
 pub async fn attach_citations(pool: &SqlitePool, messages: &mut [HistoryMessage]) {
-    for message in messages.iter_mut().filter(|m| m.role == "assistant") {
-        message.citations = resolve_citations(pool, &message.text, None).await;
+    let per_message: Vec<Vec<String>> = messages
+        .iter()
+        .map(|m| {
+            if m.role == "assistant" {
+                extract_citation_ids(&m.text)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let all: Vec<String> = per_message
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<HashSet<String>>()
+        .into_iter()
+        .collect();
+    let rows = search::chunk_rows(pool, &all).await.unwrap_or_default();
+    for (message, ids) in messages.iter_mut().zip(per_message) {
+        if message.role == "assistant" {
+            message.citations = citations_for(&ids, &rows);
+        }
     }
 }
 

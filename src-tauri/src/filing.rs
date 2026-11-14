@@ -108,7 +108,9 @@ pub async fn apply_tags_only(
     decision: &FilerDecision,
     max_new_tags: u32,
 ) -> Result<Vec<String>, String> {
-    if decision.tags.is_empty() {
+    // The vault is never tagged by a model (the note may have been moved
+    // there while the model was deciding).
+    if decision.tags.is_empty() || notes::in_vault(pool, &note.id).await? {
         return Ok(Vec::new());
     }
     let (tag_ids, tag_names) = resolve_tags(pool, &decision.tags, max_new_tags).await?;
@@ -206,8 +208,11 @@ pub async fn apply_decision(
     };
 
     let (tag_ids, tag_names) = resolve_tags(pool, &decision.tags, max_new_tags).await?;
-    file_note(pool, note, &target.id, &tag_ids).await?;
-    let entry_id = last_entry_id(pool, &note.id).await?;
+    let Some(entry_id) = file_note(pool, note, &target.id, &tag_ids).await? else {
+        // The note was placed (or vaulted) while the model ran: leave it be.
+        tags::prune_orphans(pool).await?;
+        return Ok(FilingOutcome::Skipped);
+    };
     let decision_id =
         record_decision(pool, &note.id, Some(&target.id), decision, Some(&entry_id)).await?;
     Ok(FilingOutcome::Filed {
@@ -249,31 +254,32 @@ async fn resolve_tags(
 }
 
 /// The move itself: rule 1 placement state, rule 4 model-added tags merged
-/// (never replacing the user's), rule 5 log entry.
+/// (never replacing the user's), rule 5 log entry. The move only happens if
+/// the note is still a default-placed To Be Filed note at write time — the
+/// user may have moved it while the model was deciding. `None` when it was not
+/// moved.
 async fn file_note(
     pool: &SqlitePool,
     note: &notes::Note,
     folder_id: &str,
     tag_ids: &[String],
-) -> Result<(), String> {
-    sqlx::query("UPDATE notes SET folder_id = ?, placed_by = 'model' WHERE id = ?")
-        .bind(folder_id)
-        .bind(&note.id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<Option<String>, String> {
+    let moved = sqlx::query(
+        "UPDATE notes SET folder_id = ?, placed_by = 'model'
+         WHERE id = ? AND placed_by = 'default' AND folder_id = ?",
+    )
+    .bind(folder_id)
+    .bind(&note.id)
+    .bind(TO_BE_FILED)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if moved.rows_affected() == 0 {
+        return Ok(None);
+    }
     tags::add_note_tags(pool, &note.id, tag_ids, "model").await?;
-    filing::log_move(pool, &note.id, TO_BE_FILED, folder_id, tag_ids).await?;
-    Ok(())
-}
-
-async fn last_entry_id(pool: &SqlitePool, note_id: &str) -> Result<String, String> {
-    filing::list(pool, Some(note_id))
-        .await?
-        .into_iter()
-        .next()
-        .map(|e| e.id)
-        .ok_or_else(|| "filing log entry missing".to_string())
+    let entry = filing::log_move(pool, &note.id, TO_BE_FILED, folder_id, tag_ids).await?;
+    Ok(Some(entry.id))
 }
 
 // ------------------------------------------------------------- decisions
@@ -422,6 +428,16 @@ pub async fn list_decisions(pool: &SqlitePool, limit: i64) -> Result<Vec<Decisio
         .collect())
 }
 
+/// The note a decision was about.
+pub async fn decision_note(pool: &SqlitePool, decision_id: &str) -> Result<String, String> {
+    sqlx::query_scalar("SELECT note_id FROM filing_decisions WHERE id = ?")
+        .bind(decision_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "That decision does not exist".to_string())
+}
+
 /// The user's correction of a decision: the note goes where they say (a hand
 /// move, so the model never moves it again) and the decision remembers it.
 pub async fn correct_decision(
@@ -429,12 +445,7 @@ pub async fn correct_decision(
     decision_id: &str,
     folder_id: &str,
 ) -> Result<(), String> {
-    let note_id: String = sqlx::query_scalar("SELECT note_id FROM filing_decisions WHERE id = ?")
-        .bind(decision_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("That decision does not exist")?;
+    let note_id = decision_note(pool, decision_id).await?;
     notes::move_note(pool, &note_id, folder_id).await?;
     sqlx::query("UPDATE filing_decisions SET corrected_to = ? WHERE id = ?")
         .bind(folder_id)
@@ -480,24 +491,33 @@ pub fn folder_path(all: &[folders::Folder], folder: &folders::Folder) -> String 
 /// Every folder a note could be filed into (everything but the inbox).
 pub async fn folder_profiles(pool: &SqlitePool) -> Result<Vec<FolderProfile>, String> {
     let all = folders::list(pool).await?;
-    let mut out = Vec::new();
-    for folder in all.iter().filter(|f| f.id != TO_BE_FILED && !f.is_system) {
-        let titles: Vec<String> = sqlx::query_scalar(
-            "SELECT title FROM notes WHERE folder_id = ? AND trim(title) <> ''
-             ORDER BY updated_at DESC LIMIT ?",
-        )
-        .bind(&folder.id)
-        .bind(SAMPLE_TITLES as i64)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        out.push(FolderProfile {
+    // The newest few titles of every folder in one query.
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT folder_id, title FROM (
+             SELECT folder_id, title,
+                    ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY updated_at DESC) AS rn
+             FROM notes WHERE trim(title) <> '' AND folder_id <> ?
+         ) WHERE rn <= ? ORDER BY folder_id, rn",
+    )
+    .bind(VAULT)
+    .bind(SAMPLE_TITLES as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut titles: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (folder_id, title) in rows {
+        titles.entry(folder_id).or_default().push(title);
+    }
+    Ok(all
+        .iter()
+        .filter(|f| f.id != TO_BE_FILED && !f.is_system)
+        .map(|folder| FolderProfile {
             id: folder.id.clone(),
             path: folder_path(&all, folder),
-            titles,
-        });
-    }
-    Ok(out)
+            titles: titles.remove(&folder.id).unwrap_or_default(),
+        })
+        .collect())
 }
 
 /// What the decision model reads: the note's title and opening text.
@@ -580,6 +600,12 @@ pub async fn decide_with_decider(
             let Some(scores) = decider.yes_scores(&state, &items).await else {
                 return Ok(None);
             };
+            // An answer that scored no folder at all is no opinion, not a
+            // zero-confidence decision: fall back to the provider model rather
+            // than record a decision that blocks the note forever.
+            if scores.iter().all(Option::is_none) {
+                return Ok(None);
+            }
             folder_ids = profiles.into_iter().map(|p| p.id).collect();
             folder_scores = scores;
         }

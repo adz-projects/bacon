@@ -56,12 +56,26 @@ export function useConfigDraft() {
     setSaving(true);
     setError(null);
     try {
+      const sent = draft as unknown as Record<string, unknown>;
       const patch = configDiff(baseRef.current, draft);
       const next = await ipc.patchConfig(patch);
-      dirtyKeys.current.clear();
       baseRef.current = next;
       setConfig(next);
-      setDraft(next);
+      // A field edited while the save was in flight stays dirty and keeps its
+      // newer value; everything that was saved as-is is now clean.
+      setDraft((prev) => {
+        if (!prev) return next;
+        const prevRecord = prev as unknown as Record<string, unknown>;
+        const rebased = { ...next } as unknown as Record<string, unknown>;
+        for (const key of [...dirtyKeys.current]) {
+          if (JSON.stringify(prevRecord[key]) === JSON.stringify(sent[key])) {
+            dirtyKeys.current.delete(key);
+          } else {
+            rebased[key] = prevRecord[key];
+          }
+        }
+        return rebased as unknown as Config;
+      });
     } catch (e) {
       setError(String(e));
     } finally {

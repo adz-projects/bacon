@@ -56,6 +56,11 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   in the engine). Encrypting scrubs the database file best-effort (`VACUUM`), not free disk space.
 - Notes locked by auto-lock drop any keystrokes still inside the 600 ms save delay.
 - Vault notes that contain images keep the image files unencrypted on disk.
+- Accepting a suggestion and restoring a version are serialized per note (`db::note_lock`) and claim
+  atomically, but are still several transactions: a crash mid-way can leave the note rewritten without
+  its re-anchoring. A single transaction needs tx-aware `notes::update`/`snapshot_if_changed`.
+- Model downloads still write each streamed chunk with blocking `write_all` on the async runtime
+  (`models/download.rs::append_stream`); the final hash now runs on a blocking thread.
 
 ## Phase 9 — Android (skipped)
 

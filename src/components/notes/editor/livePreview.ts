@@ -36,6 +36,12 @@ class BulletWidget extends WidgetType {
     return span;
   }
 
+  // Stateless: every bullet is the same, so CodeMirror keeps the existing DOM
+  // node across rebuilds instead of recreating it.
+  eq(): boolean {
+    return true;
+  }
+
   ignoreEvent(): boolean {
     return false;
   }
@@ -215,18 +221,46 @@ function build(view: EditorView): DecorationSet {
   );
 }
 
+/** What of the selection the decorations depend on: the cursor's line and the
+    link (if any) it sits in. */
+function selectionKey(view: EditorView): string {
+  const { state } = view;
+  const head = state.selection.main.head;
+  const tree = syntaxTree(state);
+  let link = '';
+  for (const side of [-1, 1] as const) {
+    for (
+      let n: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(head, side);
+      n;
+      n = n.parent
+    ) {
+      if (n.name === 'Link') {
+        link += `${n.from}-${n.to};`;
+        break;
+      }
+    }
+  }
+  return `${state.doc.lineAt(head).number}|${link}`;
+}
+
 export const livePreview = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    selectionKey: string;
 
     constructor(view: EditorView) {
       this.decorations = build(view);
+      this.selectionKey = selectionKey(view);
     }
 
     update(update: ViewUpdate) {
-      if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      const key = selectionKey(update.view);
+      // A cursor move only changes the decorations when it changes line or
+      // enters/leaves a link; anything else would rebuild the same set.
+      if (update.docChanged || update.viewportChanged || key !== this.selectionKey) {
         this.decorations = build(update.view);
       }
+      this.selectionKey = key;
     }
   },
   { decorations: (v) => v.decorations }

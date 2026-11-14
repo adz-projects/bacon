@@ -67,6 +67,12 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     if notes::in_vault(&pool, &note_id).await? {
         return Ok(FilingOutcome::Skipped);
     }
+    // One decision run per note at a time: close/idle, "Try again" and the
+    // tool-note sweep can all fire for the same note, and each would pass the
+    // decided-once check before either recorded anything.
+    let Some(_claim) = InFlight::claim(&note_id) else {
+        return Ok(FilingOutcome::Skipped);
+    };
     let note = notes::get(&pool, &note_id).await?;
     let decider = decision_model(&app).await;
     let client = provider_client(&app);
@@ -109,7 +115,11 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
         },
     };
 
-    // Re-read: the note may have been moved or edited while the model ran.
+    // Re-read: the note may have been moved or edited while the model ran —
+    // including into the vault, which no model output may touch.
+    if notes::in_vault(&pool, &note_id).await? {
+        return Ok(FilingOutcome::Skipped);
+    }
     let current = notes::get(&pool, &note_id).await?;
 
     if !filing::can_file(&current) {
@@ -149,6 +159,30 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     Ok(outcome)
 }
 
+/// Notes with a decision run in progress.
+static IN_FLIGHT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A note's claim on the decision run; released on drop.
+struct InFlight(String);
+
+impl InFlight {
+    fn claim(note_id: &str) -> Option<Self> {
+        let mut running = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if running.iter().any(|id| id == note_id) {
+            return None;
+        }
+        running.push(note_id.to_string());
+        Some(Self(note_id.to_string()))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let mut running = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        running.retain(|id| id != &self.0);
+    }
+}
+
 /// Run the filer specialist (with the plain-turn JSON fallback) and parse its
 /// decision. Shared by the filing and auto-tag paths.
 async fn run_filer(
@@ -161,7 +195,18 @@ async fn run_filer(
     let request = build_request(pool, note, max_new_tags).await?;
     specialists::ensure_filer(client).await?;
     let session_id = chat::create_session(client, "bacon-filing").await?;
-    let result = match specialists::run_filer(client, &session_id, &request).await {
+    let decision = filer_decision(app, client, &session_id, &request).await;
+    chat::delete_session(client, &session_id).await;
+    decision
+}
+
+async fn filer_decision(
+    app: &AppHandle,
+    client: &crate::bigtiny::client::BigTinyClient,
+    session_id: &str,
+    request: &str,
+) -> Result<filing::FilerDecision, String> {
+    let result = match specialists::run_filer(client, session_id, request).await {
         Ok(result) => Some(result),
         Err(e) => {
             tracing::warn!("filer specialist run failed ({e}); trying a plain turn");
@@ -175,7 +220,7 @@ async fn run_filer(
     match decision {
         Some(d) => Ok(d),
         None => {
-            let fallback = fallback_turn(app, client, &session_id, &request).await?;
+            let fallback = fallback_turn(app, client, session_id, request).await?;
             filing::parse_decision(&fallback)
         }
     }
@@ -259,7 +304,13 @@ pub async fn correct_filing_decision(
     decision_id: String,
     folder_id: String,
 ) -> Result<(), String> {
-    filing::correct_decision(&pool(&app)?, &decision_id, &folder_id).await?;
+    let pool = pool(&app)?;
+    let note_id = filing::decision_note(&pool, &decision_id).await?;
+    let was_in_vault = notes::in_vault(&pool, &note_id).await?;
+    filing::correct_decision(&pool, &decision_id, &folder_id).await?;
+    // A correction is a move like any other: into the vault it must leave
+    // nothing a model could reach (comment threads and their sessions).
+    super::notes::after_move(&app, &note_id, was_in_vault, &folder_id).await;
     let _ = app.emit("filing://changed", ());
     Ok(())
 }

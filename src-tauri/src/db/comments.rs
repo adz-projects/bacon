@@ -38,8 +38,11 @@ pub async fn create_thread(
     end: i64,
     quote: &str,
 ) -> Result<CommentThread, String> {
-    if quote.is_empty() || end <= start {
+    if quote.is_empty() || start < 0 || end <= start {
         return Err("Select some text to comment on".to_string());
+    }
+    if end - start != quote.len() as i64 {
+        return Err("The selection and its text do not match".to_string());
     }
     let thread = CommentThread {
         id: new_id("thread"),
@@ -148,6 +151,36 @@ pub async fn suggestions_for(
         .collect())
 }
 
+/// Every suggestion on a note's threads, grouped by thread (in creation
+/// order within each).
+pub async fn suggestions_for_note(
+    pool: &SqlitePool,
+    note_id: &str,
+) -> Result<std::collections::HashMap<String, Vec<Suggestion>>, String> {
+    let rows = sqlx::query_as::<_, (String, String, i64, i64, String, String)>(
+        "SELECT s.id, s.thread_id, s.range_start, s.range_end, s.replacement, s.status
+         FROM suggestions s JOIN comment_threads t ON t.id = s.thread_id
+         WHERE t.note_id = ? ORDER BY s.rowid",
+    )
+    .bind(note_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out: std::collections::HashMap<String, Vec<Suggestion>> =
+        std::collections::HashMap::new();
+    for r in rows {
+        out.entry(r.1.clone()).or_default().push(Suggestion {
+            id: r.0,
+            thread_id: r.1,
+            range_start: r.2,
+            range_end: r.3,
+            replacement: r.4,
+            status: r.5,
+        });
+    }
+    Ok(out)
+}
+
 pub async fn add_suggestion(
     pool: &SqlitePool,
     thread_id: &str,
@@ -213,14 +246,18 @@ pub fn refind_anchor(body: &str, quote: &str, hint: usize) -> Option<(usize, usi
     if quote.is_empty() {
         return None;
     }
-    if body.len() >= hint + quote.len() && body.get(hint..hint + quote.len()) == Some(quote) {
-        return Some((hint, hint + quote.len()));
+    // A bad stored hint (huge, or from a negative offset) degrades to the
+    // nearest-match search instead of overflowing.
+    if let Some(end) = hint.checked_add(quote.len()) {
+        if body.get(hint..end) == Some(quote) {
+            return Some((hint, end));
+        }
     }
     let mut best: Option<(usize, usize)> = None;
     let mut best_dist = usize::MAX;
     for (at, _) in body.match_indices(quote) {
         let dist = at.abs_diff(hint);
-        if dist < best_dist {
+        if best.is_none() || dist < best_dist {
             best_dist = dist;
             best = Some((at, at + quote.len()));
         }
@@ -237,7 +274,11 @@ pub async fn refind_all(pool: &SqlitePool, note_id: &str, body: &str) -> Result<
         if thread.status == "resolved" {
             continue;
         }
-        let found = refind_anchor(body, &thread.anchor_quote, thread.anchor_start as usize);
+        let found = refind_anchor(
+            body,
+            &thread.anchor_quote,
+            thread.anchor_start.max(0) as usize,
+        );
         match found {
             Some((start, end)) => {
                 sqlx::query(
@@ -285,7 +326,7 @@ pub async fn reopen_thread(pool: &SqlitePool, id: &str) -> Result<(), String> {
     match refind_anchor(
         &note.body_md,
         &thread.anchor_quote,
-        thread.anchor_start as usize,
+        thread.anchor_start.max(0) as usize,
     ) {
         Some((start, end)) => {
             sqlx::query(
@@ -403,27 +444,30 @@ pub async fn accept_suggestion(
     suggestion_id: &str,
 ) -> Result<super::notes::Note, String> {
     let suggestion = get_suggestion(pool, suggestion_id).await?;
-    if suggestion.status != "pending" {
+    let thread = get_thread(pool, &suggestion.thread_id).await?;
+    // One multi-step write to this note at a time: a second accept builds on
+    // the body this one writes, never on the same stale read.
+    let _guard = super::note_lock(&thread.note_id).await;
+    // Claimed atomically, so a double click (or two accepts racing) applies
+    // the edit once.
+    let claimed = sqlx::query(
+        "UPDATE suggestions SET status = 'accepted' WHERE id = ? AND status = 'pending'",
+    )
+    .bind(suggestion_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if claimed.rows_affected() == 0 {
         return Err("That suggestion was already handled".to_string());
     }
-    let thread = get_thread(pool, &suggestion.thread_id).await?;
-    let note = super::notes::get(pool, &thread.note_id).await?;
+    let applied = apply_suggestion(pool, &suggestion, &thread).await;
+    if applied.is_err() {
+        // Nothing reached the note: the suggestion is still there to accept.
+        let _ = set_suggestion_status(pool, suggestion_id, "pending").await;
+    }
+    let (updated, start, new_body) = applied?;
+    let note_id = updated.id.clone();
 
-    let (start, end) = refind_anchor(
-        &note.body_md,
-        &thread.anchor_quote,
-        thread.anchor_start as usize,
-    )
-    .ok_or("The anchored text no longer exists; the thread is detached")?;
-
-    super::versions::snapshot_if_changed(pool, &note.id, "suggestion").await?;
-    let mut new_body = String::with_capacity(note.body_md.len());
-    new_body.push_str(&note.body_md[..start]);
-    new_body.push_str(&suggestion.replacement);
-    new_body.push_str(&note.body_md[end..]);
-    let updated = super::notes::update(pool, &note.id, None, Some(&new_body)).await?;
-
-    set_suggestion_status(pool, suggestion_id, "accepted").await?;
     for sibling in suggestions_for(pool, &thread.id).await? {
         if sibling.status == "pending" {
             set_suggestion_status(pool, &sibling.id, "rejected").await?;
@@ -444,8 +488,33 @@ pub async fn accept_suggestion(
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
-    refind_all(pool, &note.id, &new_body).await?;
+    refind_all(pool, &note_id, &new_body).await?;
     Ok(updated)
+}
+
+/// The note half of accepting: snapshot, then the replacement at the
+/// re-found anchor. Returns the updated note, where the replacement starts,
+/// and the new body.
+async fn apply_suggestion(
+    pool: &SqlitePool,
+    suggestion: &Suggestion,
+    thread: &CommentThread,
+) -> Result<(super::notes::Note, usize, String), String> {
+    let note = super::notes::get(pool, &thread.note_id).await?;
+    let (start, end) = refind_anchor(
+        &note.body_md,
+        &thread.anchor_quote,
+        thread.anchor_start.max(0) as usize,
+    )
+    .ok_or("The anchored text no longer exists; the thread is detached")?;
+
+    super::versions::snapshot_if_changed(pool, &note.id, "suggestion").await?;
+    let mut new_body = String::with_capacity(note.body_md.len());
+    new_body.push_str(&note.body_md[..start]);
+    new_body.push_str(&suggestion.replacement);
+    new_body.push_str(&note.body_md[end..]);
+    let updated = super::notes::update(pool, &note.id, None, Some(&new_body)).await?;
+    Ok((updated, start, new_body))
 }
 
 pub async fn reject_suggestion(pool: &SqlitePool, suggestion_id: &str) -> Result<(), String> {
@@ -766,5 +835,31 @@ mod tests {
         assert_eq!(threads[0].id, thread.id);
         assert_eq!(threads[0].anchor_start, 7);
         assert_eq!(threads[0].status, "open");
+    }
+
+    #[tokio::test]
+    async fn a_thread_with_a_negative_or_mismatched_range_is_refused() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        assert!(create_thread(&pool, &note.id, -4, 0, "beta").await.is_err());
+        assert!(create_thread(&pool, &note.id, 0, 9, "beta").await.is_err());
+        assert_eq!(refind_anchor("beta", "beta", usize::MAX), Some((0, 4)));
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_is_applied_once() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let thread = create_thread(&pool, &note.id, 6, 10, "beta").await.unwrap();
+        let s = add_suggestion(&pool, &thread.id, 6, 10, "BETA")
+            .await
+            .unwrap();
+        accept_suggestion(&pool, &s.id).await.unwrap();
+        assert!(accept_suggestion(&pool, &s.id).await.is_err());
+        let body = notes::get(&pool, &note.id).await.unwrap().body_md;
+        assert_eq!(body, "alpha BETA gamma");
     }
 }

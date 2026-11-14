@@ -35,7 +35,7 @@ pub async fn folder_subtree(pool: &SqlitePool, folder_id: &str) -> Result<Vec<St
     let rows = sqlx::query_scalar::<_, String>(
         "WITH RECURSIVE subtree AS (
              SELECT id FROM folders WHERE id = ?
-             UNION ALL
+             UNION
              SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
          )
          SELECT id FROM subtree",
@@ -158,7 +158,7 @@ async fn run_keyword(
          JOIN chunks c ON c.rowid = chunks_fts.rowid
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
-         WHERE chunks_fts MATCH ?
+         WHERE chunks_fts MATCH ? AND (n.id IS NULL OR n.folder_id <> 'vault')
          ORDER BY rank
          LIMIT ?",
     )
@@ -209,25 +209,47 @@ pub async fn vector(
         .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
+    // Candidates are looked up in batches, best first, with the scope applied
+    // as each batch comes back — so a small folder in a large library still
+    // finds its in-scope hits instead of losing them to an early cut.
     let mut hits = Vec::new();
-    for (score, chunk_id) in scored.into_iter().take(limit * 4) {
-        let Some(row) = chunk_row(pool, &chunk_id).await? else {
-            continue;
-        };
-        if let Some(scope) = scope {
-            if !scope.contains(&row.folder_id) {
+    let batch = if scope.is_some() {
+        VECTOR_BATCH
+    } else {
+        limit * 4
+    };
+    for window in scored.chunks(batch.max(1)) {
+        let ids: Vec<String> = window.iter().map(|(_, id)| id.clone()).collect();
+        let mut rows = chunk_rows(pool, &ids).await?;
+        for (score, chunk_id) in window {
+            let Some(row) = rows.remove(chunk_id) else {
                 continue;
+            };
+            if let Some(scope) = scope {
+                if !scope.contains(&row.folder_id) {
+                    continue;
+                }
+            }
+            hits.push(SearchHit {
+                score: *score,
+                ..row
+            });
+            if hits.len() >= limit {
+                return Ok(hits);
             }
         }
-        hits.push(SearchHit { score, ..row });
-        if hits.len() >= limit {
+        if scope.is_none() {
             break;
         }
     }
     Ok(hits)
 }
 
-/// The first `limit` passages of one note or source, in reading order.
+/// How many vector candidates a scoped search looks up per query.
+const VECTOR_BATCH: usize = 256;
+
+/// The first `limit` passages of one note or source, in reading order (page
+/// first: a vision-read page's chunks carry their own ordinal scheme).
 pub async fn chunks_of_item(
     pool: &SqlitePool,
     item_id: &str,
@@ -235,60 +257,72 @@ pub async fn chunks_of_item(
 ) -> Result<Vec<SearchHit>, String> {
     let ids = sqlx::query_scalar::<_, String>(
         "SELECT id FROM chunks WHERE note_id = ?1 OR source_id = ?1
-         ORDER BY ordinal, page LIMIT ?2",
+         ORDER BY COALESCE(page, 0), ordinal LIMIT ?2",
     )
     .bind(item_id)
     .bind(limit as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for id in ids {
-        if let Some(hit) = chunk_row(pool, &id).await? {
-            out.push(hit);
+    let mut rows = chunk_rows(pool, &ids).await?;
+    Ok(ids.iter().filter_map(|id| rows.remove(id)).collect())
+}
+
+type ChunkRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<i64>,
+    String,
+    String,
+    String,
+);
+
+/// The rows for a set of chunk ids, in one query. Chunks of a vault note are
+/// never returned (they should not exist; this is the read-time backstop).
+pub(crate) async fn chunk_rows(
+    pool: &SqlitePool,
+    chunk_ids: &[String],
+) -> Result<std::collections::HashMap<String, SearchHit>, String> {
+    let mut out = std::collections::HashMap::with_capacity(chunk_ids.len());
+    for part in chunk_ids.chunks(500) {
+        if part.is_empty() {
+            continue;
+        }
+        let marks = vec!["?"; part.len()].join(", ");
+        let sql = format!(
+            "SELECT c.id, c.note_id, c.source_id, c.text, c.page, c.read_by,
+                    COALESCE(n.title, s.title, ''), COALESCE(n.folder_id, s.folder_id, '')
+             FROM chunks c
+             LEFT JOIN notes n ON n.id = c.note_id
+             LEFT JOIN sources s ON s.id = c.source_id
+             WHERE c.id IN ({marks}) AND (n.id IS NULL OR n.folder_id <> '{}')",
+            super::VAULT
+        );
+        let mut query = sqlx::query_as::<_, ChunkRow>(&sql);
+        for id in part {
+            query = query.bind(id);
+        }
+        let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        for (chunk_id, note_id, source_id, text, page, read_by, title, folder_id) in rows {
+            out.insert(
+                chunk_id.clone(),
+                SearchHit {
+                    chunk_id,
+                    note_id,
+                    source_id,
+                    title,
+                    folder_id,
+                    text,
+                    page,
+                    read_by,
+                    score: 0.0,
+                },
+            );
         }
     }
     Ok(out)
-}
-
-async fn chunk_row(pool: &SqlitePool, chunk_id: &str) -> Result<Option<SearchHit>, String> {
-    let row = sqlx::query_as::<
-        _,
-        (
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-            Option<i64>,
-            String,
-            String,
-            String,
-        ),
-    >(
-        "SELECT c.id, c.note_id, c.source_id, c.text, c.page, c.read_by,
-                COALESCE(n.title, s.title, ''), COALESCE(n.folder_id, s.folder_id, '')
-         FROM chunks c
-         LEFT JOIN notes n ON n.id = c.note_id
-         LEFT JOIN sources s ON s.id = c.source_id
-         WHERE c.id = ?",
-    )
-    .bind(chunk_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(row.map(
-        |(chunk_id, note_id, source_id, text, page, read_by, title, folder_id)| SearchHit {
-            chunk_id,
-            note_id,
-            source_id,
-            title,
-            folder_id,
-            text,
-            page,
-            read_by,
-            score: 0.0,
-        },
-    ))
 }
 
 /// Reciprocal rank fusion over the two ranked lists (k = 60). A chunk found

@@ -37,19 +37,26 @@ export default function SearchView() {
       setResponse(null);
       return;
     }
+    // An answer that arrives after the query changed (or the view closed)
+    // belongs to an old query: it is dropped, and does not clear `busy`.
+    let current = true;
     const timer = setTimeout(async () => {
       setBusy(true);
       setError(null);
       try {
         const folder = scoped ? selectedFolderId : null;
-        setResponse(await ipc.search(query.trim(), folder, 30));
+        const found = await ipc.search(query.trim(), folder, 30);
+        if (current) setResponse(found);
       } catch (e) {
-        setError(String(e));
+        if (current) setError(String(e));
       } finally {
-        setBusy(false);
+        if (current) setBusy(false);
       }
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [query, scoped, selectedFolderId]);
 
   const openHit = async (noteId: string | null, sourceId: string | null) => {

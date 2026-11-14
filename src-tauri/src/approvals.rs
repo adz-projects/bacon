@@ -33,7 +33,13 @@ const READ_TOOLS: &[&str] = &[
 
 /// Read tools that need no path argument: they operate on the plugin home,
 /// which Bacon scopes to its own data dir via `KITTY_PLUGIN_HOME`.
+///
+/// The `lean_doc_*` continuation tools address a document already in that
+/// cache by `document_id` — and only a read that passed this gate can have
+/// put it there.
 const PATHLESS_READ_TOOLS: &[&str] = &[
+    "lean_doc_read_chunk",
+    "lean_doc_search",
     "lean_cache_list",
     "lean_cache_view",
     "lean_scratchpad_get",
@@ -68,8 +74,24 @@ pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
                 "{tool_name} wants {path}, which is outside Bacon's data directory"
             ));
         }
+        if is_private_file(&path) {
+            return Decision::Deny(format!(
+                "{tool_name} wants {path}, which is Bacon's own database or settings"
+            ));
+        }
     }
     Decision::Allow
+}
+
+/// The database (which holds the vault in clear text when it is not
+/// encrypted) and the settings file sit inside the data directory, but no
+/// model may read them.
+fn is_private_file(path: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.starts_with("bacon.db") || name.starts_with("config.json")
 }
 
 /// Every path-like argument, including arrays of paths.
@@ -182,6 +204,27 @@ mod tests {
             decide("lean_file_read", &args, &dir),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn document_continuations_by_id_are_allowed() {
+        let dir = root();
+        let args = json!({ "document_id": "doc_abc", "offset": 40 });
+        assert_eq!(decide("lean_doc_read_chunk", &args, &dir), Decision::Allow);
+        let args = json!({ "document_id": "doc_abc", "query": "x" });
+        assert_eq!(decide("lean_doc_search", &args, &dir), Decision::Allow);
+    }
+
+    #[test]
+    fn the_database_and_settings_are_never_readable() {
+        let dir = root();
+        for name in ["bacon.db", "bacon.db-wal", "bacon.db-shm", "config.json"] {
+            let args = json!({ "path": dir.join(name).to_string_lossy() });
+            assert!(
+                matches!(decide("lean_file_read", &args, &dir), Decision::Deny(_)),
+                "{name} must be denied"
+            );
+        }
     }
 
     #[test]

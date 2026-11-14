@@ -94,30 +94,46 @@ pub async fn move_folder(
         return Err("The system folder cannot be moved".to_string());
     }
     super::refuse_vault(new_parent)?;
+    // Check and move in one IMMEDIATE transaction: two moves at once (A under
+    // B, B under A) must not both pass the check and make a cycle.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     if let Some(parent) = new_parent {
-        if parent == id || is_descendant(pool, parent, id).await? {
+        if parent == id || is_descendant(&mut tx, parent, id).await? {
             return Err("A folder cannot be moved inside itself".to_string());
         }
     }
     sqlx::query("UPDATE folders SET parent_id = ? WHERE id = ? AND is_system = 0")
         .bind(new_parent)
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
-/// Whether `candidate` sits below `ancestor` in the tree.
-async fn is_descendant(pool: &SqlitePool, candidate: &str, ancestor: &str) -> Result<bool, String> {
+/// Whether `candidate` sits below `ancestor` in the tree. Stops on a cycle
+/// (which should not exist) instead of walking it forever.
+async fn is_descendant(
+    conn: &mut sqlx::SqliteConnection,
+    candidate: &str,
+    ancestor: &str,
+) -> Result<bool, String> {
+    let mut seen = std::collections::HashSet::new();
     let mut current = Some(candidate.to_string());
     while let Some(id) = current {
         if id == ancestor {
             return Ok(true);
         }
+        if !seen.insert(id.clone()) {
+            return Ok(false);
+        }
         current = sqlx::query_scalar("SELECT parent_id FROM folders WHERE id = ?")
             .bind(&id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| e.to_string())?
             .flatten();
@@ -224,5 +240,24 @@ mod tests {
         let moved = notes::get(&pool, &note.id).await.unwrap();
         assert_eq!(moved.folder_id, TO_BE_FILED);
         assert_eq!(moved.placed_by, "default");
+    }
+
+    #[tokio::test]
+    async fn a_folder_cannot_be_moved_under_its_own_descendant() {
+        let pool = test_pool().await;
+        let a = create_folder(&pool, "A", None).await.unwrap();
+        let b = create_folder(&pool, "B", Some(&a.id)).await.unwrap();
+        assert!(move_folder(&pool, &a.id, Some(&b.id)).await.is_err());
+        // A cycle that somehow exists does not hang the subtree query.
+        sqlx::query("UPDATE folders SET parent_id = ? WHERE id = ?")
+            .bind(&b.id)
+            .bind(&a.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let subtree = crate::db::search::folder_subtree(&pool, &a.id)
+            .await
+            .unwrap();
+        assert_eq!(subtree.len(), 2);
     }
 }

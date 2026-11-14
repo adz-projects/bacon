@@ -6,6 +6,15 @@ export const TO_BE_FILED = 'to-be-filed';
 /** The vault: notes only, never read by a model, optionally encrypted. */
 export const VAULT = 'vault';
 
+/// The open editor's "save what is on screen now" hook. Typing is saved on a
+/// debounce; anything that leaves the note or rewrites it from outside must
+/// flush first, or the last keystrokes are lost.
+let editorFlush: (() => Promise<void>) | null = null;
+
+export function setEditorFlush(flush: (() => Promise<void>) | null) {
+  editorFlush = flush;
+}
+
 interface NotesState {
   folders: Folder[];
   notes: NoteSummary[];
@@ -39,6 +48,8 @@ interface NotesState {
   consumeReveal: () => { noteId: string; text: string } | null;
   consumeInsert: () => { noteId: string; text: string } | null;
   closeNote: () => Promise<void>;
+  /// Save the open editor's pending typing (no-op when there is none).
+  flushEditor: () => Promise<void>;
   openSource: (id: string) => Promise<void>;
   closeSource: () => void;
   deleteSource: (id: string) => Promise<void>;
@@ -143,6 +154,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   openNoteAtPassage: async (id, text) => {
     await get().openNote(id);
+    // The editor watches this, so it also works when the note was already open.
     set({ pendingReveal: { noteId: id, text } });
   },
 
@@ -158,7 +170,12 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     return insert;
   },
 
+  flushEditor: async () => {
+    if (editorFlush) await editorFlush().catch(() => {});
+  },
+
   closeNote: async () => {
+    await get().flushEditor();
     const { currentNote, dirty } = get();
     if (currentNote && dirty) {
       await ipc.snapshotNote(currentNote.id);
@@ -196,6 +213,9 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const note = get().currentNote;
     if (!note) return;
     const updated = await ipc.updateNote(note.id, title, bodyMd);
+    // Another note may have been opened while this save was in flight: its
+    // result belongs to the old note and must not replace the new one.
+    if (get().currentNote?.id !== note.id) return;
     set({ currentNote: updated, dirty: true });
   },
 
@@ -203,7 +223,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const { currentNote, dirty } = get();
     if (currentNote && dirty) {
       await ipc.snapshotNote(currentNote.id);
-      set({ dirty: false });
+      if (get().currentNote?.id === currentNote.id) set({ dirty: false });
       await get().refreshLists();
     }
   },
@@ -239,6 +259,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   cancelVaultMove: () => set({ pendingVaultMove: null }),
 
   moveNoteTo: async (id, folderId) => {
+    if (get().currentNote?.id === id) await get().flushEditor();
     const moved = await ipc.moveNote(id, folderId);
     if (get().currentNote?.id === id) set({ currentNote: moved });
     await get().refreshLists();
@@ -258,7 +279,8 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   refreshCurrentTags: async () => {
     const note = get().currentNote;
     if (!note) return;
-    set({ currentTags: await ipc.tagsForNote(note.id) });
+    const tags = await ipc.tagsForNote(note.id);
+    if (get().currentNote?.id === note.id) set({ currentTags: tags });
   },
 
   setCurrentTags: async (tagIds) => {

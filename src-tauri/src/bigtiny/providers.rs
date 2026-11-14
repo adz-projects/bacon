@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::bigtiny::client::ensure_client;
-use crate::config::providers::{get_secret_async, ProviderProfile};
+use crate::config::providers::{get_secret_checked, ProviderProfile};
 use crate::state::AppState;
 
 /// Map a card onto BigTiny's `(provider_type, base_url)` pair. The engine's
@@ -40,10 +40,22 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
         let cfg = state.config.lock().unwrap();
         (cfg.providers.clone(), cfg.active_provider_id.clone())
     };
+    // Keys are read in parallel (each is a blocking Credential Manager
+    // round-trip). A read that FAILED is not "no key": that card's PATCH
+    // leaves the engine's stored key alone instead of clearing it.
+    let keys =
+        futures_util::future::join_all(profiles.iter().map(|p| get_secret_checked(&p.id))).await;
     let mut cards = Vec::with_capacity(profiles.len());
-    for (rank, profile) in profiles.iter().enumerate() {
-        let api_key = get_secret_async(&profile.id).await;
-        let mut card = provider_body(profile, api_key);
+    for (rank, (profile, key)) in profiles.iter().zip(keys).enumerate() {
+        let mut card = match key {
+            Ok(api_key) => provider_body(profile, api_key),
+            Err(e) => {
+                tracing::warn!("could not read the key for provider {}: {e}", profile.id);
+                let mut card = provider_body(profile, None);
+                card.key_known = false;
+                card
+            }
+        };
         // The engine's own tie-breaker (when nothing pins a provider) follows
         // the ranking too: lower is preferred.
         card.priority = rank as i64 + 1;
@@ -61,6 +73,9 @@ pub(crate) struct ProviderCard {
     pub base_url: String,
     pub config: Value,
     pub api_key: Option<String>,
+    /// False when the key could not be read: the engine's stored key is then
+    /// left untouched rather than cleared.
+    pub key_known: bool,
     /// Rank, 1 = first. The engine's `fallback_priority`.
     pub priority: i64,
 }
@@ -94,6 +109,7 @@ pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) 
         base_url,
         config,
         api_key,
+        key_known: true,
         priority: 1,
     }
 }
@@ -109,8 +125,6 @@ pub(crate) async fn sync_cards(
             tracing::warn!("could not remove provider {stale} from the engine: {e}");
         }
     }
-    // The default was just (re)set; the failover walk re-selects as needed.
-    super::failover::forget_selection();
     if let Some(id) = default_id.filter(|id| cards.iter().any(|c| c.id == *id)) {
         set_app_default(client, id).await;
     }
@@ -129,8 +143,8 @@ async fn upsert_rows(
         .unwrap_or_default();
     let row_of = |id: &str| rows.iter().find(|r| r["id"].as_str() == Some(id));
 
-    let mut first_error: Option<String> = None;
-    for card in cards {
+    // Each card is its own row: they are synced side by side.
+    let results = futures_util::future::join_all(cards.iter().map(|card| async move {
         let result = match row_of(&card.id) {
             // The wire type cannot be changed in place; replace the row.
             Some(row) if row["provider_type"].as_str() != Some(card.provider_type.as_str()) => {
@@ -140,15 +154,17 @@ async fn upsert_rows(
                 }
             }
             Some(_) => {
-                let body = json!({
+                let mut body = json!({
                     "name": card.name,
                     "base_url": card.base_url,
                     "config": card.config,
                     "fallback_priority": card.priority,
-                    // Explicit null when there is no key: an omitted api_key
-                    // means "leave the stored one alone".
-                    "api_key": card.api_key,
                 });
+                // Explicit null when there is confirmed to be no key; omitted
+                // (leave the stored one alone) when the key could not be read.
+                if card.key_known {
+                    body["api_key"] = json!(card.api_key);
+                }
                 client
                     .patch_json(&format!("/api/providers/{}", card.id), &body)
                     .await
@@ -156,11 +172,13 @@ async fn upsert_rows(
             }
             None => create_row(client, card).await,
         };
-        if let Err(e) = result {
+        if let Err(e) = &result {
             tracing::warn!("could not sync provider {} to the engine: {e}", card.id);
-            first_error.get_or_insert(e);
         }
-    }
+        result
+    }))
+    .await;
+    let first_error = results.into_iter().find_map(Result::err);
     Ok((rows, first_error.map_or(Ok(()), Err)))
 }
 

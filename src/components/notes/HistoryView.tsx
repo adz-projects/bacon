@@ -67,6 +67,8 @@ export default function HistoryView() {
   const restore = async () => {
     if (!selected) return;
     try {
+      // Unsaved typing is part of "the current state" the restore preserves.
+      await useNotesStore.getState().flushEditor();
       await ipc.restoreVersion(note.id, selected.id);
       const fresh = await ipc.getNote(note.id);
       useNotesStore.setState({ currentNote: fresh, dirty: false });

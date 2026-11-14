@@ -133,6 +133,19 @@ pub async fn list(
         .collect())
 }
 
+/// Every note in one folder, in full (opened, for an encrypted vault), in one
+/// query. Newest first, like `list`.
+pub async fn list_full(pool: &SqlitePool, folder_id: &str) -> Result<Vec<Note>, String> {
+    let rows = sqlx::query_as::<_, NoteRow>(&format!(
+        "{SELECT} WHERE folder_id = ? ORDER BY updated_at DESC"
+    ))
+    .bind(folder_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    rows.into_iter().map(from_row).collect()
+}
+
 /// A new note lands in `To Be Filed` with `placed_by = 'default'` unless the
 /// user creates it inside a specific folder.
 pub async fn create_note(
@@ -224,7 +237,20 @@ pub async fn update(
     title: Option<&str>,
     body_md: Option<&str>,
 ) -> Result<Note, String> {
-    let current = get(pool, id).await?;
+    // Read and write in one IMMEDIATE transaction: the bacon-mcp process
+    // appends to notes too, and a read-modify-write split across two
+    // transactions loses whichever write lands first.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let row = sqlx::query_as::<_, NoteRow>(&format!("{SELECT} WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "That note does not exist".to_string())?;
+    let current = from_row(row)?;
     let title = title.unwrap_or(&current.title);
     let body = body_md.unwrap_or(&current.body_md);
     let (stored_title, stored_body) = if current.encrypted {
@@ -237,9 +263,10 @@ pub async fn update(
         .bind(stored_body)
         .bind(now())
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     get(pool, id).await
 }
 

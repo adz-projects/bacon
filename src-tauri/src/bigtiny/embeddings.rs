@@ -82,16 +82,50 @@ pub async fn embed_texts(
 
 /// Embed everything that lacks a vector for the engine's current model.
 /// One sweep at a time; safe to trigger from saves, imports and attach.
+///
+/// A trigger that arrives while a sweep runs is not dropped: it asks for one
+/// more pass, so chunks written near the end of a sweep are still embedded.
+/// A sweep that fails is retried once after a pause.
 pub fn spawn_index_sweep(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.indexing.swap(true, Ordering::SeqCst) {
+        SWEEP_REQUESTED.store(true, Ordering::SeqCst);
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = run_sweep(&app).await;
-        let state = app.state::<AppState>();
-        state.indexing.store(false, Ordering::SeqCst);
+        let failed = loop {
+            SWEEP_REQUESTED.store(false, Ordering::SeqCst);
+            let result = run_sweep(&app).await;
+            let failed = result.is_err();
+            emit_done(&app, result);
+            if failed || !SWEEP_REQUESTED.load(Ordering::SeqCst) {
+                break failed;
+            }
+        };
+        app.state::<AppState>()
+            .indexing
+            .store(false, Ordering::SeqCst);
+        if SWEEP_REQUESTED.swap(false, Ordering::SeqCst) {
+            // Asked for between the last pass and the flag clearing.
+            spawn_index_sweep(&app);
+        } else if failed && !RETRIED.swap(true, Ordering::SeqCst) {
+            tokio::time::sleep(RETRY_AFTER).await;
+            spawn_index_sweep(&app);
+        } else if !failed {
+            RETRIED.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+/// A trigger arrived while a sweep was running.
+static SWEEP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The last failure has already been retried once.
+static RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn emit_done(app: &AppHandle, result: Result<Option<Value>, String>) {
+    {
         match result {
             Ok(Some(summary)) => {
                 let _ = app.emit("index://done", summary);
@@ -110,7 +144,7 @@ pub fn spawn_index_sweep(app: &AppHandle) {
                 );
             }
         }
-    });
+    }
 }
 
 /// Returns the embedded count + model, or `None` when embeddings are

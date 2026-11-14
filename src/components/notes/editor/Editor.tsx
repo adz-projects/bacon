@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, type Text } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, dropCursor } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   applyStyleToLine,
-  styleAtLine,
+  fenceBlockAt,
+  styleAtLineOf,
   TABLE_SKELETON,
+  unfenceChanges,
   toggleListPrefix,
   type BlockStyle,
   type InlineMark,
@@ -98,6 +100,11 @@ interface EditorProps {
   onThreadClick?: (threadId: string) => void;
 }
 
+/** The block style at a 0-based line, reading only the lines up to it. */
+function docStyleAt(doc: Text, lineIndex: number): BlockStyle {
+  return styleAtLineOf(doc.lines, (i) => doc.line(i + 1).text, lineIndex);
+}
+
 export default function Editor({
   noteId,
   body,
@@ -184,7 +191,7 @@ export default function Editor({
 
     const reportStyle = (view: EditorView) => {
       const line = view.state.doc.lineAt(view.state.selection.main.head);
-      callbacks.current.onStyleChange(styleAtLine(view.state.doc.toString(), line.number - 1));
+      callbacks.current.onStyleChange(docStyleAt(view.state.doc, line.number - 1));
     };
 
     const reportMarks = (view: EditorView) => {
@@ -322,28 +329,23 @@ export default function Editor({
       },
       currentStyle: () => {
         const line = view.state.doc.lineAt(view.state.selection.main.head);
-        return styleAtLine(view.state.doc.toString(), line.number - 1);
+        return docStyleAt(view.state.doc, line.number - 1);
       },
       applyStyle: (style) => {
         const { first, last, lines } = selectedLines(view);
         if (style.kind === 'code') {
-          const current = styleAtLine(view.state.doc.toString(), first - 1);
-          if (current.kind === 'code') {
-            const doc = view.state.doc;
-            let open = first;
-            while (open > 1 && !/^(```|~~~)/.test(doc.line(open).text)) open -= 1;
-            let close = last;
-            while (close < doc.lines && !/^(```|~~~)/.test(doc.line(close).text)) close += 1;
-            const changes = [];
-            if (/^(```|~~~)/.test(doc.line(open).text)) {
-              changes.push({ from: doc.line(open).from, to: doc.line(open).to + 1 });
-            }
-            if (close <= doc.lines && /^(```|~~~)/.test(doc.line(close).text)) {
-              const closeLine = doc.line(close);
-              const from = closeLine.from > 0 ? closeLine.from - 1 : closeLine.from;
-              changes.push({ from, to: closeLine.to });
-            }
-            view.dispatch({ changes });
+          const doc = view.state.doc;
+          const lineAt = (i: number) => doc.line(i + 1).text;
+          const block = fenceBlockAt(doc.lines, lineAt, first - 1);
+          if (block) {
+            view.dispatch({
+              changes: unfenceChanges(
+                block,
+                doc.lines,
+                (i) => doc.line(i + 1).from,
+                (i) => doc.line(i + 1).to
+              ),
+            });
           } else {
             const from = view.state.doc.line(first).from;
             const to = view.state.doc.line(last).to;

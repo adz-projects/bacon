@@ -61,7 +61,7 @@ pub async fn upsert_provider(
         profile.created_at = crate::db::now();
     }
     match secret.as_deref() {
-        Some("") => providers::delete_secret(&profile.id),
+        Some("") => providers::delete_secret_async(&profile.id).await,
         Some(key) => set_secret_async(&profile.id, key).await?,
         None => {}
     }
@@ -128,7 +128,7 @@ pub async fn duplicate_provider(app: AppHandle, id: String) -> Result<ProviderVi
 
 #[tauri::command]
 pub async fn delete_provider(app: AppHandle, id: String) -> Result<(), String> {
-    providers::delete_secret(&id);
+    providers::delete_secret_async(&id).await;
     let state = app.state::<AppState>();
     let cfg = {
         let mut cfg = state.config.lock().unwrap();

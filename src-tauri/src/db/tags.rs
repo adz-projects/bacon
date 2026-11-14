@@ -39,23 +39,38 @@ pub async fn create_tag(pool: &SqlitePool, name: &str) -> Result<Tag, String> {
     if let Some((id, name)) = existing {
         return Ok(Tag { id, name });
     }
-    let tag = Tag {
-        id: new_id("tag"),
-        name: name.to_string(),
-    };
-    sqlx::query("INSERT INTO tags (id, name) VALUES (?, ?)")
-        .bind(&tag.id)
-        .bind(&tag.name)
+    // Two creates of "Research" / "research" at once: the NOCASE unique index
+    // keeps one, and both callers get it back.
+    sqlx::query("INSERT INTO tags (id, name) VALUES (?, ?) ON CONFLICT DO NOTHING")
+        .bind(new_id("tag"))
+        .bind(name)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(tag)
+    let (id, name) = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Tag { id, name })
 }
 
 pub async fn rename(pool: &SqlitePool, id: &str, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("A tag needs a name".to_string());
+    }
+    let taken: Option<String> =
+        sqlx::query_scalar("SELECT id FROM tags WHERE name = ? COLLATE NOCASE AND id <> ?")
+            .bind(name)
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if taken.is_some() {
+        return Err(format!("There is already a tag called “{name}”"));
     }
     sqlx::query("UPDATE tags SET name = ? WHERE id = ?")
         .bind(name)
@@ -123,6 +138,28 @@ pub async fn set_note_tags(
 /// Merge tags onto a note without touching the ones already there (the
 /// model's additions must never replace the user's). `added_by` records who
 /// attached them, which is what filing-undo keys on.
+/// The tag names of every note in a folder, by note id (A–Z within a note).
+pub async fn names_by_note_in_folder(
+    pool: &SqlitePool,
+    folder_id: &str,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT nt.note_id, t.name FROM note_tags nt
+         JOIN tags t ON t.id = nt.tag_id
+         JOIN notes n ON n.id = nt.note_id
+         WHERE n.folder_id = ? ORDER BY t.name COLLATE NOCASE",
+    )
+    .bind(folder_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (note_id, name) in rows {
+        out.entry(note_id).or_default().push(name);
+    }
+    Ok(out)
+}
+
 pub async fn add_note_tags(
     pool: &SqlitePool,
     note_id: &str,
@@ -211,5 +248,18 @@ mod tests {
             .unwrap();
         delete(&pool, &tag.id).await.unwrap();
         assert!(for_note(&pool, &note.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tag_names_are_one_tag_whatever_the_case() {
+        let pool = test_pool().await;
+        let a = create_tag(&pool, "Research").await.unwrap();
+        let b = create_tag(&pool, "research").await.unwrap();
+        assert_eq!(a.id, b.id);
+        let other = create_tag(&pool, "Other").await.unwrap();
+        assert!(rename(&pool, &other.id, "RESEARCH").await.is_err());
+        // A case-only rename of the tag itself is fine.
+        rename(&pool, &a.id, "RESEARCH").await.unwrap();
+        assert_eq!(list(&pool).await.unwrap().len(), 2);
     }
 }

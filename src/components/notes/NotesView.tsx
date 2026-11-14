@@ -6,7 +6,7 @@ import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
 import type { ThreadView } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
-import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
@@ -157,6 +157,7 @@ function NoteEditorView() {
   const deleteCurrent = useNotesStore((s) => s.deleteCurrent);
   const openSource = useNotesStore((s) => s.openSource);
   const pendingInsert = useNotesStore((s) => s.pendingInsert);
+  const pendingReveal = useNotesStore((s) => s.pendingReveal);
 
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body_md);
@@ -165,6 +166,7 @@ function NoteEditorView() {
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
   const [topPos, setTopPos] = useState(0);
   const headings = useMemo(() => extractHeadings(body), [body]);
+  const words = useMemo(() => wordCount(body), [body]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -227,6 +229,20 @@ function NoteEditorView() {
     await syncAnchors();
   }, [saveCurrent, syncAnchors]);
 
+  // Leaving the note (or rewriting it from outside) saves what is on screen
+  // first: the debounced save below may not have run yet.
+  useEffect(() => {
+    const flush = async () => {
+      const stored = useNotesStore.getState().currentNote;
+      if (stored?.id !== note.id) return;
+      const { title: t, body: b } = latest.current;
+      if (t !== stored.title || b !== stored.body_md) await saveCurrent(t, b);
+      await syncAnchors();
+    };
+    setEditorFlush(flush);
+    return () => setEditorFlush(null);
+  }, [note.id, saveCurrent, syncAnchors]);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void (async () => {
@@ -261,13 +277,16 @@ function NoteEditorView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.title, note.body_md]);
 
+  // A citation into this note: on mount, or while it is already open.
   useEffect(() => {
-    const reveal = useNotesStore.getState().consumeReveal();
-    if (reveal && reveal.noteId === note.id) {
-      // Wait a frame so the editor view exists before scrolling.
-      requestAnimationFrame(() => controllerRef.current?.revealText(reveal.text));
+    if (pendingReveal && pendingReveal.noteId === note.id) {
+      const reveal = useNotesStore.getState().consumeReveal();
+      if (reveal) {
+        // Wait a frame so the editor view exists before scrolling.
+        requestAnimationFrame(() => controllerRef.current?.revealText(reveal.text));
+      }
     }
-  }, [note.id]);
+  }, [pendingReveal, note.id]);
 
   // A file dropped onto this note imports a source and hands us a reference
   // to insert at the cursor once the editor is ready.
@@ -395,7 +414,7 @@ function NoteEditorView() {
         controllerRef={controllerRef}
         style={style}
         marks={marks}
-        words={wordCount(body)}
+        words={words}
         onFocusTitle={() => titleRef.current?.focus()}
         onComment={() => void startComment()}
         canComment={note.folder_id !== VAULT}

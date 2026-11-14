@@ -54,8 +54,11 @@ export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
     if (!draft || !draft.alt.trim()) return;
     const alt = draft.alt.trim().replace(/[[\]]/g, '');
     const re = new RegExp(`!\\[[^\\]]*\\]\\(${escapeRegex(src)}\\)`);
-    const newBody = note.body_md.replace(re, `![${alt}](${src})`);
     try {
+      // Rewrite the body as it is on screen, not as it was when this opened.
+      await useNotesStore.getState().flushEditor();
+      const fresh = await ipc.getNote(note.id);
+      const newBody = fresh.body_md.replace(re, `![${alt}](${src})`);
       const updated = await ipc.updateNote(note.id, null, newBody);
       useNotesStore.setState({ currentNote: updated, dirty: false });
       setAlts((prev) => {

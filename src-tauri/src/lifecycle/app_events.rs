@@ -20,6 +20,8 @@ use crate::state::AppState;
 /// Three missed keepalives (the engine sends one every 15s).
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long the event stream's response headers may take.
+const CONNECT_LIMIT: Duration = Duration::from_secs(15);
 
 /// Start the listener, once per process. Safe to call on every attach.
 pub fn ensure_running(app: &AppHandle) {
@@ -43,11 +45,18 @@ pub fn ensure_running(app: &AppHandle) {
 
 async fn listen_once(app: &AppHandle) -> Result<(), String> {
     let client = crate::bigtiny::client::ensure_client(app)?;
-    let resp = client
-        .request_stream(reqwest::Method::GET, "/api/apps/me/events")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    // Bounded: a daemon that accepts the connection but never sends headers
+    // would otherwise park this task forever, and the reconnect loop (and
+    // with it every approval) would never run again.
+    let resp = tokio::time::timeout(
+        CONNECT_LIMIT,
+        client
+            .request_stream(reqwest::Method::GET, "/api/apps/me/events")
+            .send(),
+    )
+    .await
+    .map_err(|_| "the engine did not answer the event stream request".to_string())?
+    .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("the engine answered {}", resp.status()));
     }
@@ -147,6 +156,24 @@ async fn on_pause(
         Decision::Deny(reason) => ("reject", Some(reason.clone())),
     };
     let outcome = approve(app, &session_id, &action_id, wire).await;
+    if outcome.is_ok() {
+        // Remembered until the engine reports it resolved, so a redelivered
+        // pause (a lagged resync, a reconnect) is not answered twice. A failed
+        // answer is not remembered: a redelivery retries it.
+        app.state::<AppState>()
+            .pending_approvals
+            .lock()
+            .unwrap()
+            .insert(
+                action_id.clone(),
+                crate::state::PendingApproval {
+                    action_id: action_id.clone(),
+                    session_id: session_id.clone(),
+                    tool_name: tool_name.clone(),
+                    tool_args: tool_args.clone(),
+                },
+            );
+    }
     let _ = app.emit(
         "approval://decided",
         json!({

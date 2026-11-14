@@ -108,6 +108,15 @@ pub fn delete_secret(id: &str) {
     }
 }
 
+/// `delete_secret` off the async runtime's worker thread (Credential Manager
+/// IPC; on Android a plugin call that must come from a blocking context).
+pub async fn delete_secret_async(id: &str) {
+    let id = id.to_string();
+    if let Err(e) = tokio::task::spawn_blocking(move || delete_secret(&id)).await {
+        tracing::warn!("keyring delete task panicked: {e}");
+    }
+}
+
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;

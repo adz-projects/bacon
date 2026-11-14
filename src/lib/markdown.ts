@@ -13,10 +13,23 @@ const FENCE_RE = /^(```|~~~)/;
 
 export function styleAtLine(text: string, lineIndex: number): BlockStyle {
   const lines = text.split('\n');
+  return styleAtLineOf(lines.length, (i) => lines[i], lineIndex);
+}
+
+/**
+ * `styleAtLine` over a line accessor (0-based), so an editor can ask without
+ * turning the whole document into one string: only the lines up to
+ * `lineIndex` are read.
+ */
+export function styleAtLineOf(
+  lineCount: number,
+  lineAt: (index: number) => string,
+  lineIndex: number
+): BlockStyle {
   let inFence = false;
   let fenceMarker = '';
-  for (let i = 0; i <= lineIndex && i < lines.length; i++) {
-    const line = lines[i];
+  for (let i = 0; i <= lineIndex && i < lineCount; i++) {
+    const line = lineAt(i);
     const fence = line.match(FENCE_RE);
     if (fence) {
       if (!inFence) {
@@ -39,6 +52,69 @@ export function styleAtLine(text: string, lineIndex: number): BlockStyle {
     }
   }
   return { kind: 'body' };
+}
+
+/**
+ * The fenced code block containing line `lineIndex` (0-based, the fence lines
+ * themselves included): the opening fence's index and the closing fence's,
+ * or `null` for a block left open to the end. `null` when the line is not in
+ * a fenced block. Fences are paired from the top, so a cursor on a closing
+ * fence finds its own block.
+ */
+export function fenceBlockAt(
+  lineCount: number,
+  lineAt: (index: number) => string,
+  lineIndex: number
+): { open: number; close: number | null } | null {
+  let open = -1;
+  let fenceMarker = '';
+  for (let i = 0; i < lineCount; i++) {
+    const fence = lineAt(i).match(FENCE_RE);
+    if (!fence) continue;
+    if (open < 0) {
+      if (i > lineIndex) return null;
+      open = i;
+      fenceMarker = fence[1];
+    } else if (lineAt(i).startsWith(fenceMarker)) {
+      if (lineIndex >= open && lineIndex <= i) return { open, close: i };
+      open = -1;
+    }
+  }
+  return open >= 0 && lineIndex >= open ? { open, close: null } : null;
+}
+
+/**
+ * The edits that remove a fenced block's fence lines (the code stays), as
+ * document character ranges. `lineStart(i)`/`lineEnd(i)` are line `i`'s
+ * (0-based) start and end offsets, excluding the newline. Ranges never
+ * overlap and never run past the document.
+ */
+export function unfenceChanges(
+  block: { open: number; close: number | null },
+  lineCount: number,
+  lineStart: (index: number) => number,
+  lineEnd: (index: number) => number
+): { from: number; to: number }[] {
+  const { open, close } = block;
+  const removeLine = (i: number) =>
+    // The line and the newline after it; the last line takes the one before.
+    i + 1 < lineCount
+      ? { from: lineStart(i), to: lineStart(i + 1) }
+      : { from: i > 0 ? lineEnd(i - 1) : lineStart(i), to: lineEnd(i) };
+  if (close === null) return [removeLine(open)];
+  if (close === open + 1) {
+    // An empty block: both fences go in one range.
+    return [
+      close + 1 < lineCount
+        ? { from: lineStart(open), to: lineStart(close + 1) }
+        : { from: open > 0 ? lineEnd(open - 1) : lineStart(open), to: lineEnd(close) },
+    ];
+  }
+  // Opening fence with its newline; closing fence with the newline before it.
+  return [
+    { from: lineStart(open), to: lineStart(open + 1) },
+    { from: lineEnd(close - 1), to: lineEnd(close) },
+  ];
 }
 
 export function stripBlockPrefix(line: string): string {

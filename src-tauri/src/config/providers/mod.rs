@@ -8,7 +8,7 @@ mod keyring;
 mod network;
 
 pub use connection::{discover_models, test_connection, test_connection_with_key};
-pub use keyring::{delete_secret, get_secret_async, get_secret_checked, set_secret_async};
+pub use keyring::{delete_secret_async, get_secret_async, get_secret_checked, set_secret_async};
 pub use network::{is_hosted_endpoint, network_tier_for, NetworkTier};
 
 use serde::{Deserialize, Serialize};

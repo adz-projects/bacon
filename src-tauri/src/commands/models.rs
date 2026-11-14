@@ -149,29 +149,30 @@ async fn run_download(app: AppHandle, spec: download::DownloadSpec, id: String) 
         let mut downloads = state.downloads.lock().unwrap();
         downloads.remove(&id)
     };
-    let cancel = finished.map(|d| d.cancel);
+    // The entry is gone from the map, so the final progress is emitted from
+    // the removed entry itself (emit_progress would find nothing to update).
+    let Some(mut finished) = finished else {
+        return;
+    };
     match result {
         Ok(path) => {
-            emit_progress(&app, &id, |p| {
-                p.done = true;
-                p.error = None;
-            });
+            finished.progress.done = true;
+            finished.progress.error = None;
+            let _ = app.emit("models://progress", finished.progress.clone());
             let _ = app.emit(
                 "models://ready",
                 serde_json::json!({ "path": path.to_string_lossy() }),
             );
         }
         Err(e) => {
-            let cancelled = cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false);
-            let message = if cancelled {
+            let message = if finished.cancel.load(Ordering::SeqCst) {
                 "The download was cancelled; its fragment is kept for resuming".to_string()
             } else {
                 e.to_string()
             };
-            emit_progress(&app, &id, |p| {
-                p.done = true;
-                p.error = Some(message);
-            });
+            finished.progress.done = true;
+            finished.progress.error = Some(message);
+            let _ = app.emit("models://progress", finished.progress.clone());
         }
     }
 }
@@ -262,7 +263,14 @@ async fn stream_to_file(
         }
     };
     download::append_stream(&part, offset, resp.bytes_stream(), &mut on_progress, cancel).await?;
-    let path = download::verify_and_finalize(dir, &spec.file, spec.sha256.as_deref())?;
+    // Hashing the whole model file is seconds of CPU and disk: off the async
+    // runtime.
+    let (owned_dir, file, sha) = (dir.to_path_buf(), spec.file.clone(), spec.sha256.clone());
+    let path = tokio::task::spawn_blocking(move || {
+        download::verify_and_finalize(&owned_dir, &file, sha.as_deref())
+    })
+    .await
+    .map_err(|e| download::DownloadError::Transport(format!("verify task panicked: {e}")))??;
     emit_progress(app, id, |p| {
         p.received = std::fs::metadata(&path)
             .map(|m| m.len())

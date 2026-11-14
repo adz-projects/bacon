@@ -78,6 +78,15 @@ pub async fn create_session(client: &BigTinyClient, name: &str) -> Result<String
         .ok_or_else(|| "the engine did not return a session id".to_string())
 }
 
+/// Remove a single-use session (vision, alt text, filing) once its outcome
+/// has been read: the shared daemon would otherwise keep its transcript —
+/// image blocks included — forever. Best effort.
+pub async fn delete_session(client: &BigTinyClient, session_id: &str) {
+    if let Err(e) = client.delete(&format!("/api/chat/{session_id}")).await {
+        tracing::debug!("could not remove engine session {session_id}: {e}");
+    }
+}
+
 /// The request body of a turn that carries images (vision reading). `images`
 /// is `(mime, base64)` pairs; the engine wants raw base64 plus a mime type per
 /// image.
@@ -130,7 +139,18 @@ pub async fn stream_send(
             Ok(sent) => sent,
             Err(_) => return Ok(stalled(limit)),
         },
-        None => request.await,
+        // The last candidate has no first-text budget, but a daemon that
+        // accepted the connection and never answers must not hang the turn
+        // forever: the response headers get the same bound as stream silence.
+        None => match tokio::time::timeout(IDLE_LIMIT, request).await {
+            Ok(sent) => sent,
+            Err(_) => {
+                return Err(format!(
+                    "the engine did not answer within {} seconds",
+                    IDLE_LIMIT.as_secs()
+                ))
+            }
+        },
     };
     let resp = sent.map_err(|e| format!("could not reach the engine: {e}"))?;
     let status = resp.status();

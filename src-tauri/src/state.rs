@@ -38,8 +38,8 @@ pub struct DaemonHandle {
 
 /// A tool call the engine paused for approval. In v1 the gate answers every
 /// pause automatically (allow read-only inside Bacon's data dir, deny the
-/// rest); the map exists so a re-sync can dedupe and a later phase can put
-/// decisions in front of the user.
+/// rest); the map holds the pauses already answered (until the engine reports
+/// them resolved) so a re-sync or reconnect does not answer one twice.
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingApproval {
     pub action_id: String,

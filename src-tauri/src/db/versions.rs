@@ -155,6 +155,7 @@ pub async fn restore(
     if version.note_id != note_id {
         return Err("That version belongs to a different note".to_string());
     }
+    let _guard = super::note_lock(note_id).await;
     snapshot_if_changed(pool, note_id, "restore").await?;
     let note =
         super::notes::update(pool, note_id, Some(&version.title), Some(&version.body_md)).await?;
@@ -219,15 +220,27 @@ pub async fn thin(
         }
     }
 
+    // One transaction, batched: one commit instead of one per row, and a
+    // crash cannot leave the thinning half done.
+    if drop.is_empty() {
+        return Ok(0);
+    }
     let mut removed = 0u64;
-    for id in drop {
-        removed += sqlx::query("DELETE FROM note_versions WHERE id = ?")
-            .bind(&id)
-            .execute(pool)
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    for batch in drop.chunks(500) {
+        let marks = vec!["?"; batch.len()].join(", ");
+        let sql = format!("DELETE FROM note_versions WHERE id IN ({marks})");
+        let mut query = sqlx::query(&sql);
+        for id in batch {
+            query = query.bind(id);
+        }
+        removed += query
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?
             .rows_affected();
     }
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(removed)
 }
 

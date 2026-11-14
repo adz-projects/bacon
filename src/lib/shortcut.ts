@@ -23,7 +23,7 @@ const KEY_NAMES = new Set([
 
 /** A single character, a function key, or one of the named keys. */
 function isKeyName(key: string): boolean {
-  return [...key].length === 1 || /^f([1-9]|1d|2[0-4])$/.test(key) || KEY_NAMES.has(key);
+  return [...key].length === 1 || /^f([1-9]|1[0-9]|2[0-4])$/.test(key) || KEY_NAMES.has(key);
 }
 
 /** Parse a config string like "Ctrl+K" or "Ctrl+Shift+K". Cmd maps to ctrl

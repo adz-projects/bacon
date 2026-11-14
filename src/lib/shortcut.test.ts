@@ -19,6 +19,13 @@ describe('parseShortcut', () => {
     expect(parseShortcut('Cmd+K')?.ctrl).toBe(true);
   });
 
+  it('parses every function key F1–F24', () => {
+    for (const n of [1, 9, 10, 12, 15, 19, 20, 24]) {
+      expect(parseShortcut(`Ctrl+F${n}`)?.key).toBe(`f${n}`);
+    }
+    expect(parseShortcut('Ctrl+F25')).toBeNull();
+  });
+
   it('rejects modifier-only specs', () => {
     expect(parseShortcut('Ctrl+')).toBeNull();
     expect(parseShortcut('')).toBeNull();

@@ -2,8 +2,10 @@
 //! the first, and when it fails or stays silent for too long, to the second,
 //! and so on. The engine's own failover is daemon-wide and off, and Bacon must
 //! not reconfigure a shared daemon, so the walk down the ranking happens here:
-//! before each attempt Bacon points *its own* app default at the candidate
-//! (`PATCH /api/apps/me`) — never another app's rows.
+//! before each attempt Bacon pins the candidate on the turn's own session
+//! (`PATCH /api/chat/{id}/config`, which the engine prefers over the app
+//! default) — never another app's rows, and never a setting that a concurrent
+//! turn (ask, comments, vision, filing) could see change under it.
 //!
 //! Only a turn that produced nothing is retried. Once text has reached the
 //! screen the answer stands (a second provider would repeat it).
@@ -30,9 +32,6 @@ use crate::state::AppState;
 const COOLDOWN: Duration = Duration::from_secs(90);
 
 static COOLED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
-/// The provider Bacon last made the engine's default, so a run of turns on the
-/// same one is not a run of PATCHes.
-static POINTED_AT: Mutex<Option<String>> = Mutex::new(None);
 
 fn cooled_now() -> HashSet<String> {
     let mut guard = COOLED.lock().unwrap_or_else(|p| p.into_inner());
@@ -148,44 +147,43 @@ async fn candidates(app: &AppHandle, need_vision: bool) -> Vec<Candidate> {
         .unwrap()
         .providers
         .clone();
-    let mut out = Vec::new();
-    for p in profiles {
-        if need_vision && !p.supports_vision {
-            continue;
-        }
-        if p.requires_key() && get_secret_async(&p.id).await.is_none() {
-            continue;
-        }
-        out.push(Candidate {
+    let profiles: Vec<_> = profiles
+        .into_iter()
+        .filter(|p| !need_vision || p.supports_vision)
+        .collect();
+    // Only cards that need a key are asked for one, all at once.
+    let has_key = futures_util::future::join_all(
+        profiles
+            .iter()
+            .map(|p| async move { !p.requires_key() || get_secret_async(&p.id).await.is_some() }),
+    )
+    .await;
+    profiles
+        .into_iter()
+        .zip(has_key)
+        .filter(|(_, ok)| *ok)
+        .map(|(p, _)| Candidate {
             id: p.id,
             name: p.name,
-        });
-    }
-    out
+        })
+        .collect()
 }
 
-/// Make `candidate` the provider the engine uses for Bacon.
-async fn point_at(client: &BigTinyClient, candidate: &Candidate) -> Result<(), String> {
-    {
-        let pointed = POINTED_AT.lock().unwrap_or_else(|p| p.into_inner());
-        if pointed.as_deref() == Some(candidate.id.as_str()) {
-            return Ok(());
-        }
-    }
+/// Pin `candidate` on this session, so this turn (and only this turn's
+/// session) uses it. The model is cleared with it: a model name belongs to the
+/// provider it came from.
+async fn pin(
+    client: &BigTinyClient,
+    session_id: &str,
+    candidate: &Candidate,
+) -> Result<(), String> {
     client
         .patch_json(
-            "/api/apps/me",
-            &json!({ "default_provider_id": candidate.id }),
+            &format!("/api/chat/{session_id}/config"),
+            &json!({ "provider": candidate.id, "model": Value::Null }),
         )
-        .await?;
-    *POINTED_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(candidate.id.clone());
-    Ok(())
-}
-
-/// Forget which provider was last selected (the engine's default was changed
-/// by something else, e.g. a provider sync).
-pub fn forget_selection() {
-    *POINTED_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        .await
+        .map(|_| ())
 }
 
 /// Send one turn through the ranked providers. Same result as a plain turn,
@@ -216,7 +214,7 @@ pub async fn send_turn(
         &plan,
         |c| {
             let c = c.clone();
-            async move { point_at(client, &c).await }
+            async move { pin(client, session_id, &c).await }
         },
         |_, is_last| {
             let body = body.clone();

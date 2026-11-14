@@ -204,13 +204,28 @@ async fn replace_chunks(
     chunks: &[String],
     page: Option<i64>,
 ) -> Result<usize, String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     if let Some(id) = note_id {
         sqlx::query("DELETE FROM chunks WHERE note_id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+        // Re-checked inside the transaction (which already holds the write
+        // lock): the note may have moved into the vault since the caller read
+        // it, and a vault note must never be chunked.
+        let folder: Option<String> = sqlx::query_scalar("SELECT folder_id FROM notes WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if folder.is_none() || folder.as_deref() == Some(super::VAULT) {
+            tx.commit().await.map_err(|e| e.to_string())?;
+            return Ok(0);
+        }
     }
     for (ordinal, text) in chunks.iter().enumerate() {
         let id = match (note_id, source_id) {
@@ -341,5 +356,59 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(hits, 0);
+    }
+
+    #[tokio::test]
+    async fn a_note_moved_into_the_vault_mid_reindex_is_not_chunked() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::move_note(&pool, &note.id, crate::db::VAULT)
+            .await
+            .unwrap();
+        // The body was read before the move; the write happens after it.
+        let n = replace_chunks(
+            &pool,
+            "",
+            Some(&note.id),
+            None,
+            &["secret text".to_string()],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, 0);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chunks WHERE note_id = ?")
+            .bind(&note.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_vision_read_page_keeps_its_place_in_reading_order() {
+        let pool = test_pool().await;
+        let folder = crate::db::folders::create_folder(&pool, "F", None)
+            .await
+            .unwrap();
+        let source = crate::db::sources::create(&pool, &folder.id, "pdf", "S", "o", "f")
+            .await
+            .unwrap();
+        let pages = vec![
+            (Some(1), "page one".to_string()),
+            (Some(2), String::new()),
+            (Some(3), "page three".to_string()),
+        ];
+        reindex_source(&pool, &source.id, &pages).await.unwrap();
+        replace_page_with_vision(&pool, &source.id, 2, "page two")
+            .await
+            .unwrap();
+        let text = crate::db::sources::text(&pool, &source.id).await.unwrap();
+        let (one, two, three) = (
+            text.find("page one").unwrap(),
+            text.find("page two").unwrap(),
+            text.find("page three").unwrap(),
+        );
+        assert!(one < two && two < three, "{text}");
     }
 }

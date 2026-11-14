@@ -135,6 +135,7 @@ pub async fn read_source_vision(
             |_| {},
         )
         .await;
+        chat::delete_session(&client, &session).await;
         match outcome {
             Ok(o) if o.error.is_none() && !o.text.trim().is_empty() => {
                 if chunks::replace_page_with_vision(
@@ -193,7 +194,9 @@ pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, Str
         true,
         |_| {},
     )
-    .await?;
+    .await;
+    chat::delete_session(&client, &session).await;
+    let outcome = outcome?;
     if let Some(err) = outcome.error {
         return Err(err);
     }
@@ -202,16 +205,29 @@ pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, Str
     })
 }
 
+/// The image a markdown target names, which must be one of the kept originals
+/// in the data dir: a note's text (which a tool or an import may have written)
+/// must not be able to send an arbitrary file on this computer to a provider.
 fn resolve_image(src: &str) -> Result<std::path::PathBuf, String> {
-    let p = std::path::Path::new(src);
-    if p.is_absolute() && p.is_file() {
-        return Ok(p.to_path_buf());
-    }
-    // Relative targets resolve against the kept originals in the data dir.
     let dir = crate::import::sources_dir()?;
-    let joined = dir.join(p);
-    if joined.is_file() {
-        return Ok(joined);
+    let p = std::path::Path::new(src);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        dir.join(p)
+    };
+    if !crate::approvals::within(&candidate.to_string_lossy(), &dir) {
+        return Err(format!(
+            "Alt text can only be drafted for images kept in Bacon’s sources (“{src}”)"
+        ));
+    }
+    if candidate.is_file() {
+        // Symlinks inside the sources dir must not lead out of it either.
+        let real = candidate.canonicalize().map_err(|e| e.to_string())?;
+        let real_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        if real.starts_with(&real_dir) {
+            return Ok(real);
+        }
     }
     Err(format!("Could not find the image “{src}”"))
 }

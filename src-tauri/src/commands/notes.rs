@@ -112,21 +112,26 @@ pub async fn move_note(
 ) -> Result<notes::Note, String> {
     let pool = pool(&app)?;
     let was_in_vault = notes::in_vault(&pool, &id).await?;
-    let entering = folder_id == crate::db::VAULT && !was_in_vault;
     // Move first (it fails when the vault is locked and must be sealed), then
-    // drop what a model could have kept of the note: its comment threads and
-    // their conversations.
+    // drop what a model could have kept of the note.
     let note = notes::move_note(&pool, &id, &folder_id).await?;
+    after_move(&app, &id, was_in_vault, &folder_id).await;
+    Ok(note)
+}
+
+/// What every move of a note must do after `notes::move_note`: into the vault,
+/// its comment threads and their engine conversations go (a model may have
+/// kept the note there); out of it, the note becomes searchable again.
+pub(crate) async fn after_move(app: &AppHandle, id: &str, was_in_vault: bool, folder_id: &str) {
+    let entering = folder_id == crate::db::VAULT && !was_in_vault;
     if entering {
-        if let Err(e) = super::comments::purge_threads(&app, &id).await {
+        if let Err(e) = super::comments::purge_threads(app, id).await {
             tracing::warn!("could not remove a vault note's comment threads: {e}");
         }
     }
-    // Out of the vault the note becomes searchable again.
     if was_in_vault && folder_id != crate::db::VAULT {
-        reindex_in_background(&app, &id);
+        reindex_in_background(app, id);
     }
-    Ok(note)
 }
 
 #[tauri::command]

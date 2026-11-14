@@ -14,6 +14,7 @@ mod import;
 mod library;
 mod lifecycle;
 mod models;
+mod pending;
 mod reference;
 mod reset;
 mod state;
@@ -109,6 +110,8 @@ pub fn run() {
             });
 
             commands::vault::spawn_autolock(&handle);
+            // Comments and filings that waited for a provider.
+            pending::spawn_retry(&handle);
 
             windows::create_main(&handle)?;
             lifecycle::start_stack(&handle);

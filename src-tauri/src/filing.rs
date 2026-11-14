@@ -4,7 +4,10 @@
 //! in Settings and change a wrong one. Every rule here has a test below.
 //!
 //! 1. Only notes with `placed_by = 'default'` in To Be Filed may be moved.
-//! 2. The model picks one EXISTING folder. It never creates one.
+//! 2. The model picks one EXISTING folder. Only the provider model, asked
+//!    because no existing folder fitted, may name a NEW folder for the topic
+//!    (`new_folder`); Rust creates it (or reuses a same-named sibling) and
+//!    only when the decision clears the threshold. Never in the inbox or vault.
 //! 3. Below the confidence threshold the note stays in To Be Filed; the
 //!    decision (and why) is still recorded.
 //! 4. Tagging prefers existing tags; new tags per note are capped.
@@ -40,6 +43,46 @@ pub struct Alternative {
     pub score: f32,
 }
 
+/// A folder the provider model proposes when no existing one fits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewFolder {
+    pub name: String,
+    /// Where it goes; `None` = top level.
+    pub parent_id: Option<String>,
+}
+
+/// Longest name a model-made folder may have.
+const NEW_FOLDER_NAME_CAP: usize = 60;
+
+impl NewFolder {
+    /// From the filer's JSON (`{"name": "...", "parent_id": "..."}`); `None`
+    /// when there is no usable name.
+    fn parse(value: Option<&Value>) -> Option<Self> {
+        let obj = value?.as_object()?;
+        let name: String = obj
+            .get("name")
+            .and_then(Value::as_str)?
+            .replace(['/', '\\', '\n', '\r'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(NEW_FOLDER_NAME_CAP)
+            .collect();
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let parent_id = obj
+            .get("parent_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(Self { name, parent_id })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FilerDecision {
     /// The chosen folder's id, or empty when none fits.
@@ -47,6 +90,8 @@ pub struct FilerDecision {
     pub confidence: f32,
     pub tags: Vec<String>,
     pub source: &'static str,
+    /// A new folder for the topic, when no existing one fits (provider only).
+    pub new_folder: Option<NewFolder>,
     /// The best-scoring folders (winner first), for the decisions view.
     pub alternatives: Vec<Alternative>,
 }
@@ -163,6 +208,7 @@ pub fn parse_decision(result: &Value) -> Result<FilerDecision, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let folder_id_empty = folder_id.is_empty();
     let alternatives = if folder_id.is_empty() {
         Vec::new()
     } else {
@@ -176,6 +222,11 @@ pub fn parse_decision(result: &Value) -> Result<FilerDecision, String> {
         confidence,
         tags,
         source: SOURCE_PROVIDER,
+        new_folder: if folder_id_empty {
+            NewFolder::parse(obj.get("new_folder"))
+        } else {
+            None
+        },
         alternatives,
     })
 }
@@ -195,9 +246,17 @@ pub async fn apply_decision(
     // Rule 2: only an existing folder is ever used, and never the inbox itself
     // — nor the vault, which no model may put anything into.
     let all_folders = folders::list(pool).await?;
-    let target = all_folders
+    let mut target = all_folders
         .iter()
-        .find(|f| f.id == decision.folder_id && f.id != TO_BE_FILED && f.id != VAULT);
+        .find(|f| f.id == decision.folder_id && f.id != TO_BE_FILED && f.id != VAULT)
+        .cloned();
+    // ...or, when none fitted, the new folder the provider proposed — made
+    // only for a confident decision.
+    if target.is_none() && decision.confidence >= confidence_threshold {
+        if let Some(proposed) = &decision.new_folder {
+            target = Some(make_folder(pool, &all_folders, proposed).await?);
+        }
+    }
 
     // Rule 3: no folder, or not confident enough: the note stays. The tags
     // are still worth having, and the decision is still recorded.
@@ -221,6 +280,30 @@ pub async fn apply_decision(
         folder_name: target.name.clone(),
         tags_added: tag_names,
     })
+}
+
+/// Rule 2's one exception: create the proposed folder, under its parent when
+/// that is a real, ordinary folder (else at the top level), reusing a
+/// same-named sibling rather than making a duplicate.
+async fn make_folder(
+    pool: &SqlitePool,
+    all: &[folders::Folder],
+    proposed: &NewFolder,
+) -> Result<folders::Folder, String> {
+    let parent = proposed
+        .parent_id
+        .as_deref()
+        .filter(|p| *p != TO_BE_FILED && *p != VAULT)
+        .filter(|p| all.iter().any(|f| f.id == *p));
+    if let Some(existing) = all.iter().find(|f| {
+        f.parent_id.as_deref() == parent
+            && f.id != TO_BE_FILED
+            && f.id != VAULT
+            && f.name.eq_ignore_ascii_case(&proposed.name)
+    }) {
+        return Ok(existing.clone());
+    }
+    folders::create_folder(pool, &proposed.name, parent).await
 }
 
 /// Rule 4: prefer existing tags (case-insensitive); create at most
@@ -571,6 +654,7 @@ pub fn decide_from_scores(
         confidence,
         tags,
         source: SOURCE_DECISION_MODEL,
+        new_folder: None,
         alternatives,
     }
 }
@@ -653,6 +737,7 @@ mod tests {
             confidence,
             tags: tags.iter().map(|s| s.to_string()).collect(),
             source: SOURCE_PROVIDER,
+            new_folder: None,
             alternatives: vec![Alternative {
                 folder_id: folder_id.to_string(),
                 score: confidence,
@@ -702,6 +787,78 @@ mod tests {
         let unchanged = notes::get(&pool, &note.id).await.unwrap();
         assert_eq!(unchanged.folder_id, TO_BE_FILED);
         assert_eq!(unchanged.placed_by, "default");
+    }
+
+    /// Rule 2's exception: the provider may name a new folder when none fits;
+    /// it is made (or a same-named sibling reused) only above the threshold,
+    /// never inside the inbox or the vault.
+    #[tokio::test]
+    async fn rule2_a_proposed_new_folder_is_made_only_when_confident() {
+        let pool = test_pool().await;
+        let before = folders::list(&pool).await.unwrap().len();
+        let proposal = |parent: Option<&str>| FilerDecision {
+            new_folder: Some(NewFolder {
+                name: "Sourdough".to_string(),
+                parent_id: parent.map(str::to_string),
+            }),
+            ..decision("", 0.9, &[])
+        };
+
+        // Not confident: nothing is made.
+        let note = tbf_note(&pool).await;
+        let low = FilerDecision {
+            confidence: 0.3,
+            ..proposal(None)
+        };
+        let outcome = apply_decision(&pool, &note, &low, 0.7, 3).await.unwrap();
+        assert!(matches!(outcome, FilingOutcome::Stayed { .. }));
+        assert_eq!(folders::list(&pool).await.unwrap().len(), before);
+
+        // Confident: made at the top level (an inbox parent is ignored).
+        let outcome = apply_decision(&pool, &note, &proposal(Some(TO_BE_FILED)), 0.7, 3)
+            .await
+            .unwrap();
+        let FilingOutcome::Filed { folder_name, .. } = outcome else {
+            panic!("not filed");
+        };
+        assert_eq!(folder_name, "Sourdough");
+        let all = folders::list(&pool).await.unwrap();
+        assert_eq!(all.len(), before + 1);
+        let made = all.iter().find(|f| f.name == "Sourdough").unwrap();
+        assert_eq!(made.parent_id, None);
+
+        // A second note reuses it rather than making a duplicate.
+        let other = tbf_note(&pool).await;
+        apply_decision(&pool, &other, &proposal(Some(VAULT)), 0.7, 3)
+            .await
+            .unwrap();
+        assert_eq!(folders::list(&pool).await.unwrap().len(), before + 1);
+        assert_eq!(
+            notes::get(&pool, &other.id).await.unwrap().folder_id,
+            made.id
+        );
+    }
+
+    #[test]
+    fn a_new_folder_is_parsed_only_when_no_folder_was_chosen() {
+        let d = parse_decision(&serde_json::json!({
+            "folder_id": "", "confidence": 0.8, "tags": [],
+            "new_folder": {"name": "  Bread / baking\n", "parent_id": ""}
+        }))
+        .unwrap();
+        assert_eq!(
+            d.new_folder,
+            Some(NewFolder {
+                name: "Bread baking".to_string(),
+                parent_id: None
+            })
+        );
+        let d = parse_decision(&serde_json::json!({
+            "folder_id": "f1", "confidence": 0.8, "tags": [],
+            "new_folder": {"name": "X"}
+        }))
+        .unwrap();
+        assert_eq!(d.new_folder, None);
     }
 
     /// Rule 3: below threshold the note stays; nothing is asked of the user,

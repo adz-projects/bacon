@@ -55,7 +55,9 @@ pub async fn reopen_thread(app: AppHandle, thread_id: String) -> Result<(), Stri
 /// conversation. The note's own text is untouched. The ✕ in the comments panel.
 #[tauri::command]
 pub async fn delete_thread(app: AppHandle, thread_id: String) -> Result<(), String> {
-    let session = comments::delete_thread(&pool(&app)?, &thread_id).await?;
+    let pool = pool(&app)?;
+    let session = comments::delete_thread(&pool, &thread_id).await?;
+    crate::pending::forget(&pool, &thread_id).await?;
     // The conversation lives in the engine; dropping it is best-effort (the
     // thread is already gone from Bacon either way).
     if let (Some(session_id), Ok(client)) = (session, crate::bigtiny::client::ensure_client(&app)) {
@@ -109,13 +111,58 @@ pub async fn thread_history(
 ) -> Result<Vec<chat::HistoryMessage>, String> {
     let pool = pool(&app)?;
     let thread = comments::get_thread(&pool, &thread_id).await?;
-    let Some(session_id) = thread.session_id else {
-        return Ok(Vec::new());
+    let waiting = crate::pending::waiting_comments(&pool, &thread_id).await?;
+    let mut messages = match thread.session_id {
+        Some(session_id) => {
+            let fetched = match crate::bigtiny::client::ensure_client(&app) {
+                Ok(client) => chat::history(&client, &session_id).await,
+                Err(e) => Err(e),
+            };
+            match fetched {
+                Ok(m) => m,
+                // Offline with comments waiting: show at least those.
+                Err(_) if !waiting.is_empty() => Vec::new(),
+                Err(e) => return Err(e),
+            }
+        }
+        None => Vec::new(),
     };
-    let client = crate::bigtiny::client::ensure_client(&app)?;
-    let mut messages = chat::history(&client, &session_id).await?;
     library::attach_citations(&pool, &mut messages).await;
+    with_waiting(&mut messages, &waiting);
     Ok(messages)
+}
+
+/// Comments waiting for a provider, shown at the end of the thread with a
+/// placeholder reply. A failed turn may already have left the comment in the
+/// engine's transcript; it is not shown twice.
+fn with_waiting(messages: &mut Vec<chat::HistoryMessage>, waiting: &[String]) {
+    if waiting.is_empty() {
+        return;
+    }
+    // The user messages after the last real answer.
+    let tail_start = messages
+        .iter()
+        .rposition(|m| m.role == "assistant" && !m.text.trim().is_empty())
+        .map_or(0, |i| i + 1);
+    let unanswered: Vec<String> = messages[tail_start..]
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.text.trim().to_string())
+        .collect();
+    for message in waiting {
+        if !unanswered.iter().any(|u| u == message.trim()) {
+            messages.push(chat::HistoryMessage {
+                role: "user".to_string(),
+                text: message.clone(),
+                citations: Vec::new(),
+            });
+        }
+    }
+    messages.push(chat::HistoryMessage {
+        role: "assistant".to_string(),
+        text: crate::pending::WAITING_REPLY.to_string(),
+        citations: Vec::new(),
+    });
 }
 
 /// Persist where the editor says each comment now sits. The editor maps every
@@ -135,7 +182,9 @@ pub async fn sync_thread_anchors(
 
 /// Send a comment on a thread. Returns immediately; the reply streams on
 /// `comment://delta` and lands on `comment://done` (with a suggestion id
-/// when the model proposed an edit).
+/// when the model proposed an edit). When no provider answers, the comment is
+/// queued (`crate::pending`) and answered once one does; until then the
+/// thread shows a placeholder reply.
 #[tauri::command]
 pub async fn send_comment(
     app: AppHandle,
@@ -147,21 +196,96 @@ pub async fn send_comment(
     }
     let pool = pool(&app)?;
     let thread = comments::get_thread(&pool, &thread_id).await?;
+    check_open(&thread)?;
+    refuse_in_vault(&pool, &thread.note_id).await?;
+
+    // Comments already waiting go first: this one joins the queue behind them.
+    if !crate::pending::waiting_comments(&pool, &thread_id)
+        .await?
+        .is_empty()
+    {
+        crate::pending::queue(&pool, crate::pending::COMMENT, &thread_id, &message).await?;
+        emit_done(&app, &thread_id, "", None, None, Vec::new());
+        return Ok(());
+    }
+
+    tauri::async_runtime::spawn(async move {
+        match run_comment(&app, &thread_id, &message).await {
+            Ok(Some(done)) => done.emit(&app, &thread_id),
+            Ok(None) => {
+                tracing::info!("no provider answered; the comment is queued");
+                let queued = match crate::commands::pool(&app) {
+                    Ok(pool) => {
+                        crate::pending::queue(&pool, crate::pending::COMMENT, &thread_id, &message)
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                let error = queued.err();
+                emit_done(&app, &thread_id, "", error, None, Vec::new());
+            }
+            Err(e) => emit_done(&app, &thread_id, "", Some(e), None, Vec::new()),
+        }
+    });
+    Ok(())
+}
+
+fn check_open(thread: &comments::CommentThread) -> Result<(), String> {
     if thread.status == "resolved" {
         return Err("This comment is resolved; reopen it to continue the thread".to_string());
     }
     if thread.status == "detached" {
         return Err("This thread's text no longer exists in the note".to_string());
     }
+    Ok(())
+}
+
+/// A finished reply, ready to announce.
+pub struct CommentReply {
+    text: String,
+    error: Option<String>,
+    suggestion_id: Option<String>,
+    citations: Vec<Citation>,
+}
+
+impl CommentReply {
+    pub fn emit(self, app: &AppHandle, thread_id: &str) {
+        emit_done(
+            app,
+            thread_id,
+            &self.text,
+            self.error,
+            self.suggestion_id,
+            self.citations,
+        );
+    }
+}
+
+/// Ask the model about a comment and wait for the reply. `Ok(None)` = no
+/// provider answered (offline): nothing was produced, and the comment can be
+/// queued. `Err` = the comment cannot be answered at all (thread closed,
+/// vault, ...).
+pub async fn run_comment(
+    app: &AppHandle,
+    thread_id: &str,
+    message: &str,
+) -> Result<Option<CommentReply>, String> {
+    let pool = pool(app)?;
+    let thread = comments::get_thread(&pool, thread_id).await?;
+    check_open(&thread)?;
     refuse_in_vault(&pool, &thread.note_id).await?;
     let note = notes::get(&pool, &thread.note_id).await?;
-    let client = crate::bigtiny::client::ensure_client(&app)?;
+    let Ok(client) = crate::bigtiny::client::ensure_client(app) else {
+        return Ok(None);
+    };
 
-    let session_id = match thread.session_id {
+    let session_id = match thread.session_id.clone() {
         Some(id) => id,
         None => {
-            let id = chat::create_session(&client, "bacon-comment").await?;
-            comments::set_session(&pool, &thread_id, &id).await?;
+            let Ok(id) = chat::create_session(&client, "bacon-comment").await else {
+                return Ok(None);
+            };
+            comments::set_session(&pool, thread_id, &id).await?;
             id
         }
     };
@@ -171,7 +295,7 @@ pub async fn send_comment(
     // sent whole, so its own passages are left out.) A retrieval failure
     // degrades to a note-only prompt rather than blocking the comment.
     let cue: String = thread.anchor_quote.chars().take(QUOTE_CUE_CHARS).collect();
-    let mut hits = library::retrieve_context(&app, &pool, &message, Some(&cue), None)
+    let mut hits = library::retrieve_context(app, &pool, message, Some(&cue), None)
         .await
         .unwrap_or_default();
     hits.retain(|h| h.note_id.as_deref() != Some(note.id.as_str()));
@@ -191,100 +315,83 @@ pub async fn send_comment(
         &marked,
         &thread.anchor_quote,
         &context,
-        &message,
+        message,
     );
-    let app2 = app.clone();
-    let thread_id2 = thread_id.clone();
-    tauri::async_runtime::spawn(async move {
-        let client = match crate::bigtiny::client::ensure_client(&app2) {
-            Ok(c) => c,
-            Err(e) => {
-                emit_done(&app2, &thread_id2, "", Some(e), None, Vec::new());
-                return;
-            }
-        };
-        let app3 = app2.clone();
-        let tid = thread_id2.clone();
-        // Comments are quick exchanges: they run at the effort chosen in
-        // Settings (low unless the user changes it).
-        let effort = crate::bigtiny::failover::effort_value(
-            &app2
-                .state::<crate::state::AppState>()
-                .config
-                .lock()
-                .unwrap()
-                .comment_effort,
-        );
-        let outcome = crate::bigtiny::failover::send_turn_with_effort(
-            &app2,
-            &client,
-            &session_id,
-            serde_json::json!({ "message": prompt }),
-            false,
-            Some(effort),
-            move |delta| {
-                let _ = app3.emit(
-                    "comment://delta",
-                    serde_json::json!({ "thread_id": tid, "text": delta }),
-                );
-            },
-        )
-        .await;
+    let app3 = app.clone();
+    let tid = thread_id.to_string();
+    // Comments are quick exchanges: they run at the effort chosen in
+    // Settings (low unless the user changes it).
+    let effort = crate::bigtiny::failover::effort_value(
+        &app.state::<crate::state::AppState>()
+            .config
+            .lock()
+            .unwrap()
+            .comment_effort,
+    );
+    let outcome = crate::bigtiny::failover::send_turn_with_effort(
+        app,
+        &client,
+        &session_id,
+        serde_json::json!({ "message": prompt }),
+        false,
+        Some(effort),
+        move |delta| {
+            let _ = app3.emit(
+                "comment://delta",
+                serde_json::json!({ "thread_id": tid, "text": delta }),
+            );
+        },
+    )
+    .await;
+    let outcome = match outcome {
+        Ok(outcome) if outcome.error.is_some() && outcome.text.trim().is_empty() => {
+            tracing::warn!("comment turn failed: {:?}", outcome.error);
+            return Ok(None);
+        }
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::warn!("comment turn failed: {e}");
+            return Ok(None);
+        }
+    };
 
-        match outcome {
-            Ok(outcome) => {
-                let mut suggestion_id = None;
-                let citations = match crate::commands::pool(&app2) {
-                    Ok(pool) if outcome.error.is_none() => {
-                        library::resolve_citations(&pool, &outcome.text, Some(&allowed)).await
-                    }
-                    _ => Vec::new(),
-                };
-                if outcome.error.is_none() {
-                    if let Some(replacement) = parse_edit_block(&outcome.text) {
-                        let pool = match crate::commands::pool(&app2) {
-                            Ok(p) => p,
-                            Err(_) => {
-                                emit_done(&app2, &thread_id2, &outcome.text, None, None, citations);
-                                return;
-                            }
-                        };
-                        // Anchor against the CURRENT body: the note may have
-                        // been edited while the model was thinking.
-                        if let Ok(current) = notes::get(&pool, &thread.note_id).await {
-                            if let Some((start, end)) = comments::refind_anchor(
-                                &current.body_md,
-                                &thread.anchor_quote,
-                                thread.anchor_start as usize,
-                            ) {
-                                if let Ok(s) = comments::add_suggestion(
-                                    &pool,
-                                    &thread_id2,
-                                    start as i64,
-                                    end as i64,
-                                    &replacement,
-                                )
-                                .await
-                                {
-                                    suggestion_id = Some(s.id);
-                                }
-                            }
-                        }
+    let mut suggestion_id = None;
+    let citations = if outcome.error.is_none() {
+        library::resolve_citations(&pool, &outcome.text, Some(&allowed)).await
+    } else {
+        Vec::new()
+    };
+    if outcome.error.is_none() {
+        if let Some(replacement) = parse_edit_block(&outcome.text) {
+            // Anchor against the CURRENT body: the note may have been edited
+            // while the model was thinking.
+            if let Ok(current) = notes::get(&pool, &thread.note_id).await {
+                if let Some((start, end)) = comments::refind_anchor(
+                    &current.body_md,
+                    &thread.anchor_quote,
+                    thread.anchor_start as usize,
+                ) {
+                    if let Ok(s) = comments::add_suggestion(
+                        &pool,
+                        thread_id,
+                        start as i64,
+                        end as i64,
+                        &replacement,
+                    )
+                    .await
+                    {
+                        suggestion_id = Some(s.id);
                     }
                 }
-                emit_done(
-                    &app2,
-                    &thread_id2,
-                    &outcome.text,
-                    outcome.error,
-                    suggestion_id,
-                    citations,
-                );
             }
-            Err(e) => emit_done(&app2, &thread_id2, "", Some(e), None, Vec::new()),
         }
-    });
-    Ok(())
+    }
+    Ok(Some(CommentReply {
+        text: outcome.text,
+        error: outcome.error,
+        suggestion_id,
+        citations,
+    }))
 }
 
 fn emit_done(
@@ -539,6 +646,23 @@ mod tests {
     fn an_empty_library_match_is_stated() {
         let prompt = comment_prompt("T", "B", "Q", "  ", "m");
         assert!(prompt.contains("nothing in the rest of the library matched"));
+    }
+
+    #[test]
+    fn a_waiting_comment_shows_once_with_a_placeholder_reply() {
+        let msg = |role: &str, text: &str| chat::HistoryMessage {
+            role: role.to_string(),
+            text: text.to_string(),
+            citations: Vec::new(),
+        };
+        // The failed turn left "b" in the transcript; "c" never reached it.
+        let mut messages = vec![msg("user", "a"), msg("assistant", "A"), msg("user", "b")];
+        with_waiting(&mut messages, &["b".to_string(), "c".to_string()]);
+        let shown: Vec<_> = messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(shown, ["a", "A", "b", "c", crate::pending::WAITING_REPLY]);
+        let mut none = vec![msg("user", "a")];
+        with_waiting(&mut none, &[]);
+        assert_eq!(none.len(), 1);
     }
 
     #[test]

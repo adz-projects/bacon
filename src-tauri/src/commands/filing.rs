@@ -35,19 +35,50 @@ async fn decision_model(app: &AppHandle) -> Option<Decider> {
     Decider::from_settings(&settings, key)
 }
 
-/// Whether a provider is set and the engine can be reached.
-fn provider_client(app: &AppHandle) -> Option<crate::bigtiny::client::BigTinyClient> {
-    let has_provider = app
-        .state::<AppState>()
+/// Whether a provider is set up at all.
+fn has_provider(app: &AppHandle) -> bool {
+    app.state::<AppState>()
         .config
         .lock()
         .unwrap()
         .active_provider_id
-        .is_some();
-    if !has_provider {
+        .is_some()
+}
+
+/// Whether a provider is set and the engine can be reached.
+fn provider_client(app: &AppHandle) -> Option<crate::bigtiny::client::BigTinyClient> {
+    if !has_provider(app) {
         return None;
     }
     crate::bigtiny::client::ensure_client(app).ok()
+}
+
+/// No provider answered: the note waits in the queue (`crate::pending`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Offline;
+
+/// Run a queued filing now (the pending sweep). `Err(Offline)` = still no
+/// provider; any other result means the task is done with.
+pub async fn file_note_now(app: &AppHandle, note_id: &str) -> Result<(), Offline> {
+    match decide_and_file(app, note_id).await {
+        Err(Failure::Offline) => Err(Offline),
+        Err(Failure::Other(e)) => {
+            tracing::warn!("queued filing failed: {e}");
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+enum Failure {
+    Offline,
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Self {
+        Failure::Other(e)
+    }
 }
 
 /// Triggered on note close/idle. Two behaviours:
@@ -61,6 +92,21 @@ fn provider_client(app: &AppHandle) -> Option<crate::bigtiny::client::BigTinyCli
 /// — filing is a background nicety, never an error state.
 #[tauri::command]
 pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOutcome, String> {
+    match decide_and_file(&app, &note_id).await {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::Other(e)) => Err(e),
+        Err(Failure::Offline) => {
+            // Filed later, when a provider answers again.
+            tracing::info!("no provider answered; filing of {note_id} is queued");
+            crate::pending::queue(&pool(&app)?, crate::pending::FILING, &note_id, "").await?;
+            Ok(FilingOutcome::Skipped)
+        }
+    }
+}
+
+async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome, Failure> {
+    let app = app.clone();
+    let note_id = note_id.to_string();
     let pool = pool(&app)?;
     // The vault is never shown to any model, so nothing is filed or tagged
     // from it — checked before the note is even read.
@@ -76,8 +122,14 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     let note = notes::get(&pool, &note_id).await?;
     let decider = decision_model(&app).await;
     let client = provider_client(&app);
+    // A provider is set up but the engine cannot be reached: offline.
+    let offline = client.is_none() && has_provider(&app);
     if decider.is_none() && client.is_none() {
-        return Ok(FilingOutcome::Skipped);
+        return if offline {
+            Err(Failure::Offline)
+        } else {
+            Ok(FilingOutcome::Skipped)
+        };
     }
     let (threshold, max_new_tags) = {
         let state = app.state::<AppState>();
@@ -103,6 +155,17 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
             Ok(found) => decision = found,
             Err(e) => tracing::warn!("decision-model filing failed: {e}"),
         }
+        // No folder it is sure of: the provider model decides instead, and
+        // may propose a new folder for the topic (rule 2's exception).
+        if fileable
+            && has_provider(&app)
+            && decision
+                .as_ref()
+                .is_some_and(|d| d.folder_id.is_empty() || d.confidence < threshold)
+        {
+            tracing::info!("the decision model could not place the note; asking the provider");
+            decision = None;
+        }
         if decision.is_none() {
             tracing::info!("the decision model had no answer; using the provider model");
         }
@@ -110,7 +173,13 @@ pub async fn maybe_file_note(app: AppHandle, note_id: String) -> Result<FilingOu
     let decision = match decision {
         Some(d) => d,
         None => match &client {
-            Some(client) => run_filer(&app, &pool, &note, client, max_new_tags).await?,
+            Some(client) => run_filer(&app, &pool, &note, client, max_new_tags)
+                .await
+                .map_err(|e| {
+                    tracing::warn!("provider filing failed: {e}");
+                    Failure::Offline
+                })?,
+            None if offline => return Err(Failure::Offline),
             None => return Ok(FilingOutcome::Skipped),
         },
     };
@@ -262,7 +331,10 @@ async fn fallback_turn(
     let prompt = format!(
         "{request}\n\nRespond with ONLY a JSON object: \
          {{\"folder_id\": \"<existing folder id, or empty if none fits>\", \
-         \"confidence\": <0..1>, \"tags\": [\"...\"]}}. No prose, no code fence."
+         \"new_folder\": {{\"name\": \"<only when no folder fits: a new folder for the topic>\", \
+         \"parent_id\": \"<existing folder id to nest it under, or empty>\"}}, \
+         \"confidence\": <0..1>, \"tags\": [\"...\"]}}. Leave out new_folder when an \
+         existing folder fits. No prose, no code fence."
     );
     let mut last_err = String::new();
     for _ in 0..2 {

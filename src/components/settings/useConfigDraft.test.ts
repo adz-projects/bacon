@@ -11,6 +11,7 @@ const base: Config = {
   theme: 'dark',
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',
+  comment_effort: 'low',
   hotkeys: {},
   ribbon_position: 'bottom',
   decision_model: { enabled: false, dialect: 'systemone', url: '', model: null },

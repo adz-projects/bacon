@@ -58,6 +58,17 @@ body,
   margin: 0;
 }
 
+/* No elastic "rubber band" at the ends of a scroll (WebView2 does it with
+   precision touchpads): the note and its comments stop dead at the top.
+   Only on the scroll areas themselves — on every element it also stops a
+   scroll starting over the text (CodeMirror's own, non-scrolling scroller)
+   from reaching the note's scroll area, and two-finger scrolling dies. */
+html,
+body,
+.editor-scroll {
+  overscroll-behavior: none;
+}
+
 body {
   font-family: var(--font-family);
   font-size: calc(15px * var(--font-scale));
@@ -409,7 +420,7 @@ html.is-dragging * {
 }
 
 .vault-note {
-  margin: 0;
+  margin: 6px 0 0;
   padding: 0 1rem 0.6rem;
   font-size: 0.8rem;
   color: var(--text-muted);
@@ -611,6 +622,16 @@ button.tree-toggle:hover {
   padding: 0.2rem 0;
 }
 
+/* A source's title is text, not an input: a long one ends in "…" instead of
+   running under the kind badge and buttons beside it (full title on hover). */
+.note-title-input.source-title {
+  font-weight: 700;
+  min-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .note-header select {
   font-size: 0.8rem;
   padding: 0.25rem 0.4rem;
@@ -670,6 +691,11 @@ button.tree-toggle:hover {
 
 .cm-editor .cm-line {
   padding: 0;
+}
+
+/* A paragraph line followed by a single line break: space it like a paragraph. */
+.cm-editor .cm-line.cm-para-gap {
+  padding-bottom: 0.7em;
 }
 
 .cm-editor.cm-focused {
@@ -1586,6 +1612,30 @@ html.is-dragging .rank-grip {
   outline: 1px solid var(--highlight);
 }
 
+/* The user's notes on a read-only source: the passage is marked like a
+   comment, and the note is a plain text box in the margin. */
+.cm-source-note {
+  background: color-mix(in srgb, var(--highlight) 20%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--highlight) 70%, transparent);
+  cursor: pointer;
+}
+
+.cm-source-note.active {
+  background: color-mix(in srgb, var(--highlight) 38%, transparent);
+  border-bottom-color: var(--highlight);
+}
+
+.source-note-body {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.4rem;
+  resize: vertical;
+  font-family: var(--font-serif, inherit);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
 /* Comment cards: quote on the left, ✓ resolve and ✕ delete on the right. */
 .thread-head {
   display: flex;
@@ -2076,10 +2126,19 @@ kbd {
 .thread-margin-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+
+.thread-margin-head .history-header {
   padding: 0.35rem 0.6rem;
+}
+
+.thread-margin-hint {
+  margin: 0;
+  padding: 0 0.75rem 0.6rem;
+  font-size: 0.82rem;
 }
 
 .thread-margin .thread-card {
@@ -2097,4 +2156,24 @@ kbd {
 
 .thread-margin .field-row input {
   min-width: 0;
+}
+
+/* Settings → Advanced → Danger zone. */
+.danger-zone {
+  border-color: var(--danger-text);
+}
+
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.4rem 0;
+}
+
+.danger-row > div {
+  flex: 1;
+}
+
+.danger-row .hint {
+  margin: 0.2rem 0 0;
 }

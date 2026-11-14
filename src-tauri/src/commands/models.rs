@@ -29,14 +29,10 @@ pub struct EmbeddingStatus {
 
 #[tauri::command]
 pub async fn embedding_status(app: AppHandle) -> Result<EmbeddingStatus, String> {
-    let path = models::embedding_model_path();
+    let found = models::embedding_model();
+    let using_kitty_copy = found.as_ref().is_some_and(|m| !m.own);
+    let path = found.map(|m| m.path);
     let model_on_disk = path.is_some();
-    let own_dir = models::models_dir().ok();
-    let using_kitty_copy = path
-        .as_ref()
-        .zip(own_dir.as_ref())
-        .map(|(p, d)| !models::is_within(p, d))
-        .unwrap_or(false);
 
     let engine_has_model = match crate::bigtiny::client::ensure_client(&app) {
         Ok(client) => client
@@ -72,9 +68,32 @@ pub async fn embedding_status(app: AppHandle) -> Result<EmbeddingStatus, String>
     })
 }
 
+/// Remove Bacon's own copy of the embedding model (another app's copy is never
+/// touched). A model the engine Bacon started has loaded cannot be deleted
+/// until the engine restarts.
+#[tauri::command]
+pub async fn remove_embedding_model() -> Result<(), String> {
+    let Some(model) = models::embedding_model().filter(|m| m.own) else {
+        return Err("Bacon has no copy of its own to remove".to_string());
+    };
+    tokio::task::spawn_blocking(move || std::fs::remove_file(&model.path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            tracing::warn!("could not remove the embedding model: {e}");
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                "The engine has the model open. Restart the engine, then remove it.".to_string()
+            } else {
+                "Could not remove the model file".to_string()
+            }
+        })
+}
+
 #[tauri::command]
 pub async fn download_embedding_model(app: AppHandle) -> Result<String, String> {
-    if models::embedding_model_ready() {
+    // Bacon's own copy already there? (Using Kitty's copy, Bacon may still
+    // download one of its own.)
+    if models::embedding_model().is_some_and(|m| m.own) {
         return Err("The embedding model is already installed".to_string());
     }
     let id = {

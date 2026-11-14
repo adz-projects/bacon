@@ -166,7 +166,13 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
 /// new note's id; the caller indexes it and removes the kept original.
 pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, String> {
     let source = get(pool, id).await?;
-    let body = text(pool, id).await?;
+    let mut body = text(pool, id).await?;
+    // The user's notes on the source come along, after the text.
+    if let Some(notes) =
+        super::source_notes::as_markdown(&super::source_notes::list(pool, id).await?)
+    {
+        body = format!("{}\n\n{notes}", body.trim_end());
+    }
     let note_id = super::new_id("note");
     let stamp = super::now();
     let placed_by = if source.folder_id == super::TO_BE_FILED {
@@ -346,5 +352,24 @@ mod tests {
         let note_id = convert_to_note(&pool, &source.id).await.unwrap();
         let note = crate::db::notes::get(&pool, &note_id).await.unwrap();
         assert_eq!(note.placed_by, "default");
+    }
+
+    #[tokio::test]
+    async fn notes_on_a_source_come_along_when_it_becomes_editable() {
+        let pool = test_pool().await;
+        let folder = folders::create_folder(&pool, "F", None).await.unwrap();
+        let source = create(&pool, &folder.id, "html", "Page", "/tmp/p.html", "fp")
+            .await
+            .unwrap();
+        chunks::reindex_source(&pool, &source.id, &[(None, "alpha beta".to_string())])
+            .await
+            .unwrap();
+        crate::db::source_notes::add(&pool, &source.id, 6, 10, "beta", "worth checking")
+            .await
+            .unwrap();
+        let note_id = convert_to_note(&pool, &source.id).await.unwrap();
+        let note = crate::db::notes::get(&pool, &note_id).await.unwrap();
+        assert!(note.body_md.starts_with("alpha beta"));
+        assert!(note.body_md.contains("> beta\n\nworth checking"));
     }
 }

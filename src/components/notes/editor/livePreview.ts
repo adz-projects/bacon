@@ -136,6 +136,16 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'CodeMark') {
           if (node.node.parent?.name === 'FencedCode') hideUnlessOnLine(node.from, node.to);
           else hideAlways(node.from, node.to);
+        } else if (name === 'Paragraph' && node.node.parent?.name === 'Document') {
+          // Lines split by a single line break (no blank line between) get
+          // paragraph spacing, so text typed with one Enter reads as separate
+          // paragraphs. A blank line already spaces itself.
+          const first = doc.lineAt(node.from).number;
+          const last = doc.lineAt(node.to).number;
+          for (let n = first; n < last; n++) {
+            const line = doc.line(n);
+            addLineClass(line.from, line.to, 'cm-para-gap');
+          }
         } else if (name === 'FencedCode') {
           addLineClass(node.from, node.to, 'cm-codeblock');
         } else if (name === 'Blockquote') {

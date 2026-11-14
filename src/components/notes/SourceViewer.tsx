@@ -1,7 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EditorView } from '@codemirror/view';
 import { save } from '@tauri-apps/plugin-dialog';
 import { ipc } from '@/lib/ipc';
-import type { VisionResult } from '@/lib/types';
+import type { SourceNote, VisionResult } from '@/lib/types';
+import { toByteOffset } from '@/lib/offsets';
+import { locateThreadRange } from './editor/commentAnchors';
+import SourceNotesPanel from './SourceNotesPanel';
 import { useNotesStore, VAULT } from '@/stores/notesStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import MarkdownView from './MarkdownView';
@@ -20,6 +24,78 @@ export default function SourceViewer() {
   const [pageCap, setPageCap] = useState(10);
   const [visionBusy, setVisionBusy] = useState(false);
   const [vision, setVision] = useState<VisionResult | null>(null);
+  // The user's notes on passages of the source, in a margin beside it.
+  const [notes, setNotes] = useState<SourceNote[]>([]);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [focusNoteId, setFocusNoteId] = useState<string | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const [layoutTick, setLayoutTick] = useState(0);
+  const layoutFrame = useRef<number | null>(null);
+  const onLayoutChange = useCallback(() => {
+    if (layoutFrame.current !== null) return;
+    layoutFrame.current = requestAnimationFrame(() => {
+      layoutFrame.current = null;
+      setLayoutTick((n) => n + 1);
+    });
+  }, []);
+
+  const reloadNotes = useCallback(() => {
+    ipc
+      .listSourceNotes(source.id)
+      .then(setNotes)
+      .catch(() => setNotes([]));
+  }, [source.id]);
+
+  useEffect(() => {
+    setNotesOpen(false);
+    setActiveNoteId(null);
+    reloadNotes();
+  }, [reloadNotes]);
+
+  useEffect(() => {
+    if (notes.length > 0) setNotesOpen(true);
+  }, [notes.length]);
+
+  // Where each note's passage is in the text as shown (re-found by its quote).
+  const ranges = useMemo(
+    () =>
+      text === null
+        ? []
+        : notes.flatMap((n) => {
+            const at = locateThreadRange(text, { ...n, status: 'open' });
+            return at ? [{ id: n.id, ...at }] : [];
+          }),
+    [notes, text]
+  );
+
+  const addNote = async (sel: { from: number; to: number; text: string }) => {
+    if (text === null) return;
+    try {
+      const created = await ipc.addSourceNote(
+        source.id,
+        toByteOffset(text, sel.from),
+        toByteOffset(text, sel.to),
+        sel.text,
+        ''
+      );
+      setNotes((prev) => [...prev, created]);
+      setNotesOpen(true);
+      setActiveNoteId(created.id);
+      setFocusNoteId(created.id);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const focusNote = (id: string) => {
+    setActiveNoteId(id);
+    const at = ranges.find((r) => r.id === id);
+    const view = viewRef.current;
+    if (at && view) {
+      view.dispatch({ effects: EditorView.scrollIntoView(at.from, { y: 'center' }) });
+    }
+  };
 
   const reloadText = () => {
     ipc
@@ -66,7 +142,7 @@ export default function SourceViewer() {
   return (
     <div className="editor-view">
       <div className="note-header">
-        <span className="note-title-input" style={{ fontWeight: 700 }}>
+        <span className="note-title-input source-title" title={source.title}>
           {source.title}
         </span>
         <span className="badge">{source.kind}</span>
@@ -111,6 +187,14 @@ export default function SourceViewer() {
         </select>
         <button
           className="icon-btn"
+          onClick={() => setNotesOpen((o) => !o)}
+          aria-expanded={notesOpen}
+          title="Your notes on this source"
+        >
+          Notes{notes.length > 0 ? ` (${notes.length})` : ''}
+        </button>
+        <button
+          className="icon-btn"
           onClick={() => setEditing(true)}
           title="Turn this into a note you can edit, in the same folder"
         >
@@ -147,13 +231,45 @@ export default function SourceViewer() {
         {text === null ? (
           <div style={{ padding: '1.5rem', color: 'var(--text-muted)' }}>Loading…</div>
         ) : (
-          <MarkdownView text={text} />
+          <div className="editor-row">
+            <div className="editor-column">
+              <MarkdownView
+                text={text}
+                viewRef={viewRef}
+                notes={ranges}
+                activeNoteId={activeNoteId}
+                onAddNote={(sel) => void addNote(sel)}
+                onNoteClick={(id) => {
+                  setNotesOpen(true);
+                  setActiveNoteId(id);
+                }}
+                onLayoutChange={onLayoutChange}
+              />
+            </div>
+            {notesOpen && (
+              <SourceNotesPanel
+                notes={notes}
+                activeId={activeNoteId}
+                focusId={focusNoteId}
+                noteTop={(id) => {
+                  const view = viewRef.current;
+                  const at = ranges.find((r) => r.id === id);
+                  if (!view || !at) return null;
+                  return view.documentTop + view.lineBlockAt(at.from).top;
+                }}
+                layoutTick={layoutTick}
+                onFocusNote={focusNote}
+                onChanged={reloadNotes}
+                onClose={() => setNotesOpen(false)}
+              />
+            )}
+          </div>
         )}
       </div>
       {editing && (
         <ConfirmDialog
           title="Make this source editable?"
-          message={`“${source.title}” becomes a note in the same folder, with its text as you see it here, ready to edit like any other note. It stops being a source: earlier citations to it no longer open, and it can't be read again with vision. The original file (${source.origin}) is not changed.`}
+          message={`“${source.title}” becomes a note in the same folder, with its text as you see it here, ready to edit like any other note. Your notes on it are added at the end. It stops being a source: earlier citations to it no longer open, and it can't be read again with vision. The original file (${source.origin}) is not changed.`}
           confirmLabel="Make editable"
           onConfirm={() =>
             void editSource(source.id).catch((e) => {

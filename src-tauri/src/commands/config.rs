@@ -30,3 +30,17 @@ pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String
 pub async fn get_config_recovered(app: AppHandle) -> Result<bool, String> {
     Ok(app.state::<AppState>().config_recovered)
 }
+
+/// Settings → Advanced → Danger zone. `kind` is `database` (notes and sources)
+/// or `everything` (also settings and stored keys). Carried out as the app
+/// restarts, before the database is opened again.
+#[tauri::command]
+pub async fn reset_app(app: AppHandle, kind: String) -> Result<(), String> {
+    let kind = crate::reset::ResetKind::parse(&kind).ok_or("Unknown reset")?;
+    crate::reset::request(kind).map_err(|e| {
+        tracing::warn!("could not request a reset: {e}");
+        "Could not prepare the reset".to_string()
+    })?;
+    app.request_restart();
+    Ok(())
+}

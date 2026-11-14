@@ -21,6 +21,8 @@ export interface Config {
   ribbon_position: string;
   decision_model: DecisionModelSettings;
   citation_style: string;
+  /** Reasoning effort for comment replies: default | off | minimal | low | medium | high. */
+  comment_effort: string;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
   setup_completed: boolean;
@@ -247,6 +249,19 @@ export interface Suggestion {
   range_end: number;
   replacement: string;
   status: 'pending' | 'accepted' | 'rejected';
+}
+
+/** The user's note on a passage of an imported source (never sent to a model). */
+export interface SourceNote {
+  id: string;
+  source_id: string;
+  /** UTF-8 byte offsets into the source's text. */
+  anchor_start: number;
+  anchor_end: number;
+  anchor_quote: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ThreadView extends CommentThread {

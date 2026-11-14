@@ -266,6 +266,38 @@ pub async fn delete_source(app: AppHandle, id: String) -> Result<(), String> {
     delete_source_inner(&pool(&app)?, &id).await
 }
 
+/// The user's notes on a source's passages.
+#[tauri::command]
+pub async fn list_source_notes(
+    app: AppHandle,
+    source_id: String,
+) -> Result<Vec<crate::db::source_notes::SourceNote>, String> {
+    crate::db::source_notes::list(&pool(&app)?, &source_id).await
+}
+
+/// A note on the passage `start..end` (UTF-8 bytes of the source's text).
+#[tauri::command]
+pub async fn add_source_note(
+    app: AppHandle,
+    source_id: String,
+    start: i64,
+    end: i64,
+    quote: String,
+    body: String,
+) -> Result<crate::db::source_notes::SourceNote, String> {
+    crate::db::source_notes::add(&pool(&app)?, &source_id, start, end, &quote, &body).await
+}
+
+#[tauri::command]
+pub async fn update_source_note(app: AppHandle, id: String, body: String) -> Result<(), String> {
+    crate::db::source_notes::update(&pool(&app)?, &id, &body).await
+}
+
+#[tauri::command]
+pub async fn delete_source_note(app: AppHandle, id: String) -> Result<(), String> {
+    crate::db::source_notes::delete(&pool(&app)?, &id).await
+}
+
 /// Turn an imported source into an editable note in the same folder, with the
 /// same title and its text as the body. The file it was imported from is not
 /// touched; Bacon's kept copy of it goes with the source.

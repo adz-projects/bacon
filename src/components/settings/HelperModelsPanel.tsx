@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ipc } from '@/lib/ipc';
 import type { DecisionModelSettings, ProbeResult } from '@/lib/types';
+import EmbeddingModelCard from './EmbeddingModelCard';
 import { useConfigStore } from '@/stores/configStore';
 
 const DIALECTS = [
@@ -91,6 +92,8 @@ export default function HelperModelsPanel() {
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
         Small, fast models that do quick jobs so your provider model does not have to.
       </p>
+
+      <EmbeddingModelCard />
 
       <h3>Decision model</h3>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>

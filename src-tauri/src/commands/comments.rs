@@ -4,7 +4,7 @@
 //! action (commands below), and it snapshots a version first.
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bigtiny::chat;
 use crate::db::{comments, notes};
@@ -205,12 +205,23 @@ pub async fn send_comment(
         };
         let app3 = app2.clone();
         let tid = thread_id2.clone();
-        let outcome = crate::bigtiny::failover::send_turn(
+        // Comments are quick exchanges: they run at the effort chosen in
+        // Settings (low unless the user changes it).
+        let effort = crate::bigtiny::failover::effort_value(
+            &app2
+                .state::<crate::state::AppState>()
+                .config
+                .lock()
+                .unwrap()
+                .comment_effort,
+        );
+        let outcome = crate::bigtiny::failover::send_turn_with_effort(
             &app2,
             &client,
             &session_id,
             serde_json::json!({ "message": prompt }),
             false,
+            Some(effort),
             move |delta| {
                 let _ = app3.emit(
                     "comment://delta",

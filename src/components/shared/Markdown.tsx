@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { ipc } from '@/lib/ipc';
 import { GFM, parser } from '@lezer/markdown';
 import type { SyntaxNode } from '@lezer/common';
 
@@ -66,7 +66,7 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
         title={href}
         onClick={(e) => {
           e.preventDefault();
-          void openUrl(href).catch(() => {});
+          void ipc.openLink(href).catch(() => {});
         }}
       >
         {content}

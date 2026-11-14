@@ -10,6 +10,7 @@ pub mod filing;
 pub mod folders;
 pub mod notes;
 pub mod search;
+pub mod source_notes;
 pub mod sources;
 pub mod tags;
 pub mod vectors;

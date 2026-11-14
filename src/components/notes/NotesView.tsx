@@ -205,6 +205,15 @@ function NoteEditorView() {
     void refreshThreads();
   }, [refreshThreads]);
 
+  // Resolving or deleting the last open comment closes the panel (opening it
+  // with no comments, to read how to start one, does not).
+  const openCount = threads.filter((t) => t.status !== 'resolved').length;
+  const lastOpenCount = useRef(openCount);
+  useEffect(() => {
+    if (lastOpenCount.current > 0 && openCount === 0) setThreadsOpen(false);
+    lastOpenCount.current = openCount;
+  }, [openCount]);
+
   // A resolved or deleted comment no longer has a highlight to focus.
   useEffect(() => {
     if (
@@ -382,6 +391,22 @@ function NoteEditorView() {
             </option>
           ))}
         </select>
+        {threads.length > 0 && (
+          // Opens the comments, including when every one is resolved (there
+          // is no highlight in the text left to click).
+          <button
+            className="icon-btn"
+            onClick={() => setThreadsOpen((o) => !o)}
+            aria-expanded={threadsOpen}
+            title={
+              openCount === 0
+                ? 'All comments are resolved; open them to read or reopen one'
+                : 'Show the comments on this note'
+            }
+          >
+            Comments ({threads.length})
+          </button>
+        )}
         <button
           className="icon-btn"
           onClick={() => setHistoryOpen(!historyOpen)}

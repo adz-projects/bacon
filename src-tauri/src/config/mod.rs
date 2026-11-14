@@ -95,6 +95,10 @@ pub struct Config {
     pub decision_model: DecisionModelSettings,
     /// Bibliography style the Cite action formats in: `apa` | `mla` | `chicago`.
     pub citation_style: String,
+    /// How hard the model reasons when it answers a comment: `low` (default,
+    /// quick), `minimal`, `medium`, `high`, `off`, or `default` (the model's
+    /// own). A model that rejects effort settings gets its default instead.
+    pub comment_effort: String,
     /// Engine launch override (Advanced settings). `None` = bundled binary,
     /// then the dev fallback.
     pub bigtiny_command: Option<String>,
@@ -119,6 +123,7 @@ impl Default for Config {
             ribbon_position: "bottom".to_string(),
             decision_model: DecisionModelSettings::default(),
             citation_style: "apa".to_string(),
+            comment_effort: "low".to_string(),
             bigtiny_command: None,
             bigtiny_args: None,
             setup_completed: false,
@@ -278,11 +283,15 @@ pub fn patched(current: &Config, patch: &serde_json::Value) -> Result<Config, St
 /// the externalBin exe next to the debug executable, but without its DLLs —
 /// spawning that copy dies instantly with STATUS_DLL_NOT_FOUND.
 pub fn default_bigtiny_launch() -> (String, Vec<String>) {
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("binaries")
-        .join("bigtiny2-daemon-x86_64-pc-windows-msvc.exe");
-    if dev.exists() {
-        return (dev.to_string_lossy().into_owned(), Vec::new());
+    // Dev builds only: a release must run the engine shipped beside it, never
+    // one from the source checkout it was built in.
+    if cfg!(debug_assertions) {
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join("bigtiny2-daemon-x86_64-pc-windows-msvc.exe");
+        if dev.exists() {
+            return (dev.to_string_lossy().into_owned(), Vec::new());
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -317,6 +326,9 @@ pub fn bundled_kitty_tools_path() -> Option<PathBuf> {
                 return Some(bundled);
             }
         }
+    }
+    if !cfg!(debug_assertions) {
+        return None;
     }
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("binaries")

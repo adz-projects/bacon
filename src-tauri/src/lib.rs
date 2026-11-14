@@ -15,6 +15,7 @@ mod library;
 mod lifecycle;
 mod models;
 mod reference;
+mod reset;
 mod state;
 mod util;
 mod vault;
@@ -32,6 +33,11 @@ pub fn run() {
                 .unwrap_or_else(|_| "bacon_lib=info,warn".into()),
         )
         .init();
+
+    // A reset asked for in Settings is carried out before anything opens the
+    // files it removes.
+    #[cfg(desktop)]
+    reset::apply_pending();
 
     let (cfg, recovered) = config::load_with_recovery();
 
@@ -178,6 +184,13 @@ pub fn run() {
             commands::sources::move_source,
             commands::sources::delete_source,
             commands::sources::convert_source_to_note,
+            commands::sources::list_source_notes,
+            commands::sources::add_source_note,
+            commands::sources::update_source_note,
+            commands::sources::delete_source_note,
+            commands::links::open_link,
+            commands::models::remove_embedding_model,
+            commands::config::reset_app,
             commands::export::preexport_checks,
             commands::reference::lookup_reference,
             commands::export::export_note_docx,

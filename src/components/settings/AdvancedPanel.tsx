@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ipc } from '@/lib/ipc';
 import type { EngineInfo } from '@/lib/types';
 import { useStackStore } from '@/stores/stackStore';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useConfigDraft } from './useConfigDraft';
 
 export default function AdvancedPanel() {
@@ -9,6 +10,8 @@ export default function AdvancedPanel() {
   const status = useStackStore((s) => s.status);
   const [engine, setEngine] = useState<EngineInfo | null>(null);
   const [restartMsg, setRestartMsg] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<'database' | 'everything' | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   useEffect(() => {
     void ipc
@@ -96,6 +99,27 @@ export default function AdvancedPanel() {
         />
       </div>
 
+      <h3>Comments</h3>
+      <div className="field" style={{ maxWidth: '360px' }}>
+        <label htmlFor="comment-effort">Reasoning effort for comment replies</label>
+        <select
+          id="comment-effort"
+          value={draft.comment_effort}
+          onChange={(e) => set('comment_effort', e.target.value)}
+        >
+          <option value="low">Low — quick replies (default)</option>
+          <option value="minimal">Minimal</option>
+          <option value="medium">Medium</option>
+          <option value="high">High — slower, more thorough</option>
+          <option value="off">Off</option>
+          <option value="default">The model&apos;s own default</option>
+        </select>
+        <p className="hint">
+          Models that have no effort setting simply use their default. Ask everything and folder
+          chat are not affected.
+        </p>
+      </div>
+
       <h3>Auto-filing</h3>
       <div className="field-row">
         <div className="field" style={{ width: '200px' }}>
@@ -130,6 +154,52 @@ export default function AdvancedPanel() {
       <button className="primary-btn" onClick={() => void save()} disabled={saving}>
         {saving ? 'Saving…' : 'Save'}
       </button>
+
+      <h3>Danger zone</h3>
+      <div className="card danger-zone">
+        <div className="danger-row">
+          <div>
+            <strong>Reset the database</strong>
+            <p className="hint">
+              Deletes every note, folder, tag, source, comment, version and the vault. Settings,
+              providers and keys are kept. Bacon restarts.
+            </p>
+          </div>
+          <button className="danger-btn" onClick={() => setResetting('database')}>
+            Reset database…
+          </button>
+        </div>
+        <div className="danger-row">
+          <div>
+            <strong>Reset everything</strong>
+            <p className="hint">
+              The database reset, plus all settings and the keys Bacon stored for providers. Bacon
+              restarts as if newly installed. Downloaded models are kept.
+            </p>
+          </div>
+          <button className="danger-btn" onClick={() => setResetting('everything')}>
+            Reset everything…
+          </button>
+        </div>
+        {resetError && <p className="form-error">{resetError}</p>}
+      </div>
+      {resetting && (
+        <ConfirmDialog
+          title={resetting === 'database' ? 'Reset the database?' : 'Reset everything?'}
+          message={
+            resetting === 'database'
+              ? 'Every note, folder, tag, source, comment and version is deleted, and the vault with it. This cannot be undone. Export anything you want to keep first.'
+              : 'All notes and sources, every setting, and the provider keys Bacon stored are deleted. This cannot be undone. Export anything you want to keep first.'
+          }
+          confirmLabel={resetting === 'database' ? 'Delete all notes' : 'Delete everything'}
+          danger
+          onConfirm={() => {
+            const kind = resetting;
+            void ipc.resetApp(kind).catch((e) => setResetError(String(e)));
+          }}
+          onClose={() => setResetting(null)}
+        />
+      )}
     </>
   );
 }

@@ -24,6 +24,9 @@ pub struct TurnOutcome {
     /// in time — so the same turn can be tried on the next provider. False once
     /// any text has arrived: retrying then would repeat what was already shown.
     pub failover: bool,
+    /// The provider refused the reasoning-effort setting (engine
+    /// `error_type: "effort_rejected"`); the turn can be resent without it.
+    pub effort_rejected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,6 +229,9 @@ fn handle_event(event: &SSEEvent, outcome: &mut TurnOutcome, on_delta: &mut impl
                 .or_else(|| event.content.clone())
                 .unwrap_or_else(|| "the provider reported an error".to_string());
             outcome.error = Some(message);
+            if event.error_type.as_deref() == Some("effort_rejected") {
+                outcome.effort_rejected = true;
+            }
         }
         _ => {}
     }

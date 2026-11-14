@@ -62,6 +62,7 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
         cards.push(card);
     }
     let client = ensure_client(app)?;
+    super::failover::forget_effort_rejections();
     sync_cards(&client, &cards, default_id.as_deref()).await
 }
 

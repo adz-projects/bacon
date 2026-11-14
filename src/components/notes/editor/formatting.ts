@@ -15,7 +15,7 @@ import {
 } from '@codemirror/state';
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { ipc } from '@/lib/ipc';
 import { toggleInline, type InlineMark } from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
@@ -344,7 +344,7 @@ export function linkClicks(onOpenSource?: (sourceId: string) => void): Extension
       if (editable && !(event.ctrlKey || event.metaKey)) return false;
       if (!/^(https?:|mailto:)/i.test(href)) return false;
       event.preventDefault();
-      void openUrl(href).catch(() => {});
+      void ipc.openLink(href).catch(() => {});
       return true;
     },
   });

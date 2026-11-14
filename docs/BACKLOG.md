@@ -16,7 +16,6 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 - Filing triggers on close/idle of the note itself and on external writes
   (tool-created notes); no manual "File all" backfill action yet.
 - Bundle size: main chunk ~850 kB (CodeMirror + React). Code-split if it matters.
-- Replace placeholder icons (currently copied from Kitty) with Bacon artwork.
 - NSIS uninstall hook purging `%APPDATA%/Bacon` (Kitty has `nsis-hooks.nsh`).
 - Spellcheck: webview checker can't skip code blocks/URLs per-range; a custom
   checker is needed for full spec compliance.
@@ -59,6 +58,9 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 - Accepting a suggestion and restoring a version are serialized per note (`db::note_lock`) and claim
   atomically, but are still several transactions: a crash mid-way can leave the note rewritten without
   its re-anchoring. A single transaction needs tx-aware `notes::update`/`snapshot_if_changed`.
+- Reasoning effort for comments is sent as chosen (default `low`) and dropped for a card whose model
+  rejects it (`effort_rejected`). Kitty's per-model ladder detection (`bigtiny/effort`, ~1.9k lines with
+  its OpenRouter catalog client) is not ported, so the setting cannot list only the levels a model offers.
 - Model downloads still write each streamed chunk with blocking `write_all` on the async runtime
   (`models/download.rs::append_stream`); the final hash now runs on a blocking thread.
 

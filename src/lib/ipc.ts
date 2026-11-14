@@ -40,6 +40,7 @@ import type {
   VersionMeta,
   VaultStatus,
   VisionResult,
+  SourceNote,
 } from './types';
 
 export const ipc = {
@@ -117,6 +118,8 @@ export const ipc = {
   rebuildIndex: () => invoke<void>('rebuild_index'),
   indexStatus: () => invoke<IndexStatus>('index_status'),
   embeddingStatus: () => invoke<EmbeddingStatus>('embedding_status'),
+  /** Delete Bacon's own copy of EmbeddingGemma 2 (never another app's). */
+  removeEmbeddingModel: () => invoke<void>('remove_embedding_model'),
   downloadEmbeddingModel: () => invoke<string>('download_embedding_model'),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
 
@@ -131,7 +134,16 @@ export const ipc = {
   sourceText: (id: string) => invoke<string>('source_text', { id }),
   moveSource: (id: string, folderId: string) => invoke<Source>('move_source', { id, folderId }),
   deleteSource: (id: string) => invoke<void>('delete_source', { id }),
+  listSourceNotes: (sourceId: string) => invoke<SourceNote[]>('list_source_notes', { sourceId }),
+  addSourceNote: (sourceId: string, start: number, end: number, quote: string, body: string) =>
+    invoke<SourceNote>('add_source_note', { sourceId, start, end, quote, body }),
+  updateSourceNote: (id: string, body: string) => invoke<void>('update_source_note', { id, body }),
+  deleteSourceNote: (id: string) => invoke<void>('delete_source_note', { id }),
   /** Turn a source into an editable note in its place; returns the note's id. */
+  /** Wipe Bacon's notes (`database`) or everything (`everything`) and restart. */
+  resetApp: (kind: 'database' | 'everything') => invoke<void>('reset_app', { kind }),
+  /** Open a web or email link in the browser, brought to the front. */
+  openLink: (url: string) => invoke<void>('open_link', { url }),
   convertSourceToNote: (id: string) => invoke<string>('convert_source_to_note', { id }),
 
   preexportChecks: (noteId: string) => invoke<ExportCheck[]>('preexport_checks', { noteId }),

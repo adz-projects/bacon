@@ -32,6 +32,39 @@ use crate::state::AppState;
 const COOLDOWN: Duration = Duration::from_secs(90);
 
 static COOLED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// Cards whose model refused a reasoning-effort setting: they get the model's
+/// default from then on (until the cards are synced again, e.g. edited).
+static EFFORT_REJECTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn effort_rejected(card: &str) -> bool {
+    EFFORT_REJECTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|s| s.contains(card))
+}
+
+fn mark_effort_rejected(card: &str) {
+    EFFORT_REJECTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(card.to_string());
+}
+
+/// The cards changed (a sync): their models may take effort settings now.
+pub fn forget_effort_rejections() {
+    *EFFORT_REJECTED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// The engine's `thinking_effort` value for a setting: `default` (or empty)
+/// means the model's own, sent as `""`.
+pub fn effort_value(setting: &str) -> String {
+    match setting.trim() {
+        "" | "default" => String::new(),
+        level => level.to_string(),
+    }
+}
 
 fn cooled_now() -> HashSet<String> {
     let mut guard = COOLED.lock().unwrap_or_else(|p| p.into_inner());
@@ -171,17 +204,25 @@ async fn candidates(app: &AppHandle, need_vision: bool) -> Vec<Candidate> {
 
 /// Pin `candidate` on this session, so this turn (and only this turn's
 /// session) uses it. The model is cleared with it: a model name belongs to the
-/// provider it came from.
+/// provider it came from. With `effort`, the session's reasoning effort is set
+/// too (`""` = the model's default; always that for a card that refused one).
 async fn pin(
     client: &BigTinyClient,
     session_id: &str,
     candidate: &Candidate,
+    effort: Option<&str>,
 ) -> Result<(), String> {
+    let mut body = json!({ "provider": candidate.id, "model": Value::Null });
+    if let Some(level) = effort {
+        let level = if effort_rejected(&candidate.id) {
+            ""
+        } else {
+            level
+        };
+        body["thinking_effort"] = json!(level);
+    }
     client
-        .patch_json(
-            &format!("/api/chat/{session_id}/config"),
-            &json!({ "provider": candidate.id, "model": Value::Null }),
-        )
+        .patch_json(&format!("/api/chat/{session_id}/config"), &body)
         .await
         .map(|_| ())
 }
@@ -196,6 +237,22 @@ pub async fn send_turn(
     need_vision: bool,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
+    send_turn_with_effort(app, client, session_id, body, need_vision, None, on_delta).await
+}
+
+/// `send_turn` with a reasoning effort for this session (`Some("")` = the
+/// model's default). A provider that refuses the effort is asked again,
+/// once, at its default, and is not asked for an effort again.
+pub async fn send_turn_with_effort(
+    app: &AppHandle,
+    client: &BigTinyClient,
+    session_id: &str,
+    body: Value,
+    need_vision: bool,
+    effort: Option<String>,
+    on_delta: impl FnMut(&str) + Send,
+) -> Result<TurnOutcome, String> {
+    let effort = effort.as_deref();
     let timeout = app
         .state::<AppState>()
         .config
@@ -214,11 +271,12 @@ pub async fn send_turn(
         &plan,
         |c| {
             let c = c.clone();
-            async move { pin(client, session_id, &c).await }
+            async move { pin(client, session_id, &c, effort).await }
         },
-        |_, is_last| {
+        |c, is_last| {
             let body = body.clone();
             let sink = &sink;
+            let c = c.clone();
             async move {
                 // Only a provider with another behind it is hurried along.
                 let limit = (!is_last).then_some(timeout);
@@ -226,7 +284,18 @@ pub async fn send_turn(
                     let mut f = sink.lock().unwrap_or_else(|p| p.into_inner());
                     (*f)(delta)
                 };
-                let outcome = send_when_free(client, session_id, body, limit, &mut forward).await?;
+                let mut outcome =
+                    send_when_free(client, session_id, body.clone(), limit, &mut forward).await?;
+                if outcome.effort_rejected
+                    && effort.is_some_and(|e| !e.is_empty())
+                    && !effort_rejected(&c.id)
+                {
+                    // The model takes no effort setting: ask again at its default.
+                    tracing::info!("{} refused the reasoning effort; using its default", c.name);
+                    mark_effort_rejected(&c.id);
+                    pin(client, session_id, &c, effort).await?;
+                    outcome = send_when_free(client, session_id, body, limit, &mut forward).await?;
+                }
                 if outcome.failover {
                     if limit.is_some() {
                         // It may still be running: stop it so the next can start.

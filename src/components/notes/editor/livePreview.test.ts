@@ -85,3 +85,37 @@ describe('live preview: links and strikethrough', () => {
     expect(seen.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['~~', '~~']);
   });
 });
+
+describe('live preview: paragraph spacing', () => {
+  /** The line classes on each line of `doc`. */
+  function lineClasses(doc: string): string[][] {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [markdown({ base: markdownLanguage }), livePreview],
+      }),
+      parent: document.body,
+    });
+    ensureSyntaxTree(view.state, doc.length, 1000);
+    view.dispatch({ selection: { anchor: 0 } });
+    const out: string[][] = doc.split('\n').map(() => []);
+    view.plugin(livePreview)?.decorations.between(0, doc.length, (from, to, value) => {
+      const cls = (value.spec as { class?: string }).class;
+      if (from === to && cls) out[view.state.doc.lineAt(from).number - 1].push(cls);
+    });
+    view.destroy();
+    return out;
+  }
+
+  it('spaces lines split by a single break, not lines already split by a blank line', () => {
+    const lines = lineClasses('one\ntwo\n\nthree');
+    expect(lines[0]).toContain('cm-para-gap');
+    expect(lines[1]).not.toContain('cm-para-gap');
+    expect(lines[3]).not.toContain('cm-para-gap');
+  });
+
+  it('leaves list items alone', () => {
+    const lines = lineClasses('- a\n- b');
+    expect(lines.flat()).not.toContain('cm-para-gap');
+  });
+});

@@ -365,11 +365,22 @@ export default function ThreadPanel({
       aria-label="Comment threads"
       style={{ minHeight: layout.height }}
     >
-      <div className="history-header thread-margin-head" ref={headRef}>
-        <span style={{ flex: 1 }}>Comments</span>
-        <button className="icon-btn" onClick={onClose} aria-label="Close comments">
-          ✕
-        </button>
+      {/* Pinned to the top of the margin: the title, and while there are no
+          comments, how to start one. */}
+      <div className="thread-margin-head" ref={headRef}>
+        <div className="history-header">
+          <span style={{ flex: 1 }}>Comments</span>
+          <button className="icon-btn" onClick={onClose} aria-label="Close comments">
+            ✕
+          </button>
+        </div>
+        {active.length === 0 && (
+          <p className="hint thread-margin-hint">
+            Select text in the note and press Comment to start a thread. The commented passage stays
+            highlighted and moves with the text as you edit. Resolve a comment (✓) to archive it, or
+            delete it (✕).
+          </p>
+        )}
       </div>
       {anchored.map((t) =>
         renderThread(t, { position: 'absolute', left: 0, right: 0, top: layout.tops[t.id] ?? 0 })
@@ -382,13 +393,6 @@ export default function ThreadPanel({
         className="thread-rest"
         style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
       >
-        {active.length === 0 && (
-          <p className="hint" style={{ padding: '0.75rem', fontSize: '0.82rem' }}>
-            Select text in the note and press Comment to start a thread. The commented passage stays
-            highlighted and moves with the text as you edit. Resolve a comment (✓) to archive it, or
-            delete it (✕).
-          </p>
-        )}
         {loose.map((t) => renderThread(t))}
         {resolved.length > 0 && (
           <>

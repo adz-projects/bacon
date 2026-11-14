@@ -213,7 +213,7 @@ export default function FolderTree() {
             {folder.name}
           </button>
           <span className="row-actions">
-            {folder.id !== VAULT && (
+            {folder.id !== VAULT && folder.id !== TO_BE_FILED && (
               <button
                 aria-label={`New subfolder in ${folder.name}`}
                 title="New subfolder"

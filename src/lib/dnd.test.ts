@@ -60,7 +60,7 @@ describe('canDrop — folders', () => {
         folders.find((f) => f.id === 'b')!,
         folders
       ).map((f) => f.id)
-    ).toEqual(['to-be-filed', 'd']);
+    ).toEqual(['d']); // To Be Filed takes no subfolders
   });
 });
 

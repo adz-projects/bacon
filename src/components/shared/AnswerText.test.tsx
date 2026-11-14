@@ -1,0 +1,59 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from 'vitest';
+import { createRoot } from 'react-dom/client';
+import { act } from 'react';
+import type { Citation } from '@/lib/types';
+import AnswerText from './AnswerText';
+
+function render(text: string, citations: Citation[] = []): HTMLElement {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  act(() => {
+    createRoot(host).render(<AnswerText text={text} citations={citations} onCite={() => {}} />);
+  });
+  return host;
+}
+
+const cite: Citation = {
+  chunk_id: 'note:n:0',
+  note_id: 'n',
+  source_id: null,
+  title: 'My note',
+  page: null,
+  read_by: 'text',
+};
+
+describe('AnswerText', () => {
+  it('draws markdown as formatted text', () => {
+    const el = render(
+      '## Summary\n\nThis is **bold**, _italic_ and `code`.\n\n- one\n- two\n\n| A | B |\n| - | - |\n| 1 | 2 |'
+    );
+    expect(el.querySelector('h4')?.textContent).toBe('Summary');
+    expect(el.querySelector('strong')?.textContent).toBe('bold');
+    expect(el.querySelector('em')?.textContent).toBe('italic');
+    expect(el.querySelector('code')?.textContent).toBe('code');
+    expect(el.querySelectorAll('li')).toHaveLength(2);
+    expect(el.querySelectorAll('td')).toHaveLength(2);
+    expect(el.textContent).not.toContain('**');
+  });
+
+  it('puts citation chips where the markers were, even inside formatting', () => {
+    const el = render('A **fact** [chunk:note:n:0] and [chunk:gone].', [cite]);
+    const chips = el.querySelectorAll('.citation-chip');
+    expect(chips).toHaveLength(1);
+    expect(chips[0].textContent).toBe('My note');
+    expect(el.textContent).not.toContain('chunk:');
+    expect(el.querySelector('a')).toBeNull();
+  });
+
+  it('sets apart text from the model’s own knowledge', () => {
+    const el = render('From my own knowledge (not from your notes): water is wet.');
+    expect(el.querySelector('.own-knowledge')?.textContent).toContain('From my own knowledge');
+  });
+
+  it('shows raw HTML as text, never as markup', () => {
+    const el = render('<img src=x onerror=alert(1)> hi');
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.textContent).toContain('<img');
+  });
+});

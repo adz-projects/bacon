@@ -1,0 +1,214 @@
+import { Fragment, type ReactNode } from 'react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { GFM, parser } from '@lezer/markdown';
+import type { SyntaxNode } from '@lezer/common';
+
+const md = parser.configure(GFM);
+
+/** Nodes that are markup only: their text never shows. */
+const MARKS = new Set([
+  'HeaderMark',
+  'EmphasisMark',
+  'CodeMark',
+  'LinkMark',
+  'QuoteMark',
+  'ListMark',
+  'StrikethroughMark',
+  'TableDelimiter',
+  'CodeInfo',
+  'LinkTitle',
+  'LinkLabel',
+  'TaskMarker',
+]);
+
+const SAFE_HREF = /^(https?:|mailto:)/i;
+
+interface MarkdownProps {
+  text: string;
+  /** How plain text runs are drawn (e.g. to put citation chips inside them). */
+  renderText?: (text: string, key: string) => ReactNode;
+  className?: string;
+}
+
+/** Markdown (GFM) drawn as formatted text: headings, emphasis, lists,
+    quotes, code, links and tables. Raw HTML is shown as text, never run. */
+export default function Markdown({ text, renderText, className }: MarkdownProps) {
+  const tree = md.parse(text);
+  const draw = renderText ?? ((t: string, key: string) => <Fragment key={key}>{t}</Fragment>);
+  let keyN = 0;
+  const key = () => `m${keyN++}`;
+
+  const children = (node: SyntaxNode): SyntaxNode[] => {
+    const out: SyntaxNode[] = [];
+    for (let c = node.firstChild; c; c = c.nextSibling) out.push(c);
+    return out;
+  };
+
+  /** The inline content of `node` between `from` and `to`. */
+  const inline = (node: SyntaxNode, from = node.from, to = node.to): ReactNode[] => {
+    const out: ReactNode[] = [];
+    let pos = from;
+    for (const child of children(node)) {
+      if (child.to <= from || child.from >= to) continue;
+      if (child.from > pos) out.push(draw(text.slice(pos, child.from), key()));
+      out.push(inlineNode(child));
+      pos = child.to;
+    }
+    if (pos < to) out.push(draw(text.slice(pos, to), key()));
+    return out;
+  };
+
+  const link = (href: string, content: ReactNode[]) =>
+    SAFE_HREF.test(href) ? (
+      <a
+        key={key()}
+        href={href}
+        title={href}
+        onClick={(e) => {
+          e.preventDefault();
+          void openUrl(href).catch(() => {});
+        }}
+      >
+        {content}
+      </a>
+    ) : (
+      <Fragment key={key()}>{content}</Fragment>
+    );
+
+  const inlineNode = (node: SyntaxNode): ReactNode => {
+    const name = node.name;
+    if (MARKS.has(name)) return null;
+    switch (name) {
+      case 'Emphasis':
+        return <em key={key()}>{inline(node)}</em>;
+      case 'StrongEmphasis':
+        return <strong key={key()}>{inline(node)}</strong>;
+      case 'Strikethrough':
+        return <s key={key()}>{inline(node)}</s>;
+      case 'InlineCode':
+        return <code key={key()}>{text.slice(node.from, node.to).replace(/^`+|`+$/g, '')}</code>;
+      case 'HardBreak':
+        return <br key={key()} />;
+      case 'Escape':
+        return draw(text.slice(node.from + 1, node.to), key());
+      case 'URL': {
+        const raw = text.slice(node.from, node.to);
+        const href = /^www\./i.test(raw)
+          ? `https://${raw}`
+          : /^[^@\s]+@[^@\s]+$/.test(raw)
+            ? `mailto:${raw}`
+            : raw;
+        return link(href, [raw]);
+      }
+      case 'Autolink': {
+        const url = children(node).find((c) => c.name === 'URL');
+        const raw = url ? text.slice(url.from, url.to) : '';
+        return link(raw, [raw]);
+      }
+      case 'Link':
+      case 'Image': {
+        const marks = children(node).filter((c) => c.name === 'LinkMark');
+        const url = children(node).find((c) => c.name === 'URL');
+        if (marks.length < 2 || !url) return draw(text.slice(node.from, node.to), key());
+        const labelFrom = marks[0].to;
+        const labelTo = marks[1].from;
+        const label = inline(node, labelFrom, labelTo).filter((c) => c !== null);
+        if (name === 'Image') return draw(text.slice(labelFrom, labelTo), key());
+        return link(text.slice(url.from, url.to), label);
+      }
+      default:
+        return children(node).length > 0 ? (
+          <Fragment key={key()}>{inline(node)}</Fragment>
+        ) : (
+          draw(text.slice(node.from, node.to), key())
+        );
+    }
+  };
+
+  const block = (node: SyntaxNode): ReactNode => {
+    const name = node.name;
+    if (MARKS.has(name)) return null;
+    const heading = /^(?:ATXHeading|SetextHeading)(\d)$/.exec(name);
+    if (heading) {
+      const H = `h${Math.min(6, Number(heading[1]) + 2)}` as 'h3';
+      // The heading text starts after the `#`s and the space that follows them.
+      const mark = node.getChild('HeaderMark');
+      let from = node.from;
+      if (mark && mark.from === node.from) {
+        from = mark.to;
+        while (text[from] === ' ' || text[from] === '\t') from += 1;
+      }
+      return <H key={key()}>{inline(node, from)}</H>;
+    }
+    switch (name) {
+      case 'Paragraph':
+        return <p key={key()}>{inline(node)}</p>;
+      case 'BulletList':
+        return <ul key={key()}>{children(node).map(block)}</ul>;
+      case 'OrderedList': {
+        const first = node.firstChild?.getChild('ListMark');
+        const start = first ? parseInt(text.slice(first.from, first.to), 10) : 1;
+        return (
+          <ol key={key()} start={Number.isFinite(start) ? start : 1}>
+            {children(node).map(block)}
+          </ol>
+        );
+      }
+      case 'ListItem':
+        return <li key={key()}>{children(node).map(block)}</li>;
+      case 'Blockquote':
+        return <blockquote key={key()}>{children(node).map(block)}</blockquote>;
+      case 'FencedCode':
+      case 'CodeBlock': {
+        const code = children(node)
+          .filter((c) => c.name === 'CodeText')
+          .map((c) => text.slice(c.from, c.to))
+          .join('\n');
+        const body =
+          name === 'CodeBlock' && !code
+            ? text.slice(node.from, node.to).replace(/^ {4}/gm, '')
+            : code;
+        return (
+          <pre key={key()}>
+            <code>{body}</code>
+          </pre>
+        );
+      }
+      case 'HorizontalRule':
+        return <hr key={key()} />;
+      case 'Table': {
+        const rows = children(node).filter(
+          (c) => c.name === 'TableHeader' || c.name === 'TableRow'
+        );
+        const cells = (row: SyntaxNode, header: boolean) =>
+          children(row)
+            .filter((c) => c.name === 'TableCell')
+            .map((c) =>
+              header ? <th key={key()}>{inline(c)}</th> : <td key={key()}>{inline(c)}</td>
+            );
+        const [head, ...body] = rows;
+        return (
+          <table key={key()}>
+            {head && (
+              <thead>
+                <tr>{cells(head, true)}</tr>
+              </thead>
+            )}
+            <tbody>
+              {body.map((r) => (
+                <tr key={key()}>{cells(r, false)}</tr>
+              ))}
+            </tbody>
+          </table>
+        );
+      }
+      case 'LinkReference':
+        return null;
+      default:
+        // HTML blocks, comments and anything unknown show as plain text.
+        return <p key={key()}>{draw(text.slice(node.from, node.to), key())}</p>;
+    }
+  };
+
+  return <div className={`markdown ${className ?? ''}`}>{children(tree.topNode).map(block)}</div>;
+}

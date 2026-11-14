@@ -53,10 +53,11 @@ describe('live preview: links and strikethrough', () => {
     expect(hidden).toContain('](https://x.com)');
   });
 
-  it('reveals the raw link while the cursor is inside it, so it can be edited', () => {
+  it('keeps the link syntax hidden with the caret in the label (no jumping line)', () => {
     const seen = decorations('see [the docs](https://x.com) now', 8);
     expect(seen.find((s) => s.className === 'cm-link-label')?.text).toBe('the docs');
-    expect(seen.filter((s) => s.className === undefined)).toEqual([]);
+    const hidden = seen.filter((s) => s.className === undefined).map((s) => s.text);
+    expect(hidden).toEqual(['[', '](https://x.com)']);
   });
 
   it('renders bare web and email addresses as links', () => {
@@ -67,6 +68,15 @@ describe('live preview: links and strikethrough', () => {
       ['www.x.com', 'https://www.x.com'],
       ['me@x.com', 'mailto:me@x.com'],
     ]);
+  });
+
+  it('keeps block markers hidden when the caret is on their line', () => {
+    const heading = decorations('# Title\nbody', 4);
+    expect(heading.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['# ']);
+    const quote = decorations('> said\nbody', 4);
+    expect(quote.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['>']);
+    const code = decorations('use `x` here', 5);
+    expect(code.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['`', '`']);
   });
 
   it('strikes through ~~text~~ and hides its markers', () => {

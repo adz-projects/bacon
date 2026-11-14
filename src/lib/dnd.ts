@@ -13,7 +13,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { create } from 'zustand';
 import type { Folder } from '@/lib/types';
-import { useNotesStore, VAULT } from '@/stores/notesStore';
+import { TO_BE_FILED, useNotesStore, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
 export const ROOT_DROP = '__root__';
@@ -72,6 +72,7 @@ export function canDrop(item: DragItem, targetId: string, folders: Folder[]): bo
   if (targetId === VAULT && item.kind !== 'note') return false;
   if (item.kind === 'folder') {
     return (
+      targetId !== TO_BE_FILED && // the inbox has no subfolders
       targetId !== item.fromId && // already its parent
       !isInside(folders, targetId, item.id) // not into itself or its own subtree
     );

@@ -81,10 +81,19 @@ pub fn run() {
             let state = app.state::<AppState>();
             let _ = state.db.set(pool.clone());
             db::spawn_data_version_watcher(&handle, pool.clone());
+            let maint_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 match db::versions::thin(&pool, chrono::Utc::now()).await {
                     Ok(n) if n > 0 => tracing::info!("thinned {n} old note versions"),
                     Err(e) => tracing::warn!("version thinning: {e}"),
+                    _ => {}
+                }
+                match commands::sources::reextract_html_sources(&pool).await {
+                    Ok(n) if n > 0 => {
+                        tracing::info!("re-extracted {n} imported HTML sources");
+                        crate::bigtiny::embeddings::spawn_index_sweep(&maint_handle);
+                    }
+                    Err(e) => tracing::warn!("HTML re-extraction: {e}"),
                     _ => {}
                 }
             });

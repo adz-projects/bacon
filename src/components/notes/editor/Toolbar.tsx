@@ -3,6 +3,8 @@ import { hint, resolveBindings } from '@/lib/hotkeys';
 import { styleLabel, type BlockStyle } from '@/lib/markdown';
 import { useConfigStore } from '@/stores/configStore';
 import type { EditorController } from './Editor';
+import TablePicker from './TablePicker';
+import FloatingPanel from './FloatingPanel';
 import type { MarkState } from './formatting';
 import {
   BulletListIcon,
@@ -89,6 +91,22 @@ export default function Toolbar({
   );
   const ribbonTop = useConfigStore((c) => c.config?.ribbon_position) === 'top';
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuPanelRef = useRef<HTMLDivElement>(null);
+  const [tableOpen, setTableOpen] = useState(false);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const tablePanelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!tableOpen) return;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!tableRef.current?.contains(target) && !tablePanelRef.current?.contains(target)) {
+        setTableOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, [tableOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -96,7 +114,10 @@ export default function Toolbar({
       if (e.key === 'Escape') setMenuOpen(false);
     };
     const onClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+      const target = e.target as Node;
+      if (!menuRef.current?.contains(target) && !menuPanelRef.current?.contains(target)) {
+        setMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('mousedown', onClick);
@@ -128,7 +149,13 @@ export default function Toolbar({
           {styleLabel(style)} ▾
         </button>
         {menuOpen && (
-          <div className="style-menu" role="menu">
+          <FloatingPanel
+            anchorRef={menuRef}
+            panelRef={menuPanelRef}
+            below={ribbonTop}
+            className="style-menu"
+            role="menu"
+          >
             {MENU_STYLES.map((item) => (
               <button
                 key={item.label}
@@ -147,7 +174,7 @@ export default function Toolbar({
                 {item.label}
               </button>
             ))}
-          </div>
+          </FloatingPanel>
         )}
       </div>
       <Divider />
@@ -230,13 +257,31 @@ export default function Toolbar({
         <CodeBlockIcon />
       </ToolButton>
       <Divider />
-      <ToolButton
-        label="Insert table"
-        title="Insert table"
-        onClick={() => call((c) => c.insertTable())}
-      >
-        <TableIcon />
-      </ToolButton>
+      <div style={{ position: 'relative' }} ref={tableRef}>
+        <ToolButton
+          label="Insert table"
+          title="Insert table"
+          pressed={tableOpen}
+          onClick={() => setTableOpen((o) => !o)}
+        >
+          <TableIcon />
+        </ToolButton>
+        {tableOpen && (
+          <TablePicker
+            anchorRef={tableRef}
+            panelRef={tablePanelRef}
+            below={ribbonTop}
+            onClose={() => {
+              setTableOpen(false);
+              controllerRef.current?.focus();
+            }}
+            onPick={(rows, cols) => {
+              setTableOpen(false);
+              call((c) => c.insertTable(rows, cols));
+            }}
+          />
+        )}
+      </div>
       {canComment && (
         <ToolButton
           label="Comment on the selected text"

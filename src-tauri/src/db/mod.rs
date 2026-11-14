@@ -27,6 +27,15 @@ pub const TO_BE_FILED: &str = "to-be-filed";
 /// (see `crate::vault`).
 pub const VAULT: &str = "vault";
 
+/// To Be Filed is the inbox: notes and sources wait there, but it has no
+/// subfolders.
+pub fn refuse_inbox_parent(parent_id: Option<&str>) -> Result<(), String> {
+    if parent_id == Some(TO_BE_FILED) {
+        return Err("To Be Filed has no subfolders".to_string());
+    }
+    Ok(())
+}
+
 /// The vault holds notes and nothing else: no subfolders, no sources.
 pub fn refuse_vault(folder_id: Option<&str>) -> Result<(), String> {
     if folder_id == Some(VAULT) {

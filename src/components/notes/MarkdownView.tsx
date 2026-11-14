@@ -3,6 +3,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { livePreview } from './editor/livePreview';
+import { tableEditing } from './editor/tableWidget';
 import { linkClicks } from './editor/formatting';
 
 /// Read-only rendered markdown for imported sources. Reuses the editor's
@@ -22,6 +23,7 @@ export default function MarkdownView({ text }: { text: string }) {
           EditorView.lineWrapping,
           markdown({ base: markdownLanguage }),
           livePreview,
+          tableEditing,
           linkClicks(),
           EditorView.contentAttributes.of({
             'aria-label': 'Source content',

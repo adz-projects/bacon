@@ -188,10 +188,18 @@ fn docx_to_markdown(path: &Path) -> Result<String, String> {
 }
 
 /// Convert HTML to markdown, preserving headings, emphasis, lists, links,
-/// tables and code.
-fn html_to_markdown(html: &str) -> String {
-    htmd::convert(html)
-        .unwrap_or_else(|_| html.to_string())
+/// tables and code. The document head (title, styles, metadata) and anything
+/// that is not readable text — scripts, styles, templates, inline graphics,
+/// embedded frames — are left out.
+pub fn html_to_markdown(html: &str) -> String {
+    htmd::HtmlToMarkdown::builder()
+        .skip_tags(vec![
+            "head", "style", "script", "noscript", "template", "link", "meta", "svg", "canvas",
+            "iframe", "object", "embed",
+        ])
+        .build()
+        .convert(html)
+        .unwrap_or_default()
         .trim()
         .to_string()
 }
@@ -282,6 +290,22 @@ mod tests {
         assert!(text.contains("Second paragraph."));
         assert!(!text.contains("Menu Home About"));
         assert!(!text.contains("Copyright"));
+    }
+
+    #[test]
+    fn imported_html_leaves_out_the_head_styles_and_scripts() {
+        let html = r#"<!doctype html><html><head><title>T</title>
+            <meta charset="utf-8"><link rel="stylesheet" href="x.css">
+            <style>@import url('https://fonts.example/css'); :root { --ink: #111; }</style>
+            <script>var tracking = 1;</script></head>
+            <body><style>.inline { color: red }</style><h1>Heading</h1><p>Body text.</p>
+            <script>alert('x')</script><noscript>Enable JS</noscript></body></html>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("Heading"));
+        assert!(md.contains("Body text."));
+        for leaked in ["@import", "--ink", "color: red", "tracking", "alert", "Enable JS"] {
+            assert!(!md.contains(leaked), "{leaked} leaked into: {md}");
+        }
     }
 
     #[test]

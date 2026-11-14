@@ -175,6 +175,17 @@ function NoteEditorView() {
   const [deleting, setDeleting] = useState(false);
   const [threads, setThreads] = useState<ThreadView[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  // Bumped (once per frame at most) whenever the note's lines move, so the
+  // comment cards in the margin follow their passages.
+  const [layoutTick, setLayoutTick] = useState(0);
+  const layoutFrame = useRef<number | null>(null);
+  const onLayoutChange = useCallback(() => {
+    if (layoutFrame.current !== null) return;
+    layoutFrame.current = requestAnimationFrame(() => {
+      layoutFrame.current = null;
+      setLayoutTick((n) => n + 1);
+    });
+  }, []);
   const lastSyncedAnchors = useRef('');
   const controllerRef = useRef<EditorController | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -334,7 +345,9 @@ function NoteEditorView() {
   };
 
   return (
-    <div className={`editor-view${ribbonTop ? ' ribbon-top' : ''}`}>
+    <div
+      className={`editor-view${ribbonTop ? ' ribbon-top' : ''}${threadsOpen ? ' comments-open' : ''}`}
+    >
       <div className="note-header">
         <input
           ref={titleRef}
@@ -384,26 +397,46 @@ function NoteEditorView() {
         </button>
       </div>
       <div className="editor-scroll">
-        <Editor
-          noteId={note.id}
-          body={body}
-          controllerRef={controllerRef}
-          onBodyChange={setBody}
-          onStyleChange={setStyle}
-          onMarksChange={setMarks}
-          onViewportTop={setTopPos}
-          onComment={() => void startComment()}
-          canComment={note.folder_id !== VAULT}
-          onRequestLink={requestLink}
-          onRequestCite={requestCite}
-          onOpenSource={(id) => void openSource(id)}
-          threads={threads}
-          activeThreadId={activeThreadId}
-          onThreadClick={(id) => {
-            setActiveThreadId(id);
-            setThreadsOpen(true);
-          }}
-        />
+        <div className="editor-row">
+          <div className="editor-column">
+            <Editor
+              noteId={note.id}
+              body={body}
+              controllerRef={controllerRef}
+              onBodyChange={setBody}
+              onStyleChange={setStyle}
+              onMarksChange={setMarks}
+              onViewportTop={setTopPos}
+              onComment={() => void startComment()}
+              canComment={note.folder_id !== VAULT}
+              onRequestLink={requestLink}
+              onRequestCite={requestCite}
+              onOpenSource={(id) => void openSource(id)}
+              threads={threads}
+              activeThreadId={activeThreadId}
+              onThreadClick={(id) => {
+                setActiveThreadId(id);
+                setThreadsOpen(true);
+              }}
+              onLayoutChange={onLayoutChange}
+            />
+          </div>
+          {threadsOpen && (
+            <ThreadPanel
+              threads={threads}
+              activeThreadId={activeThreadId}
+              onFocusThread={(id) => {
+                setActiveThreadId(id);
+                controllerRef.current?.revealThread(id);
+              }}
+              onChanged={refreshThreads}
+              onBeforeSend={flushNote}
+              onClose={() => setThreadsOpen(false)}
+              threadTop={(id) => controllerRef.current?.threadTop(id) ?? null}
+              layoutTick={layoutTick}
+            />
+          )}
+        </div>
       </div>
       <SectionJump
         headings={headings}
@@ -436,19 +469,6 @@ function NoteEditorView() {
           onApply={(url, text) => controllerRef.current?.applyLink(linkContext, url, text)}
           onRemove={() => controllerRef.current?.removeLink(linkContext)}
           onClose={() => setLinkContext(null)}
-        />
-      )}
-      {threadsOpen && (
-        <ThreadPanel
-          threads={threads}
-          activeThreadId={activeThreadId}
-          onFocusThread={(id) => {
-            setActiveThreadId(id);
-            controllerRef.current?.revealThread(id);
-          }}
-          onChanged={refreshThreads}
-          onBeforeSend={flushNote}
-          onClose={() => setThreadsOpen(false)}
         />
       )}
       {historyOpen && <HistoryView />}

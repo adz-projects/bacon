@@ -300,8 +300,6 @@ export function headingIndexAt(headings: Heading[], pos: number): number {
   return index;
 }
 
-export const TABLE_SKELETON = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n';
-
 export function wordCount(text: string): number {
   const words = text
     .replace(/```[\s\S]*?```/g, ' ')

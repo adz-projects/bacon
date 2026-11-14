@@ -8,7 +8,6 @@ import {
   applyStyleToLine,
   fenceBlockAt,
   styleAtLineOf,
-  TABLE_SKELETON,
   unfenceChanges,
   toggleListPrefix,
   type BlockStyle,
@@ -19,6 +18,7 @@ import { resolveBindings } from '@/lib/hotkeys';
 import { useConfigStore } from '@/stores/configStore';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
+import { insertTableAt, tableEditing } from './tableWidget';
 import {
   activeMarks,
   applyLink,
@@ -50,7 +50,8 @@ import {
 
 export interface EditorController {
   applyStyle: (style: BlockStyle) => void;
-  insertTable: () => void;
+  /** Insert a table; `rows` counts the header row. */
+  insertTable: (rows: number, cols: number) => void;
   toggleList: (ordered: boolean) => void;
   currentStyle: () => BlockStyle;
   focus: () => void;
@@ -61,6 +62,9 @@ export interface EditorController {
   getAnchors: () => AnchorSync[];
   /** Scroll a comment's passage into view. */
   revealThread: (id: string) => boolean;
+  /** Where a comment's passage starts on screen (client y of its first line),
+      or null when the comment has no highlight in the text. */
+  threadTop: (id: string) => number | null;
   /** Scroll to a position and put the cursor there (jumping to a section). */
   jumpTo: (offset: number) => void;
   /** Inline formats: bold, italic, strikethrough, code. */
@@ -93,6 +97,9 @@ interface EditorProps {
   onRequestCite?: () => void;
   /** The document position at the top of the visible page, as it scrolls. */
   onViewportTop?: (pos: number) => void;
+  /** Lines moved or changed height (an edit, a resize, wrapping), so anything
+      laid out against the text must be placed again. */
+  onLayoutChange?: () => void;
   onOpenSource?: (sourceId: string) => void;
   /** Comment threads to highlight in the text, and the one in focus. */
   threads?: CommentThread[];
@@ -117,6 +124,7 @@ export default function Editor({
   onRequestLink,
   onRequestCite,
   onViewportTop,
+  onLayoutChange,
   onOpenSource,
   threads = [],
   activeThreadId = null,
@@ -132,6 +140,7 @@ export default function Editor({
     onRequestLink,
     onRequestCite,
     onViewportTop,
+    onLayoutChange,
     onOpenSource,
     onThreadClick,
   });
@@ -143,6 +152,7 @@ export default function Editor({
     onRequestLink,
     onRequestCite,
     onViewportTop,
+    onLayoutChange,
     onOpenSource,
     onThreadClick,
   };
@@ -228,6 +238,7 @@ export default function Editor({
           ),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           livePreview,
+          tableEditing,
           autolink,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           selectionBubble(
@@ -251,6 +262,9 @@ export default function Editor({
             if (update.selectionSet || update.docChanged) {
               reportStyle(update.view);
               reportMarks(update.view);
+            }
+            if (update.docChanged || update.geometryChanged || update.heightChanged) {
+              callbacks.current.onLayoutChange?.();
             }
           }),
         ],
@@ -290,6 +304,11 @@ export default function Editor({
       replaceRange: (from, to, text) => replaceRange(view, from, to, text),
       insertBelow: (lineEnd, text) => insertBelow(view, lineEnd, text),
       getAnchors: () => readAnchors(view.state),
+      threadTop: (id: string) => {
+        const range = rangeOf(view.state, id);
+        if (!range) return null;
+        return view.documentTop + view.lineBlockAt(range.from).top;
+      },
       revealThread: (id: string) => {
         const range = rangeOf(view.state, id);
         if (!range) return false;
@@ -361,15 +380,8 @@ export default function Editor({
         }
         view.focus();
       },
-      insertTable: () => {
-        const cursor = view.state.selection.main.head;
-        const line = view.state.doc.lineAt(cursor);
-        const prefix = line.text.trim() === '' ? '' : '\n';
-        view.dispatch({
-          changes: { from: line.to, insert: prefix + TABLE_SKELETON },
-          selection: { anchor: line.to + prefix.length + 2 },
-        });
-        view.focus();
+      insertTable: (rows, cols) => {
+        insertTableAt(view, rows, cols);
       },
       toggleList: (ordered) => {
         const { first, last, lines } = selectedLines(view);

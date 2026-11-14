@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { ipc, onCommentDelta, onCommentDone } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import type { HistoryMessage, ThreadView } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
+import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 
 interface ThreadPanelProps {
@@ -17,6 +25,22 @@ interface ThreadPanelProps {
   /** Runs before a comment is sent: saves the note so the model reads its latest text. */
   onBeforeSend?: () => Promise<void>;
   onClose: () => void;
+  /** Where a comment's passage starts on screen (client y), or null when it
+      has no highlight. With it, each card sits beside its passage. */
+  threadTop?: (threadId: string) => number | null;
+  /** Changes whenever the note's lines move, so the cards are placed again. */
+  layoutTick?: number;
+}
+
+/** Space between cards that would otherwise overlap. */
+const GAP = 6;
+/** The card's own margin (0.5rem above and below). */
+const CARD_MARGIN = 16;
+
+interface MarginLayout {
+  tops: Record<string, number>;
+  restTop: number;
+  height: number;
 }
 
 function CheckIcon() {
@@ -48,6 +72,8 @@ export default function ThreadPanel({
   onChanged,
   onBeforeSend,
   onClose,
+  threadTop,
+  layoutTick = 0,
 }: ThreadPanelProps) {
   const [histories, setHistories] = useState<Record<string, HistoryMessage[]>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
@@ -60,6 +86,54 @@ export default function ThreadPanel({
 
   const active = threads.filter((t) => t.status !== 'resolved');
   const resolved = threads.filter((t) => t.status === 'resolved');
+
+  // In the margin, a comment whose passage is highlighted sits beside it;
+  // detached and resolved comments are listed after the last of those.
+  const anchorTops = new Map<string, number>();
+  for (const t of active) {
+    const y = t.status === 'open' ? (threadTop?.(t.id) ?? null) : null;
+    if (y !== null) anchorTops.set(t.id, y);
+  }
+  const anchored = active
+    .filter((t) => anchorTops.has(t.id))
+    .sort((a, b) => anchorTops.get(a.id)! - anchorTops.get(b.id)!);
+  const loose = active.filter((t) => !anchorTops.has(t.id));
+  const anchoredKey = anchored.map((t) => `${t.id}@${anchorTops.get(t.id)}`).join(',');
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+  const restRef = useRef<HTMLDivElement | null>(null);
+  const [layout, setLayout] = useState<MarginLayout>({ tops: {}, restTop: 0, height: 0 });
+  const [measureTick, setMeasureTick] = useState(0);
+  const observer = useRef<ResizeObserver | null>(null);
+  if (!observer.current && typeof ResizeObserver !== 'undefined') {
+    observer.current = new ResizeObserver(() => setMeasureTick((n) => n + 1));
+  }
+  useEffect(() => () => observer.current?.disconnect(), []);
+  const observe = (el: HTMLElement | null) => {
+    if (el) observer.current?.observe(el);
+  };
+
+  // Place each card level with its passage, pushed down only as far as it
+  // takes not to overlap the card above.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const base = root.getBoundingClientRect().top;
+    const head = headRef.current?.offsetHeight ?? 0;
+    let bottom = head;
+    const tops: Record<string, number> = {};
+    for (const t of anchored) {
+      const desired = anchorTops.get(t.id)! - base - CARD_MARGIN / 2;
+      const top = Math.max(desired, bottom + (bottom === head ? 0 : GAP));
+      tops[t.id] = Math.round(top);
+      bottom = top + (cardRefs.current[t.id]?.offsetHeight ?? 0) + CARD_MARGIN;
+    }
+    const restTop = Math.round(bottom + (anchored.length > 0 ? GAP : 0));
+    const next = { tops, restTop, height: restTop + (restRef.current?.offsetHeight ?? 0) };
+    setLayout((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchoredKey, layoutTick, measureTick, threads, histories, streaming, showResolved]);
 
   // Histories live in the engine; re-fetch them when the set of threads
   // changes (not on every anchor update).
@@ -151,7 +225,7 @@ export default function ThreadPanel({
     }
   };
 
-  const renderThread = (thread: ThreadView) => {
+  const renderThread = (thread: ThreadView, place?: CSSProperties) => {
     const isResolved = thread.status === 'resolved';
     return (
       <div
@@ -161,8 +235,9 @@ export default function ThreadPanel({
         key={thread.id}
         ref={(el) => {
           cardRefs.current[thread.id] = el;
+          observe(el);
         }}
-        style={{ margin: '0.5rem' }}
+        style={{ margin: '0.5rem', ...place }}
       >
         <div className="thread-head">
           <button
@@ -212,19 +287,26 @@ export default function ThreadPanel({
             </button>
           </span>
         </div>
-        {(histories[thread.id] ?? []).map((m, i) => (
-          <div key={i} className={`thread-msg ${m.role}`}>
-            {m.role === 'assistant' ? (
+        {(histories[thread.id] ?? []).map((m, i, all) =>
+          m.role === 'assistant' ? (
+            <CollapsibleReply
+              key={i}
+              className="thread-msg assistant"
+              contentKey={m.text}
+              initiallyExpanded={i === all.length - 1}
+            >
               <AnswerText
                 text={m.text}
                 citations={m.citations ?? []}
                 onCite={(c) => void openCitation(c)}
               />
-            ) : (
-              m.text
-            )}
-          </div>
-        ))}
+            </CollapsibleReply>
+          ) : (
+            <div key={i} className={`thread-msg ${m.role}`}>
+              {m.text}
+            </div>
+          )
+        )}
         {streaming[thread.id] !== undefined && (
           <div className="thread-msg assistant">
             <AnswerText text={streaming[thread.id]} citations={[]} onCite={() => {}} />▍
@@ -277,14 +359,29 @@ export default function ThreadPanel({
   };
 
   return (
-    <div className="thread-panel" aria-label="Comment threads">
-      <div className="history-header">
+    <div
+      ref={rootRef}
+      className="thread-panel thread-margin"
+      aria-label="Comment threads"
+      style={{ minHeight: layout.height }}
+    >
+      <div className="history-header thread-margin-head" ref={headRef}>
         <span style={{ flex: 1 }}>Comments</span>
         <button className="icon-btn" onClick={onClose} aria-label="Close comments">
           ✕
         </button>
       </div>
-      <div className="thread-list">
+      {anchored.map((t) =>
+        renderThread(t, { position: 'absolute', left: 0, right: 0, top: layout.tops[t.id] ?? 0 })
+      )}
+      <div
+        ref={(el) => {
+          restRef.current = el;
+          observe(el);
+        }}
+        className="thread-rest"
+        style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
+      >
         {active.length === 0 && (
           <p className="hint" style={{ padding: '0.75rem', fontSize: '0.82rem' }}>
             Select text in the note and press Comment to start a thread. The commented passage stays
@@ -292,7 +389,7 @@ export default function ThreadPanel({
             delete it (✕).
           </p>
         )}
-        {active.map(renderThread)}
+        {loose.map((t) => renderThread(t))}
         {resolved.length > 0 && (
           <>
             <button
@@ -302,7 +399,7 @@ export default function ThreadPanel({
             >
               {showResolved ? '▾' : '▸'} Resolved ({resolved.length})
             </button>
-            {showResolved && resolved.map(renderThread)}
+            {showResolved && resolved.map((t) => renderThread(t))}
           </>
         )}
       </div>

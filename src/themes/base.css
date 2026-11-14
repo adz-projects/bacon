@@ -652,9 +652,11 @@ button.tree-toggle:hover {
   border-left-color: var(--accent);
 }
 
+/* CodeMirror's own focused-selection rule is four classes deep and light grey;
+   the app's selection colour must win in both themes. */
 .cm-editor .cm-selectionBackground,
 .cm-editor.cm-focused .cm-selectionBackground {
-  background: var(--selection);
+  background: var(--selection) !important;
 }
 
 .cm-heading {
@@ -821,10 +823,12 @@ button.tree-toggle:hover {
   padding: 0 0.5rem;
 }
 
+/* Popups from the formatting bar are drawn over the page (FloatingPanel). */
+.floating-panel {
+  z-index: 50;
+}
+
 .style-menu {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -833,7 +837,6 @@ button.tree-toggle:hover {
   display: flex;
   flex-direction: column;
   min-width: 160px;
-  z-index: 10;
 }
 
 .style-menu button {
@@ -1267,6 +1270,25 @@ html.is-dragging .rank-grip {
   border: 1px solid var(--border);
 }
 
+/* A long model reply folds to four lines when you click away from it. */
+.collapsible-reply.folded {
+  cursor: pointer;
+}
+
+.collapsible-reply.folded .collapsible-reply-body {
+  max-height: 6.2em; /* four lines at the thread's 1.55 line height */
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 60%, transparent);
+}
+
+.collapsible-reply-toggle {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--accent);
+  padding: 0;
+}
+
 .suggestion-card {
   border: 1px solid var(--accent);
   border-radius: var(--radius);
@@ -1341,6 +1363,106 @@ html.is-dragging .rank-grip {
   font-size: 0.9rem;
   line-height: 1.65;
   overflow-wrap: anywhere;
+}
+
+/* Model replies drawn from markdown (Ask, folder chat, comment threads). */
+.markdown {
+  white-space: normal;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown pre,
+.markdown table {
+  margin: 0 0 0.55em;
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 0.8em 0 0.35em;
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.markdown h3 {
+  font-size: 1.12em;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 1.3em;
+}
+
+.markdown li > p {
+  margin: 0;
+}
+
+.markdown blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 0.7em;
+  color: var(--text-muted);
+}
+
+.markdown code {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 0.05em 0.3em;
+}
+
+.markdown pre {
+  background: var(--surface-2);
+  border-radius: calc(var(--radius) - 2px);
+  padding: 0.5em 0.7em;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.markdown pre code {
+  background: none;
+  padding: 0;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+  display: block;
+  overflow-x: auto;
+}
+
+.markdown th,
+.markdown td {
+  border: 1px solid var(--border);
+  padding: 0.2em 0.5em;
+  text-align: left;
+}
+
+.markdown th {
+  background: var(--surface);
+}
+
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.7em 0;
+}
+
+.markdown a {
+  color: var(--accent);
 }
 
 .citation-chip {
@@ -1465,17 +1587,16 @@ html.is-dragging .rank-grip {
 }
 
 /* The popup over a selection: bold, italic, strikethrough, link, comment.
-   CodeMirror gives every tooltip its own light frame; the bubble carries the
-   app's colours instead, so that frame is switched off. */
-.cm-tooltip:has(.cm-selection-bubble) {
-  background: transparent !important;
-  border: none !important;
-  padding: 0 !important;
-  box-shadow: none !important;
-  color: var(--text) !important;
+   CodeMirror puts its own `cm-tooltip` class on this element and styles it
+   light grey (`.ͼ2 .cm-tooltip`, two classes); every CodeMirror tooltip takes
+   the app's colours instead, with selectors that out-rank CodeMirror's. */
+.cm-editor .cm-tooltip {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
 }
 
-.cm-selection-bubble {
+.cm-editor .cm-tooltip.cm-selection-bubble {
   display: flex;
   align-items: center;
   gap: 0.05rem;
@@ -1667,11 +1788,6 @@ html.is-dragging .rank-grip {
   margin-left: auto;
 }
 
-.toolbar.toolbar-top .style-menu {
-  bottom: auto;
-  top: calc(100% + 4px);
-}
-
 .editor-view.ribbon-top .editor-scroll {
   padding-bottom: 2rem;
 }
@@ -1745,4 +1861,183 @@ kbd {
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* Tables in a note: drawn as a grid whose cells are edited in place. */
+.cm-table-widget {
+  margin: 0.4rem 0;
+  overflow-x: auto;
+}
+
+.cm-table-widget table {
+  border-collapse: collapse;
+  min-width: 40%;
+  font-size: 0.95em;
+}
+
+.cm-table-widget th,
+.cm-table-widget td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.6rem;
+  min-width: 4rem;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.cm-table-widget th {
+  background: var(--surface);
+  font-weight: 700;
+  text-align: left;
+}
+
+.cm-table-widget [contenteditable='true']:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--selection);
+}
+
+/* The row/column bar shows while a cell has the caret. */
+.cm-table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  margin-bottom: 0.3rem;
+  visibility: hidden;
+  font-family: var(--font-family);
+}
+
+.cm-table-widget:focus-within .cm-table-tools {
+  visibility: visible;
+}
+
+.cm-table-tools button {
+  font-size: 0.72rem;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.cm-table-tools button:hover {
+  background: var(--surface-2);
+}
+
+/* The size chooser on the formatting bar. */
+.table-picker {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--overlay-shadow);
+  padding: 0.6rem;
+  width: max-content;
+}
+
+.table-picker-grid {
+  display: grid;
+  gap: 3px;
+  width: 168px;
+  border-radius: 4px;
+}
+
+.table-picker-cell {
+  aspect-ratio: 1;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.table-picker-cell.on {
+  background: var(--selection);
+  border-color: var(--accent);
+}
+
+.table-picker-cell.on.header {
+  background: var(--accent);
+}
+
+.table-picker-size {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+  font-size: 0.75rem;
+}
+
+.table-picker-size label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  color: var(--text-muted);
+}
+
+.table-picker-size input {
+  width: 3.6rem;
+  padding: 0.25rem 0.4rem;
+}
+
+.table-picker-size .primary-btn {
+  padding: 0.3rem 0.7rem;
+}
+
+.table-picker-hint {
+  margin: 0.4rem 0 0;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+/* The note and, when open, its comments: the comments are a margin column
+   beside the text inside the same scroll, so each card stays level with its
+   passage and the text is never covered. */
+.editor-row {
+  display: flex;
+  align-items: stretch;
+  min-height: 100%;
+}
+
+.editor-column {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-panel.thread-margin {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  flex: none;
+  width: clamp(240px, 30%, 340px);
+  display: block;
+  box-shadow: none;
+  background: var(--surface);
+  z-index: auto;
+}
+
+.thread-margin-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0.35rem 0.6rem;
+}
+
+.thread-margin .thread-card {
+  z-index: 1;
+}
+
+.thread-margin .thread-card.active {
+  z-index: 2;
+}
+
+/* The section lines move left of the comments column. */
+.editor-view.comments-open .section-jump {
+  right: calc(clamp(240px, 30%, 340px) + 22px);
+}
+
+.thread-margin .field-row input {
+  min-width: 0;
 }

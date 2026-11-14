@@ -1,4 +1,6 @@
+import { Fragment } from 'react';
 import type { Citation } from '@/lib/types';
+import Markdown from './Markdown';
 
 interface AnswerTextProps {
   text: string;
@@ -24,63 +26,60 @@ export function markerIds(inner: string): string[] {
     .filter((id) => id.length > 0);
 }
 
-/** Renders an answer with `[chunk:ID]` markers replaced by citation chips.
-    Unresolved markers were already dropped server-side; any that remain
-    render as nothing, never as a broken link. Text the model says comes from
-    its own knowledge is set apart so it cannot pass for a library fact. */
+/** Private-use characters that stand in for a citation inside the markdown,
+    so the parser never mistakes `[chunk:ID]` for a link. */
+const OPEN = '\uE000';
+const CLOSE = '\uE001';
+const PLACEHOLDER = /\uE000(\d+)\uE001/;
+
+/** Renders an answer as formatted markdown, with `[chunk:ID]` markers replaced
+    by citation chips. Unresolved markers were already dropped server-side; any
+    that remain render as nothing, never as a broken link. Text the model says
+    comes from its own knowledge is set apart so it cannot pass for a library
+    fact. */
 export default function AnswerText({ text, citations, onCite }: AnswerTextProps) {
   const byId = new Map(citations.map((c) => [c.chunk_id, c]));
-  const parts: (string | Citation)[] = [];
-  let rest = text;
-  while (rest.length > 0) {
-    const at = rest.indexOf('[chunk:');
-    if (at < 0) {
-      parts.push(rest);
-      break;
-    }
-    if (at > 0) parts.push(rest.slice(0, at));
-    const after = rest.slice(at + '[chunk:'.length);
-    const close = after.indexOf(']');
-    if (close < 0) {
-      parts.push(rest.slice(at));
-      break;
-    }
-    for (const id of markerIds(after.slice(0, close))) {
-      const citation = byId.get(id);
-      if (citation) parts.push(citation);
-    }
-    rest = after.slice(close + 1);
-  }
+  const groups: Citation[][] = [];
+  const marked = text.replace(/\[chunk:([^\]]*)\]/g, (_, inner: string) => {
+    groups.push(
+      markerIds(inner)
+        .map((id) => byId.get(id))
+        .filter((c): c is Citation => c !== undefined)
+    );
+    return `${OPEN}${groups.length - 1}${CLOSE}`;
+  });
 
-  return (
-    <div className="answer-text">
-      {parts.map((part, i) =>
-        typeof part === 'string' ? (
-          part.split(OWN_KNOWLEDGE).map((piece, j) =>
-            OWN_KNOWLEDGE.test(piece) && piece.startsWith('From my own knowledge') ? (
-              <span key={`${i}-${j}`} className="own-knowledge">
-                {piece}
-              </span>
-            ) : (
-              <span key={`${i}-${j}`} style={{ whiteSpace: 'pre-wrap' }}>
-                {piece}
-              </span>
-            )
-          )
-        ) : (
-          <button
-            key={i}
-            className="citation-chip"
-            onClick={() => onCite(part)}
-            title={part.title}
-            aria-label={`Open citation: ${part.title}`}
-          >
-            {part.title || 'passage'}
-            {part.page != null ? ` · p.${part.page}` : ''}
-            {part.read_by === 'vision' ? ' · vision' : ''}
-          </button>
-        )
-      )}
-    </div>
+  const chip = (c: Citation, key: string) => (
+    <button
+      key={key}
+      className="citation-chip"
+      onClick={() => onCite(c)}
+      title={c.title}
+      aria-label={`Open citation: ${c.title}`}
+    >
+      {c.title || 'passage'}
+      {c.page != null ? ` · p.${c.page}` : ''}
+      {c.read_by === 'vision' ? ' · vision' : ''}
+    </button>
   );
+
+  const renderText = (run: string, key: string) => (
+    <Fragment key={key}>
+      {run.split(PLACEHOLDER).map((piece, i) =>
+        i % 2 === 1
+          ? (groups[Number(piece)] ?? []).map((c, j) => chip(c, `${key}-c${i}-${j}`))
+          : piece.split(OWN_KNOWLEDGE).map((part, j) =>
+              part.startsWith('From my own knowledge') ? (
+                <span key={`${key}-${i}-${j}`} className="own-knowledge">
+                  {part}
+                </span>
+              ) : (
+                <Fragment key={`${key}-${i}-${j}`}>{part}</Fragment>
+              )
+            )
+      )}
+    </Fragment>
+  );
+
+  return <Markdown text={marked} renderText={renderText} className="answer-text" />;
 }

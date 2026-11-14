@@ -26,9 +26,15 @@ importers:
       '@codemirror/view':
         specifier: ^6.35.0
         version: 6.43.15
+      '@lezer/common':
+        specifier: ^1.5.5
+        version: 1.5.5
       '@lezer/highlight':
         specifier: ^1.2.1
         version: 1.2.5
+      '@lezer/markdown':
+        specifier: ^1.8.1
+        version: 1.8.1
       '@tauri-apps/api':
         specifier: ^2.1.1
         version: 2.12.4

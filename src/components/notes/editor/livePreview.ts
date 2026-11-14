@@ -73,7 +73,19 @@ function build(view: EditorView): DecorationSet {
     }
   };
 
+  // Block markers (# for headings, > for quotes, a rule's ---) stay hidden
+  // when the caret is merely on their line: revealing them there shifted the
+  // line's text sideways on every click. They show only once the caret is
+  // inside the marker itself (e.g. after deleting the space that follows it).
   const hide = (from: number, to: number) => {
+    if (to > from && (readOnly || !(head > from && head < to))) {
+      ranges.push({ from, to, deco: Decoration.replace({}) });
+    }
+  };
+
+  // A code fence is a whole line of its own; it shows while the caret is on
+  // it so its language can be edited (nothing else on the line moves).
+  const hideUnlessOnLine = (from: number, to: number) => {
     if (to > from && (readOnly || doc.lineAt(from).number !== cursorLine)) {
       ranges.push({ from, to, deco: Decoration.replace({}) });
     }
@@ -97,7 +109,10 @@ function build(view: EditorView): DecorationSet {
           const level = Number(name.slice(-1));
           addLineClass(node.from, node.to, `cm-heading cm-heading${level}`);
         } else if (name === 'HeaderMark') {
-          hide(node.from, node.to);
+          // The # and the space after it, so the heading text does not start
+          // indented.
+          const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
+          hide(node.from, end);
         } else if (name === 'StrongEmphasis') {
           ranges.push({
             from: node.from,
@@ -119,7 +134,8 @@ function build(view: EditorView): DecorationSet {
             deco: Decoration.mark({ class: 'cm-inline-code' }),
           });
         } else if (name === 'CodeMark') {
-          hide(node.from, node.to);
+          if (node.node.parent?.name === 'FencedCode') hideUnlessOnLine(node.from, node.to);
+          else hideAlways(node.from, node.to);
         } else if (name === 'FencedCode') {
           addLineClass(node.from, node.to, 'cm-codeblock');
         } else if (name === 'Blockquote') {
@@ -129,7 +145,7 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'ListMark') {
           const parent = node.node.parent;
           const isBullet = parent?.name === 'BulletList';
-          if (isBullet && doc.lineAt(node.from).number !== cursorLine) {
+          if (isBullet) {
             ranges.push({
               from: node.from,
               to: node.to,
@@ -154,8 +170,9 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'StrikethroughMark') {
           hideAlways(node.from, node.to);
         } else if (name === 'Link') {
-          // [label](target): the label shows as a link; the brackets and target
-          // appear only while the cursor is inside, so the link can be edited.
+          // [label](target): the label shows as a link and the brackets and
+          // target stay hidden, even with the caret in the label (showing them
+          // made the line jump). The link dialog edits the target.
           const marks: { from: number; to: number }[] = [];
           let child = node.node.firstChild;
           let target = '';
@@ -175,11 +192,8 @@ function build(view: EditorView): DecorationSet {
                 attributes: { 'data-href': target, title: linkTitle(target) },
               }),
             });
-            const editing = !readOnly && head >= node.from && head <= node.to;
-            if (!editing) {
-              hideAlways(open.from, open.to);
-              hideAlways(close.from, node.to);
-            }
+            hideAlways(open.from, open.to);
+            hideAlways(close.from, node.to);
           }
         } else if (name === 'URL') {
           // A bare address or email, or the target of an <autolink>: a link too.

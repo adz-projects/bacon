@@ -42,6 +42,7 @@ pub async fn create_folder(
         return Err("A folder needs a name".to_string());
     }
     super::refuse_vault(parent_id)?;
+    super::refuse_inbox_parent(parent_id)?;
     if let Some(parent) = parent_id {
         let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
             .bind(parent)
@@ -94,6 +95,7 @@ pub async fn move_folder(
         return Err("The system folder cannot be moved".to_string());
     }
     super::refuse_vault(new_parent)?;
+    super::refuse_inbox_parent(new_parent)?;
     // Check and move in one IMMEDIATE transaction: two moves at once (A under
     // B, B under A) must not both pass the check and make a cycle.
     let mut tx = pool
@@ -259,5 +261,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(subtree.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn to_be_filed_takes_no_subfolders() {
+        let pool = test_pool().await;
+        assert!(create_folder(&pool, "x", Some(TO_BE_FILED)).await.is_err());
+        let f = create_folder(&pool, "f", None).await.unwrap();
+        assert!(move_folder(&pool, &f.id, Some(TO_BE_FILED)).await.is_err());
     }
 }

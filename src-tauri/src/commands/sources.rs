@@ -286,6 +286,57 @@ async fn delete_source_inner(pool: &sqlx::SqlitePool, id: &str) -> Result<(), St
     Ok(())
 }
 
+/// Imported HTML files were once extracted with their `<style>`/`<script>`
+/// blocks as text. Re-extract each from its kept original, once.
+pub async fn reextract_html_sources(pool: &sqlx::SqlitePool) -> Result<usize, String> {
+    const JOB: &str = "reextract_html_v1";
+    let done: Option<String> = sqlx::query_scalar("SELECT key FROM maintenance WHERE key = ?")
+        .bind(JOB)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.is_some() {
+        return Ok(0);
+    }
+    let dir = import::sources_dir()?;
+    let mut redone = 0;
+    for source in sources::list(pool, None).await? {
+        if source.kind != "html" {
+            continue;
+        }
+        let name = std::path::Path::new(&source.origin)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let kept = dir.join(format!("{}_{}", source.id, name));
+        let original = if kept.is_file() {
+            kept
+        } else {
+            std::path::PathBuf::from(&source.origin)
+        };
+        let text = tokio::task::spawn_blocking(move || {
+            std::fs::read_to_string(&original).map(|html| import::html_to_markdown(&html))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Ok(text) = text else {
+            continue; // the original is gone; keep what was extracted
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        chunks::reindex_source(pool, &source.id, &[(None, text)]).await?;
+        redone += 1;
+    }
+    sqlx::query("INSERT OR IGNORE INTO maintenance (key, done_at) VALUES (?, ?)")
+        .bind(JOB)
+        .bind(crate::db::now())
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(redone)
+}
+
 /// Largest web page `import_web` reads.
 const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
 

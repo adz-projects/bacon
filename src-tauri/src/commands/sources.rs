@@ -266,10 +266,30 @@ pub async fn delete_source(app: AppHandle, id: String) -> Result<(), String> {
     delete_source_inner(&pool(&app)?, &id).await
 }
 
+/// Turn an imported source into an editable note in the same folder, with the
+/// same title and its text as the body. The file it was imported from is not
+/// touched; Bacon's kept copy of it goes with the source.
+#[tauri::command]
+pub async fn convert_source_to_note(app: AppHandle, id: String) -> Result<String, String> {
+    let pool = pool(&app)?;
+    let note_id = sources::convert_to_note(&pool, &id).await?;
+    remove_kept_originals(&id).await;
+    if let Err(e) = chunks::reindex_note(&pool, &note_id).await {
+        tracing::warn!("reindex {note_id}: {e}");
+    }
+    crate::bigtiny::embeddings::spawn_index_sweep(&app);
+    Ok(note_id)
+}
+
 async fn delete_source_inner(pool: &sqlx::SqlitePool, id: &str) -> Result<(), String> {
     sources::delete(pool, id).await?;
-    // Remove kept originals belonging to this source (best-effort, off the
-    // async runtime).
+    remove_kept_originals(id).await;
+    Ok(())
+}
+
+/// Remove kept originals belonging to a source (best-effort, off the async
+/// runtime).
+async fn remove_kept_originals(id: &str) {
     if let Ok(dir) = import::sources_dir() {
         let prefix = format!("{id}_");
         let _ = tokio::task::spawn_blocking(move || {
@@ -283,7 +303,6 @@ async fn delete_source_inner(pool: &sqlx::SqlitePool, id: &str) -> Result<(), St
         })
         .await;
     }
-    Ok(())
 }
 
 /// Imported HTML files were once extracted with their `<style>`/`<script>`

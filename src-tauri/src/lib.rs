@@ -177,6 +177,7 @@ pub fn run() {
             commands::sources::source_text,
             commands::sources::move_source,
             commands::sources::delete_source,
+            commands::sources::convert_source_to_note,
             commands::export::preexport_checks,
             commands::reference::lookup_reference,
             commands::export::export_note_docx,

@@ -53,6 +53,8 @@ interface NotesState {
   openSource: (id: string) => Promise<void>;
   closeSource: () => void;
   deleteSource: (id: string) => Promise<void>;
+  /** Make a source an editable note in the same folder, and open it. */
+  editSource: (id: string) => Promise<void>;
   createNote: (folderId: string | null) => Promise<void>;
   saveCurrent: (title: string, bodyMd: string) => Promise<void>;
   snapshotIfDirty: () => Promise<void>;
@@ -195,6 +197,13 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   closeSource: () => set({ currentSource: null }),
+
+  editSource: async (id) => {
+    const noteId = await ipc.convertSourceToNote(id);
+    if (get().currentSource?.id === id) set({ currentSource: null });
+    await get().refreshLists();
+    await get().openNote(noteId);
+  },
 
   deleteSource: async (id) => {
     await ipc.deleteSource(id);

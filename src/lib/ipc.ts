@@ -131,6 +131,8 @@ export const ipc = {
   sourceText: (id: string) => invoke<string>('source_text', { id }),
   moveSource: (id: string, folderId: string) => invoke<Source>('move_source', { id, folderId }),
   deleteSource: (id: string) => invoke<void>('delete_source', { id }),
+  /** Turn a source into an editable note in its place; returns the note's id. */
+  convertSourceToNote: (id: string) => invoke<string>('convert_source_to_note', { id }),
 
   preexportChecks: (noteId: string) => invoke<ExportCheck[]>('preexport_checks', { noteId }),
   exportNoteDocx: (noteId: string, dest: string) =>

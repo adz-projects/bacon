@@ -10,11 +10,13 @@ export default function SourceViewer() {
   const source = useNotesStore((s) => s.currentSource)!;
   const closeSource = useNotesStore((s) => s.closeSource);
   const deleteSource = useNotesStore((s) => s.deleteSource);
+  const editSource = useNotesStore((s) => s.editSource);
   const moveCurrentSource = useNotesStore((s) => s.moveCurrentSource);
   const folders = useNotesStore((s) => s.folders);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [pageCap, setPageCap] = useState(10);
   const [visionBusy, setVisionBusy] = useState(false);
   const [vision, setVision] = useState<VisionResult | null>(null);
@@ -107,6 +109,13 @@ export default function SourceViewer() {
               </option>
             ))}
         </select>
+        <button
+          className="icon-btn"
+          onClick={() => setEditing(true)}
+          title="Turn this into a note you can edit, in the same folder"
+        >
+          Edit
+        </button>
         <button className="icon-btn" onClick={() => void exportText()}>
           Export text
         </button>
@@ -141,6 +150,20 @@ export default function SourceViewer() {
           <MarkdownView text={text} />
         )}
       </div>
+      {editing && (
+        <ConfirmDialog
+          title="Make this source editable?"
+          message={`“${source.title}” becomes a note in the same folder, with its text as you see it here, ready to edit like any other note. It stops being a source: earlier citations to it no longer open, and it can't be read again with vision. The original file (${source.origin}) is not changed.`}
+          confirmLabel="Make editable"
+          onConfirm={() =>
+            void editSource(source.id).catch((e) => {
+              setEditing(false);
+              setError(String(e));
+            })
+          }
+          onClose={() => setEditing(false)}
+        />
+      )}
       {deleting && (
         <ConfirmDialog
           title="Delete this source?"

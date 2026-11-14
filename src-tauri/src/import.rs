@@ -303,7 +303,14 @@ mod tests {
         let md = html_to_markdown(html);
         assert!(md.contains("Heading"));
         assert!(md.contains("Body text."));
-        for leaked in ["@import", "--ink", "color: red", "tracking", "alert", "Enable JS"] {
+        for leaked in [
+            "@import",
+            "--ink",
+            "color: red",
+            "tracking",
+            "alert",
+            "Enable JS",
+        ] {
             assert!(!md.contains(leaked), "{leaked} leaked into: {md}");
         }
     }

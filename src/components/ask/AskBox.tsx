@@ -193,7 +193,9 @@ export default function AskBox({ onClose }: AskBoxProps) {
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="ask-box" role="dialog" aria-modal="true" aria-label="Ask everything">
         <div className="ask-header">
-          <span style={{ flex: 1, fontWeight: 700 }}>Ask your library</span>
+          <span style={{ flex: 1, fontFamily: 'var(--font-serif)', fontSize: '1.25rem' }}>
+            Ask your library
+          </span>
           {context?.provider_name && !degraded && (
             <span
               className="badge"

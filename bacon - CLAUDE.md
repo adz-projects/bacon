@@ -262,11 +262,13 @@ The editor should feel inviting: a quiet page with one control surface.
   just a breadcrumb for where the note lives (Folder › Subfolder › Title; the
   folders open their listing), centred, and the window buttons. The formatting
   ribbon floats at the bottom by default; Appearance can attach it to the top.
-- **Type.** Montserrat throughout, bold for the title and headings, regular
-  for body, with generous line spacing (about 1.7 for body) and a column
-  narrow enough to read comfortably (about 65–75 characters). The font files
-  are **bundled with the app** under the SIL Open Font License; never load
-  them from the network.
+- **Type.** Two faces. The page — note text, titles, headings, model answers
+  and quoted passages — is set in EB Garamond; the controls (buttons, menus,
+  the folder tree, settings) in Montserrat, kept light. Headings carry their
+  rank by size, italic and small capitals more than by weight. Generous line
+  spacing (about 1.6 for body) and a column narrow enough to read comfortably
+  (about 65–75 characters). The font files are **bundled with the app** under
+  the SIL Open Font License; never load them from the network.
 - **The toolbar.** One floating, rounded toolbar centred at the bottom of the
   window, always present. In order: a style menu showing the style at the
   cursor (Title, Heading 1–6, Body, Quote, Code), a divider, insert table,
@@ -276,7 +278,7 @@ The editor should feel inviting: a quiet page with one control surface.
   so this look is the default theme, not hard-coded. Ship a light counterpart.
   Body text must meet WCAG AA contrast in both, and no effect (glow, blur)
   may be applied to text that reduces its sharpness.
-- The exported Word document uses its own template fonts. Montserrat is the
+- The exported Word document uses its own template fonts. EB Garamond is the
   editor's face, not a promise about export.
 
 ## Editor rules

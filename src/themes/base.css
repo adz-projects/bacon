@@ -1,3 +1,8 @@
+/* The page face: EB Garamond, bundled from the package (SIL OFL), never the
+   network. Montserrat stays for the controls. */
+@import '@fontsource-variable/eb-garamond/wght.css';
+@import '@fontsource-variable/eb-garamond/wght-italic.css';
+
 @font-face {
   font-family: 'Montserrat';
   src: url('@/assets/fonts/Montserrat-Variable.woff2') format('woff2');
@@ -38,7 +43,7 @@
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--accent);
+  background: var(--text-muted);
   background-clip: content-box;
 }
 
@@ -59,6 +64,22 @@ body {
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--selection);
+  color: inherit;
+}
+
+/* Headings everywhere are set in the page face; the controls stay sans. */
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  line-height: 1.25;
 }
 
 button {
@@ -122,7 +143,7 @@ button:focus-visible,
 }
 
 .titlebar-title {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 0.9rem;
   max-width: 60%;
   overflow: hidden;
@@ -256,10 +277,10 @@ button:focus-visible,
   align-items: center;
   justify-content: space-between;
   padding: 0.6rem 0.75rem 0.3rem;
-  font-size: 0.75rem;
-  font-weight: 700;
+  font-size: 0.66rem;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.16em;
   color: var(--text-muted);
 }
 
@@ -286,7 +307,7 @@ button:focus-visible,
 
 .tree-row.selected {
   background: var(--surface-2);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tree-row.drop-target {
@@ -338,7 +359,7 @@ html.is-dragging * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .drag-ghost-target {
@@ -358,7 +379,7 @@ html.is-dragging * {
   border-radius: var(--radius);
   background: var(--selection);
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
   pointer-events: none;
   z-index: 30;
 }
@@ -471,7 +492,7 @@ button.tree-toggle:hover {
   gap: 0.3rem;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-chip);
   padding: 0.15rem 0.6rem;
   font-size: 0.78rem;
   margin: 0.15rem 0.2rem 0.15rem 0;
@@ -508,8 +529,8 @@ button.tree-toggle:hover {
 
 .list-header h2 {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 700;
+  font-size: 1.4rem;
+  font-weight: 500;
   flex: 1;
 }
 
@@ -538,7 +559,9 @@ button.tree-toggle:hover {
 
 .note-row .note-title {
   flex: 1;
-  font-weight: 600;
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -554,6 +577,9 @@ button.tree-toggle:hover {
   padding: 2.5rem 1.5rem;
   text-align: center;
   color: var(--text-muted);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 1.15rem;
 }
 
 .editor-view {
@@ -577,8 +603,9 @@ button.tree-toggle:hover {
 .note-title-input {
   flex: 1;
   min-width: 200px;
-  font-size: 1.05rem;
-  font-weight: 700;
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+  font-weight: 500;
   border: none;
   background: transparent;
   padding: 0.2rem 0;
@@ -614,7 +641,7 @@ button.tree-toggle:hover {
 
 .markdown-view .cm-scroller {
   overflow: visible;
-  line-height: 1.7;
+  line-height: 1.62;
 }
 
 .markdown-view .cm-content {
@@ -624,19 +651,20 @@ button.tree-toggle:hover {
 .cm-editor {
   background: transparent;
   color: var(--text);
-  font-family: var(--font-family);
-  font-size: calc(16px * var(--font-scale));
+  font-family: var(--font-serif);
+  font-size: calc(19.5px * var(--font-scale));
+  font-variant-numeric: oldstyle-nums;
 }
 
 .cm-editor .cm-scroller {
   font-family: inherit;
-  line-height: 1.7;
+  line-height: 1.62;
 }
 
 .cm-editor .cm-content {
-  max-width: 72ch;
+  max-width: 30em;
   margin: 0 auto;
-  padding: 2rem 1.25rem 3rem;
+  padding: 2.5rem 1.25rem 3rem;
   caret-color: var(--accent);
 }
 
@@ -660,32 +688,43 @@ button.tree-toggle:hover {
 }
 
 .cm-heading {
-  font-weight: 700;
-  line-height: 1.3;
+  font-weight: 500;
+  line-height: 1.25;
+  font-variant-numeric: lining-nums;
 }
 
 .cm-heading1 {
-  font-size: 1.7em;
+  font-size: 1.9em;
 }
 
 .cm-heading2 {
-  font-size: 1.45em;
+  font-size: 1.5em;
 }
 
 .cm-heading3 {
-  font-size: 1.25em;
+  font-size: 1.22em;
+  font-weight: 600;
 }
 
 .cm-heading4 {
   font-size: 1.1em;
+  font-style: italic;
+}
+
+/* The two smallest are run-in labels: letterspaced small capitals. */
+.cm-heading5,
+.cm-heading6 {
+  font-weight: 600;
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.08em;
 }
 
 .cm-heading5 {
-  font-size: 1em;
+  font-size: 1.05em;
 }
 
 .cm-heading6 {
-  font-size: 0.9em;
+  font-size: 0.95em;
   color: var(--text-muted);
 }
 
@@ -703,27 +742,30 @@ button.tree-toggle:hover {
 }
 
 .cm-inline-code {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 0.9em;
+  font-family: var(--font-mono);
+  font-size: 0.78em;
   background: var(--surface-2);
   border-radius: 4px;
   padding: 0.05em 0.3em;
 }
 
 .cm-codeblock {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 0.88em;
+  font-family: var(--font-mono);
+  font-size: 0.76em;
   background: var(--surface);
 }
 
 .cm-link-label {
   color: var(--accent);
   text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.16em;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
   cursor: text;
 }
 
 .cm-quote {
-  border-left: 3px solid var(--border);
+  border-left: 2px solid var(--border);
   padding-left: 0.9em;
   color: var(--text-muted);
 }
@@ -733,19 +775,19 @@ button.tree-toggle:hover {
 }
 
 .cm-list-marker {
-  color: var(--accent);
+  color: var(--text-muted);
 }
 
 .cm-bullet {
-  color: var(--accent);
+  color: var(--text-muted);
   display: inline-block;
   width: 1em;
   text-align: center;
 }
 
 .cm-table-line {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 0.88em;
+  font-family: var(--font-mono);
+  font-size: 0.76em;
 }
 
 .toolbar {
@@ -758,7 +800,7 @@ button.tree-toggle:hover {
   gap: 0.15rem;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-bar);
   padding: 0.3rem 0.5rem;
   box-shadow: var(--overlay-shadow);
   z-index: 5;
@@ -780,12 +822,13 @@ button.tree-toggle:hover {
 }
 
 .is-bold {
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .is-italic {
   font-style: italic;
-  font-family: Georgia, serif;
+  font-family: var(--font-serif);
+  font-size: 1.15em;
 }
 
 .is-strike {
@@ -800,8 +843,8 @@ button.tree-toggle:hover {
 .toolbar button,
 .toolbar .style-menu-trigger {
   padding: 0.35rem 0.65rem;
-  font-size: 0.82rem;
-  border-radius: 999px;
+  font-size: 0.8rem;
+  border-radius: calc(var(--radius-bar) - 3px);
   white-space: nowrap;
 }
 
@@ -851,7 +894,7 @@ button.tree-toggle:hover {
 
 .style-menu button.current {
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .settings {
@@ -879,7 +922,7 @@ button.tree-toggle:hover {
 
 .settings-nav button.selected {
   background: var(--surface-2);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .settings-panel {
@@ -890,12 +933,12 @@ button.tree-toggle:hover {
 }
 
 .settings-panel h2 {
-  margin: 0 0 0.75rem;
-  font-size: 1.15rem;
+  margin: 0 0 0.9rem;
+  font-size: 1.6rem;
 }
 
 .settings-panel h3 {
-  font-size: 0.95rem;
+  font-size: 1.2rem;
   margin: 1.25rem 0 0.5rem;
 }
 
@@ -908,7 +951,7 @@ button.tree-toggle:hover {
 
 .field label {
   font-size: 0.8rem;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-muted);
 }
 
@@ -943,7 +986,7 @@ button.tree-toggle:hover {
 }
 
 .card-title {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* Provider ranking: a grip to drag by, and a line where the card will land. */
@@ -994,7 +1037,7 @@ html.is-dragging .rank-grip {
 .badge {
   font-size: 0.7rem;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-chip);
   padding: 0.1rem 0.5rem;
   color: var(--text-muted);
   flex: none;
@@ -1016,9 +1059,9 @@ html.is-dragging .rank-grip {
 }
 
 .primary-btn {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: 500;
   padding: 0.45rem 0.9rem;
 }
 
@@ -1081,7 +1124,7 @@ html.is-dragging .rank-grip {
 
 .dialog h3 {
   margin: 0 0 0.75rem;
-  font-size: 1rem;
+  font-size: 1.3rem;
 }
 
 .history-panel {
@@ -1098,8 +1141,9 @@ html.is-dragging .rank-grip {
   align-items: center;
   gap: 0.6rem;
   padding: 0.5rem 1rem;
-  font-weight: 700;
-  font-size: 0.9rem;
+  font-family: var(--font-serif);
+  font-weight: 500;
+  font-size: 1.15rem;
 }
 
 .history-body {
@@ -1143,7 +1187,7 @@ html.is-dragging .rank-grip {
   flex: 1;
   overflow: auto;
   padding: 0.75rem 1rem;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.8rem;
   white-space: pre-wrap;
 }
@@ -1171,7 +1215,7 @@ html.is-dragging .rank-grip {
 }
 
 .wizard-card h1 {
-  font-size: 1.4rem;
+  font-size: 2rem;
   margin: 0 0 0.4rem;
 }
 
@@ -1252,7 +1296,8 @@ html.is-dragging .rank-grip {
 }
 
 .thread-msg {
-  font-size: 0.83rem;
+  font-family: var(--font-serif);
+  font-size: 1.02rem;
   line-height: 1.55;
   padding: 0.45rem 0.6rem;
   border-radius: var(--radius);
@@ -1297,7 +1342,7 @@ html.is-dragging .rank-grip {
 }
 
 .suggestion-preview {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.78rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1360,8 +1405,9 @@ html.is-dragging .rank-grip {
 }
 
 .answer-text {
-  font-size: 0.9rem;
-  line-height: 1.65;
+  font-family: var(--font-serif);
+  font-size: 1.12rem;
+  line-height: 1.58;
   overflow-wrap: anywhere;
 }
 
@@ -1392,8 +1438,9 @@ html.is-dragging .rank-grip {
 .markdown h5,
 .markdown h6 {
   margin: 0.8em 0 0.35em;
+  font-family: var(--font-serif);
   font-size: 1em;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.3;
 }
 
@@ -1411,14 +1458,14 @@ html.is-dragging .rank-grip {
 }
 
 .markdown blockquote {
-  border-left: 3px solid var(--border);
+  border-left: 2px solid var(--border);
   padding-left: 0.7em;
   color: var(--text-muted);
 }
 
 .markdown code {
-  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-  font-size: 0.9em;
+  font-family: var(--font-mono);
+  font-size: 0.78em;
   background: var(--surface-2);
   border-radius: 4px;
   padding: 0.05em 0.3em;
@@ -1470,9 +1517,10 @@ html.is-dragging .rank-grip {
   align-items: center;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-chip);
   padding: 0.05rem 0.55rem;
-  font-size: 0.72rem;
+  font-family: var(--font-family);
+  font-size: 0.68rem;
   margin: 0 0.15rem;
   color: var(--accent);
   vertical-align: baseline;
@@ -1512,29 +1560,30 @@ html.is-dragging .rank-grip {
 /* Text the model says comes from its own knowledge, not the user's library. */
 .own-knowledge {
   display: inline-block;
-  font-weight: 700;
-  font-size: 0.78rem;
+  font-family: var(--font-family);
+  font-weight: 500;
+  font-size: 0.7rem;
   color: var(--text-muted);
   border: 1px dashed var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-chip);
   padding: 0 0.5rem;
   margin-right: 0.25rem;
 }
 
 /* Comment anchors in the note text: the commented passage stays highlighted. */
 .cm-comment {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  border-bottom: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--highlight) 20%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--highlight) 70%, transparent);
   cursor: pointer;
 }
 
 .cm-comment-active {
-  background: color-mix(in srgb, var(--accent) 42%, transparent);
-  border-bottom-color: var(--accent);
+  background: color-mix(in srgb, var(--highlight) 38%, transparent);
+  border-bottom-color: var(--highlight);
 }
 
 .thread-card.active {
-  outline: 2px solid var(--accent);
+  outline: 1px solid var(--highlight);
 }
 
 /* Comment cards: quote on the left, ✓ resolve and ✕ delete on the right. */
@@ -1549,7 +1598,9 @@ html.is-dragging .rank-grip {
   min-width: 0;
   text-align: left;
   white-space: normal;
-  font-size: 0.78rem;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 0.98rem;
   color: var(--text-muted);
   padding: 0;
 }
@@ -1569,7 +1620,7 @@ html.is-dragging .rank-grip {
 }
 
 .thread-delete:hover {
-  color: var(--danger, #d9534f);
+  color: var(--danger-text);
 }
 
 .thread-card.resolved {
@@ -1582,7 +1633,7 @@ html.is-dragging .rank-grip {
   text-align: left;
   padding: 0.5rem 0.75rem;
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -1591,6 +1642,8 @@ html.is-dragging .rank-grip {
    light grey (`.ͼ2 .cm-tooltip`, two classes); every CodeMirror tooltip takes
    the app's colours instead, with selectors that out-rank CodeMirror's. */
 .cm-editor .cm-tooltip {
+  font-family: var(--font-family);
+  font-variant-numeric: normal;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
@@ -1712,7 +1765,8 @@ html.is-dragging .rank-grip {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.78rem;
+  font-family: var(--font-serif);
+  font-size: 0.98rem;
   color: var(--text-muted);
 }
 
@@ -1749,7 +1803,7 @@ html.is-dragging .rank-grip {
   margin-left: 0.25rem;
   padding: 0 0.6rem;
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--accent);
   border-left: 1px solid var(--border);
   border-radius: 0 calc(var(--radius) - 2px) calc(var(--radius) - 2px) 0;
@@ -1760,8 +1814,9 @@ html.is-dragging .rank-grip {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
-  font-size: 0.88rem;
-  line-height: 1.55;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   /* A hanging indent, as a bibliography entry is set. */
   padding-left: 1.6rem;
@@ -1838,14 +1893,16 @@ html.is-dragging .rank-grip {
 
 .breadcrumb .crumb.current {
   color: var(--text);
-  font-weight: 600;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 500;
   max-width: 24rem;
   /* The title takes whatever room the folders leave. */
   flex: 0 1 auto;
 }
 
 kbd {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.78rem;
   padding: 0.1rem 0.45rem;
   border: 1px solid var(--border);
@@ -1888,7 +1945,7 @@ kbd {
 
 .cm-table-widget th {
   background: var(--surface);
-  font-weight: 700;
+  font-weight: 600;
   text-align: left;
 }
 
@@ -1956,7 +2013,7 @@ kbd {
 }
 
 .table-picker-cell.on.header {
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 
 .table-picker-size {

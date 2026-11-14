@@ -1,21 +1,29 @@
+/* The reading room by day: laid paper and iron-gall ink, bookcloth green for
+   what can be acted on, ochre for what has been marked. */
 :root {
   --font-family: 'Montserrat', system-ui, sans-serif;
-  --bg: #faf7f2;
-  --surface: #f1ece4;
-  --surface-2: #e7e0d5;
-  --text: #241f1a;
-  --text-muted: #5c554b;
-  --accent: #8a5a00;
-  --accent-text: #fff8ec;
-  --border: #d8d0c3;
-  --radius: 8px;
-  --selection: #e9dcc0;
-  --overlay-opacity: rgba(36, 31, 26, 0.35);
-  --overlay-shadow: 0 8px 28px rgba(36, 31, 26, 0.18);
-  --ok: #2e6b2e;
-  --ok-bg: rgba(46, 107, 46, 0.1);
-  --warn-text: #7a5200;
-  --warn-bg: rgba(122, 82, 0, 0.1);
-  --danger-text: #9c3030;
-  --danger-bg: rgba(156, 48, 48, 0.1);
+  --font-serif: 'EB Garamond Variable', 'EB Garamond', Garamond, 'Iowan Old Style', Georgia, serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --bg: #f4eee2;
+  --surface: #ebe4d5;
+  --surface-2: #e0d7c5;
+  --text: #2b251e;
+  --text-muted: #62584b;
+  --accent: #3c5a44;
+  --accent-fill: #3c5a44;
+  --accent-text: #f7f1e4;
+  --highlight: #a8842f;
+  --border: #d3c9b5;
+  --radius: 4px;
+  --radius-chip: 3px;
+  --radius-bar: 9px;
+  --selection: #e2d6b8;
+  --overlay-opacity: rgba(43, 37, 30, 0.32);
+  --overlay-shadow: 0 1px 2px rgba(43, 37, 30, 0.08), 0 10px 28px rgba(43, 37, 30, 0.13);
+  --ok: #3f6b3a;
+  --ok-bg: rgba(63, 107, 58, 0.1);
+  --warn-text: #7a5510;
+  --warn-bg: rgba(122, 85, 16, 0.1);
+  --danger-text: #9a3a2c;
+  --danger-bg: rgba(154, 58, 44, 0.09);
 }

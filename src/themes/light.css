@@ -2,6 +2,7 @@
    what can be acted on, ochre for what has been marked. */
 :root {
   --font-family: 'Montserrat', system-ui, sans-serif;
+  --font-chat: 'Open Sans Variable', 'Open Sans', 'Segoe UI', Roboto, sans-serif;
   --font-serif: 'EB Garamond Variable', 'EB Garamond', Garamond, 'Iowan Old Style', Georgia, serif;
   --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --bg: #f4eee2;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts } from '@/lib/draft';
@@ -11,6 +11,23 @@ import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+
+/** Size a textarea to its content, at most `maxLines` lines tall. */
+function fitToLines(el: HTMLTextAreaElement, maxLines: number) {
+  const style = getComputedStyle(el);
+  const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4;
+  const extra =
+    parseFloat(style.paddingTop) +
+    parseFloat(style.paddingBottom) +
+    parseFloat(style.borderTopWidth) +
+    parseFloat(style.borderBottomWidth);
+  el.style.height = 'auto';
+  const max = line * maxLines + extra;
+  const wanted =
+    el.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  el.style.height = `${Math.min(wanted, max)}px`;
+  el.style.overflowY = wanted > max ? 'auto' : 'hidden';
+}
 
 interface PartnerPanelProps {
   noteId: string;
@@ -110,6 +127,12 @@ export default function PartnerPanel({
   useEffect(() => {
     inputRef.current?.focus();
   }, [noteId, focusTick]);
+
+  // The composer grows with what is typed, up to four lines, then scrolls.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (el) fitToLines(el, 4);
+  }, [input]);
 
   // The transcript scrolls inside the sticky margin column, never the note itself.
   useEffect(() => {
@@ -248,7 +271,7 @@ export default function PartnerPanel({
             onClick={() => setResetting(true)}
             title="Delete this plan and its conversation; the note's text is not changed"
           >
-            New conversation
+            New chat
           </button>
         )}
       </div>
@@ -304,7 +327,7 @@ export default function PartnerPanel({
       >
         <textarea
           ref={inputRef}
-          rows={2}
+          rows={1}
           value={input}
           onChange={(e) => setInput(noteId, e.target.value)}
           onKeyDown={(e) => {

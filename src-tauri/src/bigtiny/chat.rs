@@ -39,7 +39,7 @@ pub struct HistoryMessage {
     pub citations: Vec<crate::library::Citation>,
 }
 
-const USER_OPEN: &str = "<user_message>";
+pub(crate) const USER_OPEN: &str = "<user_message>";
 const USER_CLOSE: &str = "</user_message>";
 
 /// Every prompt Bacon sends wraps what the user actually typed in this tag
@@ -249,6 +249,11 @@ pub async fn history(
     let arr = rows
         .as_array()
         .ok_or("the engine's history was not a list")?;
+    Ok(messages_from_rows(arr))
+}
+
+/// The displayable transcript from the engine's history rows.
+fn messages_from_rows(arr: &[Value]) -> Vec<HistoryMessage> {
     let mut out: Vec<HistoryMessage> = Vec::new();
     for row in arr {
         let Some(role) = row.get("role").and_then(|r| r.as_str()) else {
@@ -258,13 +263,18 @@ pub async fn history(
             continue;
         }
         let text = display_text(role, &extract_text(row));
+        // An assistant step that only called a tool has no text; drawn, it
+        // is an empty box between the question and the answer.
+        if role == "assistant" && text.trim().is_empty() {
+            continue;
+        }
         out.push(HistoryMessage {
             role: role.to_string(),
             text,
             citations: Vec::new(),
         });
     }
-    Ok(collapse_resends(out))
+    collapse_resends(out)
 }
 
 /// A turn that was sent again after a provider failed to answer leaves the
@@ -302,6 +312,20 @@ fn extract_text(row: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tool_only_assistant_steps_are_not_shown() {
+        let rows = vec![
+            serde_json::json!({"role": "user", "content": "read the docs"}),
+            serde_json::json!({"role": "assistant", "content": ""}),
+            serde_json::json!({"role": "tool", "content": "denied"}),
+            serde_json::json!({"role": "assistant", "content": "I can't reach that path."}),
+        ];
+        let messages = super::messages_from_rows(&rows);
+        let roles: Vec<&str> = messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant"]);
+        assert_eq!(messages[1].text, "I can't reach that path.");
+    }
+
     use super::*;
 
     #[test]

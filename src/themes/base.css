@@ -2,6 +2,11 @@
    network. Montserrat stays for the controls. */
 @import '@fontsource-variable/eb-garamond/wght.css';
 @import '@fontsource-variable/eb-garamond/wght-italic.css';
+/* The chat face: Open Sans (SIL OFL), bundled the same way. Every
+   conversation with a model (comments, partner, Ask, folder chat) is set in
+   it at Kitty's chat size and leading, so the two apps read alike. */
+@import '@fontsource-variable/open-sans/wght.css';
+@import '@fontsource-variable/open-sans/wght-italic.css';
 
 @font-face {
   font-family: 'Montserrat';
@@ -13,6 +18,9 @@
 
 :root {
   --font-scale: 1;
+  /* Kitty's chat size (14.5px) and leading, for every model conversation. */
+  --chat-font-size: 0.90625rem;
+  --chat-line-height: 1.6;
 }
 
 * {
@@ -1327,9 +1335,9 @@ html.is-dragging .rank-grip {
 }
 
 .thread-msg {
-  font-family: var(--font-serif);
-  font-size: 1.02rem;
-  line-height: 1.55;
+  font-family: var(--font-chat);
+  font-size: var(--chat-font-size);
+  line-height: var(--chat-line-height);
   padding: 0.45rem 0.6rem;
   border-radius: var(--radius);
   margin: 0.35rem 0;
@@ -1352,7 +1360,7 @@ html.is-dragging .rank-grip {
 }
 
 .collapsible-reply.folded .collapsible-reply-body {
-  max-height: 6.2em; /* four lines at the thread's 1.55 line height */
+  max-height: 6.4em; /* four lines at the chat's 1.6 line height */
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 60%, transparent);
 }
@@ -1435,10 +1443,11 @@ html.is-dragging .rank-grip {
   padding-top: 0.75rem;
 }
 
+/* Answers sit inside a chat message and take its face, size and leading. */
 .answer-text {
-  font-family: var(--font-serif);
-  font-size: 1.12rem;
-  line-height: 1.58;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
   overflow-wrap: anywhere;
 }
 
@@ -2198,7 +2207,10 @@ kbd {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 10.5rem);
+  /* A fixed height, not a maximum: the transcript takes the space and the
+     composer stays pinned to the bottom of the pane even when the chat is
+     short. */
+  height: calc(100vh - 10.5rem);
   background: var(--surface);
 }
 
@@ -2236,7 +2248,6 @@ kbd {
   padding: 0.5rem;
   background: var(--surface-2);
   white-space: normal;
-  font-family: var(--font-family);
 }
 
 .partner-input {
@@ -2245,11 +2256,17 @@ kbd {
   gap: 0.4rem;
 }
 
+.partner-input {
+  flex: none;
+}
+
+/* One line to start, growing to four as the user types (PartnerPanel). */
 .partner-input textarea {
   width: 100%;
-  resize: vertical;
-  min-height: 2.8rem;
-  font-size: 0.85rem;
+  resize: none;
+  font-family: var(--font-chat);
+  font-size: var(--chat-font-size);
+  line-height: var(--chat-line-height);
 }
 
 /* Diff mode: bar below the note header + inline color/strikethrough marks

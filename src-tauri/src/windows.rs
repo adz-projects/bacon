@@ -61,7 +61,7 @@ fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), Str
         WebviewUrl::App("src/windows/main/index.html".into()),
     )
     .title("Bacon")
-    .inner_size(1200.0, 800.0)
+    .inner_size(1300.0, 800.0)
     .min_inner_size(800.0, 600.0);
     let builder = match at {
         Some((x, y)) => builder.position(x, y),

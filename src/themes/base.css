@@ -2150,7 +2150,7 @@ kbd {
   right: auto;
   bottom: auto;
   flex: none;
-  width: clamp(240px, 30%, 340px);
+  width: clamp(240px, 37%, 480px);
   /* The full height of the window, beside the note's scroll area. */
   display: flex;
   flex-direction: column;
@@ -2194,12 +2194,12 @@ kbd {
    comment / partner pane open it centres over the space left of the pane
    (the same width rule as .thread-panel.thread-margin). */
 .editor-view.comments-open .toolbar:not(.toolbar-top) {
-  left: calc((100% - clamp(240px, 30%, 340px)) / 2);
-  max-width: calc(100% - clamp(240px, 30%, 340px) - 1.5rem);
+  left: calc((100% - clamp(240px, 37%, 480px)) / 2);
+  max-width: calc(100% - clamp(240px, 37%, 480px) - 1.5rem);
 }
 
 .editor-view.comments-open .section-jump {
-  right: calc(clamp(240px, 30%, 340px) + 22px);
+  right: calc(clamp(240px, 37%, 480px) + 22px);
 }
 
 .thread-margin .field-row input {

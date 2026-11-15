@@ -27,16 +27,6 @@ function fitToLines(el: HTMLTextAreaElement, maxLines: number) {
   el.style.overflowY = wanted > max ? 'auto' : 'hidden';
 }
 
-/** Reasoning effort choices for a partner chat ('' = the model's own). */
-const EFFORTS: { value: string; label: string }[] = [
-  { value: '', label: 'Default effort' },
-  { value: 'off', label: 'Effort: off' },
-  { value: 'minimal', label: 'Effort: minimal' },
-  { value: 'low', label: 'Effort: low' },
-  { value: 'medium', label: 'Effort: medium' },
-  { value: 'high', label: 'Effort: high' },
-];
-
 const DEFAULT_SETTINGS: PartnerSettings = { provider_id: null, effort: null };
 
 interface PartnerPanelProps {
@@ -274,21 +264,33 @@ export default function PartnerPanel({
   return (
     <div className="partner-panel">
       <div className="partner-meta">
-        {providers.length > 0 && (
+        {providers.length === 1 && (
+          <span
+            className="badge partner-model"
+            title={`${providers[0].name} — the model for this chat; your messages, the note and the retrieved passages are sent to it`}
+          >
+            {providers[0].name}
+          </span>
+        )}
+        {providers.length > 1 && (
           <select
             className="partner-select"
             aria-label="Model for this chat"
-            title="The model for this chat; your messages, the note and the retrieved passages are sent to it. A new chat goes back to the default."
-            value={settings.provider_id ?? ''}
+            title="The model for this chat; your messages, the note and the retrieved passages are sent to it. A new chat goes back to the app's default."
+            value={
+              providers.some((p) => p.id === settings.provider_id)
+                ? (settings.provider_id as string)
+                : providers[0].id
+            }
             disabled={busy !== null}
             onChange={(e) =>
+              // The app's default (the first card) is stored as "no choice".
               void choose({
                 ...settings,
-                provider_id: e.target.value === '' ? null : e.target.value,
+                provider_id: e.target.value === providers[0].id ? null : e.target.value,
               })
             }
           >
-            <option value="">Default ({providers[0].name})</option>
             {providers.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -296,22 +298,6 @@ export default function PartnerPanel({
             ))}
           </select>
         )}
-        <select
-          className="partner-select"
-          aria-label="Reasoning effort for this chat"
-          title="How hard the model thinks. Models without an effort setting use their own. A new chat goes back to the default."
-          value={settings.effort ?? ''}
-          disabled={busy !== null}
-          onChange={(e) =>
-            void choose({ ...settings, effort: e.target.value === '' ? null : e.target.value })
-          }
-        >
-          {EFFORTS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
         <span style={{ flex: 1 }} />
         {messages.length > 0 && (
           <button

@@ -915,12 +915,6 @@ button.tree-toggle:hover {
   margin: 0 0.3rem;
 }
 
-.word-count {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  padding: 0 0.5rem;
-}
-
 /* Popups from the formatting bar are drawn over the page (FloatingPanel). */
 .floating-panel {
   z-index: 50;
@@ -1919,10 +1913,6 @@ html.is-dragging .rank-grip {
   flex: none;
 }
 
-.toolbar.toolbar-top .word-count {
-  margin-left: auto;
-}
-
 .editor-view.ribbon-top .editor-scroll:not(:has(> .editor-row)) {
   padding-bottom: 2rem;
 }
@@ -2129,10 +2119,24 @@ kbd {
 /* The note and, when open, its comments: the comments are a margin column
    beside the text inside the same scroll, so each card stays level with its
    passage and the text is never covered. */
+/* The note's scroll area and, beside it, the comment / partner pane. The
+   pane is outside the scroll area, so the note's scrollbar runs between the
+   two; the comment cards follow the note's scrolling (ThreadPanel). */
+.editor-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.editor-body > .editor-scroll {
+  min-width: 0;
+}
+
 .editor-row {
   display: flex;
   align-items: stretch;
-  min-height: 100%;
+  /* Tall enough for the comment column beside it to be scrolled through. */
+  min-height: max(100%, calc(var(--margin-h, 0px) + var(--ribbon-clear, 0px)));
 }
 
 .editor-column {
@@ -2146,11 +2150,12 @@ kbd {
   right: auto;
   bottom: auto;
   flex: none;
-  /* At least the window's height (the row stretches it), never taller than
-     its content needs, so it adds no scrollbar. */
-  min-height: var(--pane-h, 100%);
   width: clamp(240px, 30%, 340px);
-  display: block;
+  /* The full height of the window, beside the note's scroll area. */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
   box-shadow: none;
   background: var(--surface);
   z-index: auto;
@@ -2169,9 +2174,11 @@ kbd {
 }
 
 .thread-margin-hint {
-  margin: 0;
+  margin: 6px 0 0;
   padding: 0 0.75rem 0.6rem;
   font-size: 0.82rem;
+  /* The same colour as an unselected tab above it. */
+  color: var(--text-muted);
 }
 
 .thread-margin .thread-card {
@@ -2183,6 +2190,14 @@ kbd {
 }
 
 /* The section lines move left of the comments column. */
+/* The floating ribbon stays centred on the note, not the window: with the
+   comment / partner pane open it centres over the space left of the pane
+   (the same width rule as .thread-panel.thread-margin). */
+.editor-view.comments-open .toolbar:not(.toolbar-top) {
+  left: calc((100% - clamp(240px, 30%, 340px)) / 2);
+  max-width: calc(100% - clamp(240px, 30%, 340px) - 1.5rem);
+}
+
 .editor-view.comments-open .section-jump {
   right: calc(clamp(240px, 30%, 340px) + 22px);
 }
@@ -2217,20 +2232,23 @@ kbd {
   border-bottom-color: var(--accent);
 }
 
-/* Partner mode: sticky to the viewport inside .editor-scroll so the chat
-   stays on screen even when scrolled down a long note. The transcript scrolls
-   itself inside it. */
-.partner-sticky {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  /* Exactly the visible note area (measured in NotesView): the transcript
-     takes the space and the composer stays pinned to the bottom of the pane,
-     with no scrollbar of the pane's own making. */
-  height: var(--pane-h, 100%);
-  background: var(--surface);
+/* The comment column: a window the cards are seen through. It never
+   scrolls itself (clip, not hidden, so focusing a reply box cannot scroll
+   it); the track inside is shifted to follow the note. */
+.thread-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+}
+
+.thread-track {
+  position: relative;
+  will-change: transform;
+}
+
+.thread-margin-head {
+  flex: none;
 }
 
 .partner-panel {
@@ -2244,16 +2262,31 @@ kbd {
   padding-bottom: calc(0.5rem + var(--ribbon-clear, 0px));
 }
 
+/* One line, always: the model's name gives way (ending in "…") before
+   New chat is pushed to a second line. */
 .partner-meta {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
-/* The chat's model and effort: compact, like the pane's buttons. */
-.partner-select {
+.partner-meta > button {
+  flex: none;
+}
+
+/* The chat's model: compact, like the pane's buttons. */
+.partner-select,
+.partner-model {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  padding: 4px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: calc(11px * var(--font-scale));
+}
+
+.partner-select {
+  padding: 4px 6px;
 }
 
 .partner-written {

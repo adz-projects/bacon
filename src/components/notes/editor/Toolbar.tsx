@@ -22,7 +22,6 @@ interface ToolbarProps {
   style: BlockStyle;
   /** Which inline formats the cursor or selection is in. */
   marks: MarkState;
-  words: number;
   onFocusTitle: () => void;
   onComment: () => void;
   /** Whether the comment button is offered (not for vault notes). Default true. */
@@ -76,7 +75,6 @@ export default function Toolbar({
   controllerRef,
   style,
   marks,
-  words,
   onFocusTitle,
   onComment,
   canComment = true,
@@ -291,9 +289,6 @@ export default function Toolbar({
           <CommentIcon />
         </ToolButton>
       )}
-      <span className="word-count" aria-live="polite">
-        {words} words
-      </span>
     </div>
   );
 }

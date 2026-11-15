@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { extractHeadings, headingIndexAt, wordCount, type BlockStyle } from '@/lib/markdown';
+import { extractHeadings, headingIndexAt, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
 import { resolveBindings } from '@/lib/hotkeys';
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
@@ -170,7 +170,6 @@ function NoteEditorView() {
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
   const [topPos, setTopPos] = useState(0);
   const headings = useMemo(() => extractHeadings(body), [body]);
-  const words = useMemo(() => wordCount(body), [body]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -199,19 +198,22 @@ function NoteEditorView() {
   const controllerRef = useRef<EditorController | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
+  // The comment column's height, so the note scrolls far enough to show its
+  // last card (the column sits beside the note's scroll area, not inside).
+  const setMarginHeight = useCallback((height: number) => {
+    viewRef.current?.style.setProperty('--margin-h', `${height}px`);
+  }, []);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // The comment / partner pane is exactly as tall as the visible note area
-  // (--pane-h), and keeps its content clear of a bottom ribbon that floats
-  // over it (--ribbon-clear). Measured, because the ribbon's height and the
-  // header above the note both vary.
+  // The comment / partner pane keeps its content clear of a bottom ribbon
+  // that floats over it (--ribbon-clear). Measured, because the ribbon's
+  // height varies.
   useLayoutEffect(() => {
     const view = viewRef.current;
     const scroll = scrollRef.current;
     if (!view || !scroll) return;
     const measure = () => {
       const scrollBox = scroll.getBoundingClientRect();
-      view.style.setProperty('--pane-h', `${scroll.clientHeight}px`);
       const toolbar = view.querySelector<HTMLElement>('.toolbar:not(.toolbar-top)');
       const clear = toolbar
         ? Math.max(0, scrollBox.bottom - toolbar.getBoundingClientRect().top + 8)
@@ -438,7 +440,7 @@ function NoteEditorView() {
   return (
     <div
       ref={viewRef}
-      className={`editor-view${ribbonTop ? ' ribbon-top' : ''}${threadsOpen ? ' comments-open' : ''}`}
+      className={`editor-view${ribbonTop ? ' ribbon-top' : ''}${threadsOpen && note.folder_id !== VAULT ? ' comments-open' : ''}`}
     >
       <div className="note-header">
         <input
@@ -521,54 +523,58 @@ function NoteEditorView() {
           onClose={toggleDiff}
         />
       )}
-      <div className="editor-scroll" ref={scrollRef}>
-        <div className="editor-row">
-          <div className="editor-column">
-            <Editor
-              noteId={note.id}
-              body={body}
-              controllerRef={controllerRef}
-              onBodyChange={setBody}
-              onStyleChange={setStyle}
-              onMarksChange={setMarks}
-              onViewportTop={setTopPos}
-              onComment={() => void startComment()}
-              canComment={note.folder_id !== VAULT}
-              onRequestLink={requestLink}
-              onRequestCite={requestCite}
-              onOpenSource={(id) => void openSource(id)}
-              threads={threads}
-              activeThreadId={activeThreadId}
-              onThreadClick={(id) => {
-                setActiveThreadId(id);
-                setPanelTab('comments');
-                setThreadsOpen(true);
-              }}
-              diffAgainst={diffOpen ? (diffVersion?.body_md ?? null) : null}
-              onLayoutChange={onLayoutChange}
-            />
+      <div className="editor-body">
+        <div className="editor-scroll" ref={scrollRef}>
+          <div className="editor-row">
+            <div className="editor-column">
+              <Editor
+                noteId={note.id}
+                body={body}
+                controllerRef={controllerRef}
+                onBodyChange={setBody}
+                onStyleChange={setStyle}
+                onMarksChange={setMarks}
+                onViewportTop={setTopPos}
+                onComment={() => void startComment()}
+                canComment={note.folder_id !== VAULT}
+                onRequestLink={requestLink}
+                onRequestCite={requestCite}
+                onOpenSource={(id) => void openSource(id)}
+                threads={threads}
+                activeThreadId={activeThreadId}
+                onThreadClick={(id) => {
+                  setActiveThreadId(id);
+                  setPanelTab('comments');
+                  setThreadsOpen(true);
+                }}
+                diffAgainst={diffOpen ? (diffVersion?.body_md ?? null) : null}
+                onLayoutChange={onLayoutChange}
+              />
+            </div>
           </div>
-          {threadsOpen && note.folder_id !== VAULT && (
-            <ThreadPanel
-              noteId={note.id}
-              noteBody={body}
-              partnerFocusTick={partnerFocusTick}
-              tab={panelTab}
-              onTabChange={setPanelTab}
-              threads={threads}
-              activeThreadId={activeThreadId}
-              onFocusThread={(id) => {
-                setActiveThreadId(id);
-                controllerRef.current?.revealThread(id);
-              }}
-              onChanged={refreshThreads}
-              onBeforeSend={flushNote}
-              onClose={() => setThreadsOpen(false)}
-              threadTop={(id) => controllerRef.current?.threadTop(id) ?? null}
-              layoutTick={layoutTick}
-            />
-          )}
         </div>
+        {threadsOpen && note.folder_id !== VAULT && (
+          <ThreadPanel
+            noteId={note.id}
+            noteBody={body}
+            partnerFocusTick={partnerFocusTick}
+            tab={panelTab}
+            onTabChange={setPanelTab}
+            threads={threads}
+            activeThreadId={activeThreadId}
+            onFocusThread={(id) => {
+              setActiveThreadId(id);
+              controllerRef.current?.revealThread(id);
+            }}
+            onChanged={refreshThreads}
+            onBeforeSend={flushNote}
+            onClose={() => setThreadsOpen(false)}
+            threadTop={(id) => controllerRef.current?.threadTop(id) ?? null}
+            layoutTick={layoutTick}
+            noteScrollRef={scrollRef}
+            onMarginHeight={setMarginHeight}
+          />
+        )}
       </div>
       <SectionJump
         headings={headings}
@@ -579,7 +585,6 @@ function NoteEditorView() {
         controllerRef={controllerRef}
         style={style}
         marks={marks}
-        words={words}
         onFocusTitle={() => titleRef.current?.focus()}
         onComment={() => void startComment()}
         canComment={note.folder_id !== VAULT}

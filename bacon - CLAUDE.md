@@ -301,7 +301,7 @@ The editor should feel inviting: a quiet page with one control surface.
 - Live preview: typed markdown renders in place; the file is plain markdown.
 - The style menu is only ever a markdown construct underneath. There are no
   fonts, sizes or colours for the user to set in the editor.
-- Tables, footnotes, links, images, find and replace, word count, undo.
+- Tables, footnotes, links, images, find and replace, undo (no word count, by request).
 - Spell check uses the webview's checker on Windows and the keyboard's on
   Android, and skips code blocks and URLs.
 - Full keyboard operation and screen-reader labels on every control.

@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
+  type WheelEvent as ReactWheelEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { ipc, onCommentDelta, onCommentDone } from '@/lib/ipc';
@@ -40,6 +42,13 @@ interface ThreadPanelProps {
   threadTop?: (threadId: string) => number | null;
   /** Changes whenever the note's lines move, so the cards are placed again. */
   layoutTick?: number;
+  /** The note's scroll area. The pane sits beside it (its scrollbar runs
+      between the note and the pane), and the comment cards follow its
+      scrolling. */
+  noteScrollRef?: RefObject<HTMLDivElement | null>;
+  /** How tall the comment column is, so the note can scroll far enough to
+      show its last card. */
+  onMarginHeight?: (height: number) => void;
 }
 
 /** Space between cards that would otherwise overlap. */
@@ -89,6 +98,8 @@ export default function ThreadPanel({
   onClose,
   threadTop,
   layoutTick = 0,
+  noteScrollRef,
+  onMarginHeight,
 }: ThreadPanelProps) {
   const [histories, setHistories] = useState<Record<string, HistoryMessage[]>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
@@ -116,6 +127,8 @@ export default function ThreadPanel({
   const anchoredKey = anchored.map((t) => `${t.id}@${anchorTops.get(t.id)}`).join(',');
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
   const restRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<MarginLayout>({ tops: {}, restTop: 0, height: 0 });
@@ -134,10 +147,12 @@ export default function ThreadPanel({
   // not a margin layout.
   useLayoutEffect(() => {
     if (tab !== 'comments') return;
-    const root = rootRef.current;
-    if (!root) return;
-    const base = root.getBoundingClientRect().top;
-    const head = headRef.current?.offsetHeight ?? 0;
+    const track = trackRef.current;
+    if (!track) return;
+    // The track moves with the note's scrolling, as the passages do, so a
+    // card's place relative to it does not change when the note scrolls.
+    const base = track.getBoundingClientRect().top;
+    const head = 0;
     let bottom = head;
     const tops: Record<string, number> = {};
     for (const t of anchored) {
@@ -190,12 +205,49 @@ export default function ThreadPanel({
     };
   }, [loadHistories, onChanged]);
 
-  // Bring the focused thread's card into view when its text is clicked.
+  // The comment column follows the note's scrolling: the track is shifted by
+  // the note's scroll offset (the pane itself never scrolls).
+  useLayoutEffect(() => {
+    if (tab !== 'comments') return;
+    const scroll = noteScrollRef?.current;
+    const track = trackRef.current;
+    if (!scroll || !track) return;
+    const follow = () => {
+      track.style.transform = `translateY(${-scroll.scrollTop}px)`;
+    };
+    follow();
+    scroll.addEventListener('scroll', follow, { passive: true });
+    return () => scroll.removeEventListener('scroll', follow);
+  }, [tab, noteScrollRef]);
+
+  // The note must be able to scroll far enough to show the last card.
   useEffect(() => {
-    if (activeThreadId) {
-      cardRefs.current[activeThreadId]?.scrollIntoView?.({ block: 'nearest' });
-    }
-  }, [activeThreadId]);
+    onMarginHeight?.(tab === 'comments' ? layout.height : 0);
+  }, [layout.height, tab, onMarginHeight]);
+  useEffect(() => () => onMarginHeight?.(0), [onMarginHeight]);
+
+  // Bring the focused thread's card into view when its text is clicked, by
+  // scrolling the note (the cards move with it).
+  useEffect(() => {
+    if (!activeThreadId) return;
+    const card = cardRefs.current[activeThreadId];
+    const viewport = viewportRef.current;
+    const scroll = noteScrollRef?.current;
+    if (!card || !viewport || !scroll) return;
+    const c = card.getBoundingClientRect();
+    const v = viewport.getBoundingClientRect();
+    if (c.top < v.top) scroll.scrollTop -= v.top - c.top + 8;
+    else if (c.bottom > v.bottom)
+      scroll.scrollTop += Math.min(c.bottom - v.bottom + 8, c.top - v.top);
+  }, [activeThreadId, noteScrollRef]);
+
+  // Scrolling over the comment column scrolls the note, as it always did.
+  const forwardWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    const scroll = noteScrollRef?.current;
+    if (!scroll) return;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroll.clientHeight : 1;
+    scroll.scrollTop += e.deltaY * unit;
+  };
 
   const send = async (threadId: string) => {
     const message = (drafts[threadId] ?? '').trim();
@@ -388,15 +440,8 @@ export default function ThreadPanel({
       ref={rootRef}
       className={`thread-panel thread-margin${tab === 'partner' ? ' partner-mode' : ''}`}
       aria-label="Comments and writing partner"
-      style={
-        tab === 'comments'
-          ? {
-              minHeight: `max(calc(${layout.height}px + var(--ribbon-clear, 0px)), var(--pane-h, 0px))`,
-            }
-          : undefined
-      }
     >
-      <div className={tab === 'partner' ? 'partner-sticky' : undefined}>
+      <>
         {/* Pinned to the top of the margin: the two tabs, and while there are
             no comments, how to start one. */}
         <div className="thread-margin-head" ref={headRef}>
@@ -447,40 +492,42 @@ export default function ThreadPanel({
             onChanged={onChanged}
           />
         )}
-      </div>
+      </>
       {tab === 'comments' && (
-        <>
-          {anchored.map((t) =>
-            renderThread(t, {
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              top: layout.tops[t.id] ?? 0,
-            })
-          )}
-          <div
-            ref={(el) => {
-              restRef.current = el;
-              observe(el);
-            }}
-            className="thread-rest"
-            style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
-          >
-            {loose.map((t) => renderThread(t))}
-            {resolved.length > 0 && (
-              <>
-                <button
-                  className="thread-resolved-toggle"
-                  onClick={() => setShowResolved((v) => !v)}
-                  aria-expanded={showResolved}
-                >
-                  {showResolved ? '▾' : '▸'} Resolved ({resolved.length})
-                </button>
-                {showResolved && resolved.map((t) => renderThread(t))}
-              </>
+        <div className="thread-viewport" ref={viewportRef} onWheel={forwardWheel}>
+          <div className="thread-track" ref={trackRef}>
+            {anchored.map((t) =>
+              renderThread(t, {
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: layout.tops[t.id] ?? 0,
+              })
             )}
+            <div
+              ref={(el) => {
+                restRef.current = el;
+                observe(el);
+              }}
+              className="thread-rest"
+              style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
+            >
+              {loose.map((t) => renderThread(t))}
+              {resolved.length > 0 && (
+                <>
+                  <button
+                    className="thread-resolved-toggle"
+                    onClick={() => setShowResolved((v) => !v)}
+                    aria-expanded={showResolved}
+                  >
+                    {showResolved ? '▾' : '▸'} Resolved ({resolved.length})
+                  </button>
+                  {showResolved && resolved.map((t) => renderThread(t))}
+                </>
+              )}
+            </div>
           </div>
-        </>
+        </div>
       )}
       {deleting && (
         <ConfirmDialog

@@ -415,6 +415,14 @@ Each phase compiles, lints clean and passes its checks before the next.
   Android). The approval gate auto-allows read tools whose paths are inside
   Bacon's data dir and auto-denies everything else (v1 policy); denials are
   surfaced as notices. The engine's own auto-allow is switched off for Bacon.
+  **Amended (2026-11-15):** a second row, `kitty-web` (web search and page
+  reading, key-free DuckDuckGo + Bing, plugin home = Bacon's data dir), is
+  offered to **comment threads and partner mode only** — never Ask, folder
+  chat, compile, filing or vision. Every turn pins the session's engine
+  `tool_allow` to its scope (library tools, or library + web), and the gate
+  allows a web tool only for a session that belongs to a comment thread or a
+  partner. Web material is labelled "From the web:" with a link. Settings →
+  MCP servers has an on/off toggle.
 - **How Kitty sees the Bacon tools (phase 10).** MCP rows are per app. A
   shared row is visible to every app but cannot be modified by anyone,
   including its creator, so a path that changes on update would be stuck.

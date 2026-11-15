@@ -19,6 +19,7 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 $files = @(
     @{ src = "src-tauri\binaries\bigtiny2-daemon-x86_64-pc-windows-msvc.exe"; required = $true },
     @{ src = "src-tauri\binaries\kitty-tools-x86_64-pc-windows-msvc.exe"; required = $true },
+    @{ src = "src-tauri\binaries\kitty-web-x86_64-pc-windows-msvc.exe"; required = $true },
     @{ src = "src-tauri\resources\libLiteRt.dll"; required = $true },
     @{ src = "src-tauri\resources\libLiteRtWebGpuAccelerator.dll"; required = $true },
     @{ src = "src-tauri\resources\libLiteRtTopKWebGpuSampler.dll"; required = $true },

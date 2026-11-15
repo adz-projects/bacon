@@ -73,6 +73,8 @@ export const ipc = {
   connectMcpServer: (id: string) => invoke<void>('connect_mcp_server', { id }),
   getKittyToolsEnabled: () => invoke<boolean>('get_kitty_tools_enabled'),
   setKittyToolsEnabled: (enabled: boolean) => invoke<void>('set_kitty_tools_enabled', { enabled }),
+  getWebToolsEnabled: () => invoke<boolean>('get_web_tools_enabled'),
+  setWebToolsEnabled: (enabled: boolean) => invoke<void>('set_web_tools_enabled', { enabled }),
 
   getStackStatus: () => invoke<StackStatus>('get_stack_status'),
   getStartupPhase: () => invoke<StartupPhase>('get_startup_phase'),

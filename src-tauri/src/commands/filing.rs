@@ -344,6 +344,7 @@ async fn fallback_turn(
             session_id,
             json!({ "message": prompt }),
             false,
+            crate::approvals::ToolScope::Library,
             |_| {},
         )
         .await?;

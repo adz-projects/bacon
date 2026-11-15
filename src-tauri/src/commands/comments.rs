@@ -334,6 +334,7 @@ pub async fn run_comment(
         &session_id,
         serde_json::json!({ "message": prompt }),
         false,
+        crate::approvals::ToolScope::LibraryAndWeb,
         Some(effort),
         move |delta| {
             let _ = app3.emit(
@@ -460,7 +461,9 @@ fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message:
          neighbours - it does not repeat what the previous sentence already says, it keeps the \
          author's voice and terms, and it flows into what follows. For a request about the note \
          as a whole, answer about the whole note.\n\
-         3. YOUR OWN KNOWLEDGE, last, and only for what the library and the note do not cover.\n\n\
+         3. {web_step}\n\
+         4. YOUR OWN KNOWLEDGE, last, and only for what the library, the note and the web do \
+         not cover.\n\n\
          SOURCING RULES - always follow them:\n\
          - End every statement that relies on a library passage with its marker exactly as \
          given, e.g. [chunk:note:abc:2]. Never invent a marker or cite a passage you were not \
@@ -470,7 +473,8 @@ fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message:
          words, where it appears: write \"From my own knowledge (not from your notes):\" before \
          it. Never present your own knowledge as if it came from the user's notes or documents.\n\
          - If the library passages do not cover what the comment asks, say so first (\"Nothing in \
-         your library covers this\") before using your own knowledge.\n\n\
+         your library covers this\") before using your own knowledge.\n\
+         - {web_rule}\n\n\
          EDIT PROPOSALS: if you propose a replacement for the selected passage, include exactly \
          one fenced code block labelled `edit` containing the full replacement text for the \
          selection, and nothing else inside it - no markers, no labels, no commentary, and not \
@@ -487,6 +491,8 @@ fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message:
          {message}",
         open = SELECTION_OPEN,
         close = SELECTION_CLOSE,
+        web_step = crate::library::WEB_STEP,
+        web_rule = crate::library::WEB_RULE,
         message = chat::wrap_user_message(message),
     )
 }
@@ -601,6 +607,10 @@ mod tests {
         assert!(prompt.contains("Nothing in your library covers this"));
         // Edit blocks stay clean of markers.
         assert!(prompt.contains("no markers, no labels"));
+        // The web is a labelled step between the note and own knowledge.
+        assert!(prompt.find("THE WHOLE NOTE").unwrap() < prompt.find("THE WEB").unwrap());
+        assert!(prompt.find("THE WEB").unwrap() < prompt.find("YOUR OWN KNOWLEDGE").unwrap());
+        assert!(prompt.contains("From the web:"));
     }
 
     #[test]

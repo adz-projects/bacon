@@ -132,6 +132,7 @@ pub async fn read_source_vision(
                 &[("image/png".to_string(), b64)],
             ),
             true,
+            crate::approvals::ToolScope::Library,
             |_| {},
         )
         .await;
@@ -192,6 +193,7 @@ pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, Str
             &[(mime.to_string(), base64_encode(&bytes))],
         ),
         true,
+        crate::approvals::ToolScope::Library,
         |_| {},
     )
     .await;

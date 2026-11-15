@@ -3,7 +3,7 @@ import { ipc } from '@/lib/ipc';
 import type { McpServer } from '@/lib/types';
 import Dialog from '@/components/shared/Dialog';
 
-const BUILTIN_NAMES = new Set(['kitty-tools']);
+const BUILTIN_NAMES = new Set(['kitty-tools', 'kitty-web']);
 
 function statusBadge(server: McpServer) {
   if (!server.enabled) return <span className="badge">off</span>;
@@ -14,6 +14,7 @@ function statusBadge(server: McpServer) {
 export default function McpServersPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [toolsEnabled, setToolsEnabled] = useState(true);
+  const [webEnabled, setWebEnabled] = useState(true);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -22,9 +23,14 @@ export default function McpServersPanel() {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, enabled] = await Promise.all([ipc.listMcpServers(), ipc.getKittyToolsEnabled()]);
+      const [list, enabled, web] = await Promise.all([
+        ipc.listMcpServers(),
+        ipc.getKittyToolsEnabled(),
+        ipc.getWebToolsEnabled(),
+      ]);
       setServers(list);
       setToolsEnabled(enabled);
+      setWebEnabled(web);
     } catch {
       setServers([]);
     }
@@ -36,13 +42,24 @@ export default function McpServersPanel() {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  const builtin = servers.find((s) => BUILTIN_NAMES.has(s.name));
+  const builtin = servers.find((s) => s.name === 'kitty-tools');
+  const web = servers.find((s) => s.name === 'kitty-web');
   const remote = servers.filter((s) => !BUILTIN_NAMES.has(s.name));
 
   const toggleTools = async (enabled: boolean) => {
     setError(null);
     try {
       await ipc.setKittyToolsEnabled(enabled);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleWeb = async (enabled: boolean) => {
+    setError(null);
+    try {
+      await ipc.setWebToolsEnabled(enabled);
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -75,8 +92,9 @@ export default function McpServersPanel() {
     <>
       <h2>MCP servers</h2>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
-        Bacon offers its sessions read-only file tools, scoped to its own data directory. Anything
-        else is denied automatically and shown as a notice.
+        Bacon offers its sessions read-only file tools, scoped to its own data directory, and — in
+        comments and the writing partner only — web search. Anything else is denied automatically
+        and shown as a notice.
       </p>
       {error && <p className="form-error">{error}</p>}
       <div className="card">
@@ -101,6 +119,34 @@ export default function McpServersPanel() {
             <button
               className="ghost-btn"
               onClick={() => void ipc.connectMcpServer(builtin.id).then(refresh)}
+            >
+              Reconnect
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-row">
+          <div className="grow">
+            <div className="card-title">kitty-web (web search)</div>
+            <div className="card-sub">
+              Search the web and read pages, for comments and the writing partner only — never for
+              Ask, folder chat or filing. Search queries go to DuckDuckGo and Bing.
+            </div>
+          </div>
+          {web && statusBadge(web)}
+          <label className="field-row" style={{ fontSize: '0.85rem' }}>
+            <input
+              type="checkbox"
+              checked={webEnabled}
+              onChange={(e) => void toggleWeb(e.target.checked)}
+            />
+            Enabled
+          </label>
+          {web && web.enabled && web.status !== 'connected' && (
+            <button
+              className="ghost-btn"
+              onClick={() => void ipc.connectMcpServer(web.id).then(refresh)}
             >
               Reconnect
             </button>

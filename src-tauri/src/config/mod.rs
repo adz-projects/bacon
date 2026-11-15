@@ -106,6 +106,9 @@ pub struct Config {
     pub setup_completed: bool,
     /// The read-only kitty-tools MCP row (Advanced settings toggle).
     pub kitty_tools_enabled: bool,
+    /// The kitty-web MCP row (web search and page reading), offered only to
+    /// comment threads and partner mode (Advanced settings toggle).
+    pub web_tools_enabled: bool,
     pub filing: FilingConfig,
 }
 
@@ -128,6 +131,7 @@ impl Default for Config {
             bigtiny_args: None,
             setup_completed: false,
             kitty_tools_enabled: true,
+            web_tools_enabled: true,
             filing: FilingConfig::default(),
         }
     }
@@ -319,9 +323,20 @@ pub fn default_bigtiny_launch() -> (String, Vec<String>) {
 /// The bundled kitty-tools executable for the read-only MCP row (dev falls
 /// back to the copy in `src-tauri/binaries`).
 pub fn bundled_kitty_tools_path() -> Option<PathBuf> {
+    bundled_tool_path("kitty-tools")
+}
+
+/// The bundled kitty-web executable for the web MCP row.
+pub fn bundled_kitty_web_path() -> Option<PathBuf> {
+    bundled_tool_path("kitty-web")
+}
+
+/// A bundled sidecar beside the app exe (dev falls back to the copy in
+/// `src-tauri/binaries`).
+fn bundled_tool_path(name: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let bundled = dir.join("kitty-tools.exe");
+            let bundled = dir.join(format!("{name}.exe"));
             if bundled.exists() {
                 return Some(bundled);
             }
@@ -332,7 +347,7 @@ pub fn bundled_kitty_tools_path() -> Option<PathBuf> {
     }
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("binaries")
-        .join("kitty-tools-x86_64-pc-windows-msvc.exe");
+        .join(format!("{name}-x86_64-pc-windows-msvc.exe"));
     dev.exists().then_some(dev)
 }
 

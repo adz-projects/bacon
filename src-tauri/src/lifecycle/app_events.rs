@@ -150,7 +150,17 @@ async fn on_pause(
     };
 
     let data_dir = crate::config::config_dir().unwrap_or_default();
-    let decision = approvals::decide(&tool_name, &tool_args, &data_dir);
+    // The web is for comment threads and partner mode only; any session
+    // Bacon cannot place there (Ask, folder chat, filing, vision, unknown)
+    // gets the library scope.
+    let scope = match crate::commands::pool(app) {
+        Ok(pool) => match crate::db::partners::is_web_session(&pool, &session_id).await {
+            Ok(true) => approvals::ToolScope::LibraryAndWeb,
+            _ => approvals::ToolScope::Library,
+        },
+        Err(_) => approvals::ToolScope::Library,
+    };
+    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir);
     let (wire, reason) = match &decision {
         Decision::Allow => ("allow", None),
         Decision::Deny(reason) => ("reject", Some(reason.clone())),

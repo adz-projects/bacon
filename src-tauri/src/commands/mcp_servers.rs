@@ -71,6 +71,29 @@ pub async fn get_kitty_tools_enabled(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub async fn get_web_tools_enabled(app: AppHandle) -> Result<bool, String> {
+    Ok(app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .web_tools_enabled)
+}
+
+/// The kitty-web row. Even when on, only comment threads and partner mode
+/// are offered its tools (see `crate::approvals::ToolScope`).
+#[tauri::command]
+pub async fn set_web_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let mut cfg = state.config.lock().unwrap();
+        cfg.web_tools_enabled = enabled;
+        config::save(&cfg)?;
+    }
+    mcp::ensure_builtin_servers(&app).await
+}
+
+#[tauri::command]
 pub async fn set_kitty_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     {
         let state = app.state::<AppState>();

@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::approvals::ToolScope;
 use crate::bigtiny::chat::{self, TurnOutcome, BUSY};
 use crate::bigtiny::client::BigTinyClient;
 use crate::config::providers::get_secret_async;
@@ -235,23 +236,59 @@ pub async fn send_turn(
     session_id: &str,
     body: Value,
     need_vision: bool,
+    tools: ToolScope,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
-    send_turn_with_effort(app, client, session_id, body, need_vision, None, on_delta).await
+    send_turn_with_effort(
+        app,
+        client,
+        session_id,
+        body,
+        need_vision,
+        tools,
+        None,
+        on_delta,
+    )
+    .await
+}
+
+/// Pin the session's tool allow-list before its turn. Done on every turn,
+/// not only at creation, so sessions made before the list existed are
+/// brought under it too. Fails closed: a turn whose scope could not be set
+/// is not sent.
+pub async fn pin_tools(
+    client: &BigTinyClient,
+    session_id: &str,
+    tools: ToolScope,
+) -> Result<(), String> {
+    client
+        .patch_json(
+            &format!("/api/chat/{session_id}/config"),
+            &json!({ "tool_allow": crate::approvals::tool_allow(tools) }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| {
+            tracing::warn!("could not set the tool scope of session {session_id}: {e}");
+            "Bacon could not prepare the conversation; try again".to_string()
+        })
 }
 
 /// `send_turn` with a reasoning effort for this session (`Some("")` = the
 /// model's default). A provider that refuses the effort is asked again,
 /// once, at its default, and is not asked for an effort again.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_turn_with_effort(
     app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
     need_vision: bool,
+    tools: ToolScope,
     effort: Option<String>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
+    pin_tools(client, session_id, tools).await?;
     let effort = effort.as_deref();
     let timeout = app
         .state::<AppState>()

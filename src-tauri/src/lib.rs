@@ -144,6 +144,8 @@ pub fn run() {
             commands::mcp_servers::connect_mcp_server,
             commands::mcp_servers::get_kitty_tools_enabled,
             commands::mcp_servers::set_kitty_tools_enabled,
+            commands::mcp_servers::get_web_tools_enabled,
+            commands::mcp_servers::set_web_tools_enabled,
             commands::stack::get_stack_status,
             commands::stack::get_startup_phase,
             commands::stack::get_engine_info,

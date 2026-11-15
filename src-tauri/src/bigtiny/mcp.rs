@@ -1,6 +1,9 @@
-//! MCP server registration in the engine. Bacon registers one builtin row:
+//! MCP server registration in the engine. Bacon registers two builtin rows:
 //! `kitty-tools`, offered read-only (the approval gate in `crate::approvals`
-//! is what enforces read-only — the engine has no per-row tool filter).
+//! is what enforces read-only — the engine has no per-row tool filter), and
+//! `kitty-web` (web search and page reading), which only comment threads and
+//! partner mode may use: every turn pins the session's `tool_allow` to its
+//! `crate::approvals::ToolScope`, and the gate checks the scope again.
 //! Desktop: the bundled stdio executable. Android: `in_process`, because
 //! Android 10+ will not exec() from app-writable storage.
 //!
@@ -17,6 +20,7 @@ use crate::bigtiny::client::{ensure_client, BigTinyClient};
 use crate::state::AppState;
 
 pub const KITTY_TOOLS: &str = "kitty-tools";
+pub const KITTY_WEB: &str = "kitty-web";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServer {
@@ -180,35 +184,55 @@ pub async fn ensure_builtin_servers(app: &AppHandle) -> Result<(), String> {
     let client = ensure_client(app)?;
     let rows = list_servers_with_retry(&client).await?;
 
-    let enabled = {
+    let (tools_enabled, web_enabled) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        cfg.kitty_tools_enabled
+        (cfg.kitty_tools_enabled, cfg.web_tools_enabled)
     };
-    let spec = kitty_tools_spec();
-    let existing = rows.iter().find(|r| r.name == KITTY_TOOLS);
-    match decide_sync_action(existing, &spec, enabled) {
+    let mut first_err = None;
+    for (name, spec, enabled) in [
+        (KITTY_TOOLS, kitty_tools_spec(), tools_enabled),
+        (KITTY_WEB, kitty_web_spec(), web_enabled),
+    ] {
+        if let Err(e) = sync_row(&client, &rows, name, &spec, enabled).await {
+            tracing::warn!("could not sync the {name} MCP row: {e}");
+            first_err.get_or_insert(e);
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+/// Create, patch or connect one builtin row as `decide_sync_action` says.
+async fn sync_row(
+    client: &BigTinyClient,
+    rows: &[McpServer],
+    name: &str,
+    spec: &Value,
+    enabled: bool,
+) -> Result<(), String> {
+    let existing = rows.iter().find(|r| r.name == name);
+    match decide_sync_action(existing, spec, enabled) {
         SyncAction::Create => {
             let mut body = spec.clone();
             body["enabled"] = json!(enabled);
-            let id = create_server(&client, &body).await?;
+            let id = create_server(client, &body).await?;
             if enabled {
-                if let Err(e) = connect_server(&client, &id).await {
-                    tracing::warn!("kitty-tools registered but did not connect: {e}");
+                if let Err(e) = connect_server(client, &id).await {
+                    tracing::warn!("{name} registered but did not connect: {e}");
                 }
             }
         }
         SyncAction::Patch(patch) => {
             if let Some(row) = existing {
-                update_server(&client, &row.id, &patch).await?;
+                update_server(client, &row.id, &patch).await?;
                 if enabled && row.status != "connected" {
-                    let _ = connect_server(&client, &row.id).await;
+                    let _ = connect_server(client, &row.id).await;
                 }
             }
         }
         SyncAction::Connect => {
             if let Some(row) = existing {
-                connect_server(&client, &row.id).await?;
+                connect_server(client, &row.id).await?;
             }
         }
         SyncAction::Noop => {}
@@ -248,6 +272,41 @@ fn kitty_tools_spec() -> Value {
             "command": command,
             "env": env,
             "timeout_s": 120,
+        })
+    }
+}
+
+/// The kitty-web row. Its plugin home is Bacon's data dir like kitty-tools'
+/// so a document it downloads (`lean_web_scrape` on a PDF) lands where the
+/// read-only gate lets kitty-tools read it, and Bacon's caches stay apart
+/// from Kitty's. No Brave key: DuckDuckGo and Bing, key-free.
+fn kitty_web_spec() -> Value {
+    let mut env = HashMap::new();
+    if let Ok(dir) = crate::config::config_dir() {
+        env.insert(
+            "KITTY_PLUGIN_HOME".to_string(),
+            dir.to_string_lossy().into_owned(),
+        );
+    }
+    #[cfg(target_os = "android")]
+    {
+        json!({
+            "name": KITTY_WEB,
+            "transport": "in_process",
+            "command": KITTY_WEB,
+            "env": env,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let command = crate::config::bundled_kitty_web_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| KITTY_WEB.to_string());
+        json!({
+            "name": KITTY_WEB,
+            "transport": "stdio",
+            "command": command,
+            "env": env,
         })
     }
 }

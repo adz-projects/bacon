@@ -27,6 +27,7 @@ export interface Config {
   bigtiny_args: string[] | null;
   setup_completed: boolean;
   kitty_tools_enabled: boolean;
+  web_tools_enabled: boolean;
   filing: FilingConfig;
 }
 

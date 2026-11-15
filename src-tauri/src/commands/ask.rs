@@ -324,6 +324,8 @@ fn spawn_answer_turn(
             &session_id,
             json!({ "message": prompt }),
             false,
+            // Search and RAG never reach the web.
+            crate::approvals::ToolScope::Library,
             move |delta| {
                 let _ = app2.emit(
                     "ask://delta",

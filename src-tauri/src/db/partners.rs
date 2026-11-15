@@ -76,6 +76,23 @@ pub async fn delete(pool: &SqlitePool, note_id: &str) -> Result<Option<String>, 
     Ok(partner.and_then(|p| p.session_id))
 }
 
+/// Whether an engine session belongs to a comment thread or a partner
+/// conversation: the only sessions allowed the web
+/// (`crate::approvals::ToolScope::LibraryAndWeb`).
+pub async fn is_web_session(pool: &SqlitePool, session_id: &str) -> Result<bool, String> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM note_partners WHERE session_id = ?1
+         UNION ALL
+         SELECT 1 FROM comment_threads WHERE session_id = ?1
+         LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(found.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +139,23 @@ mod tests {
         assert!(get(&pool, &note.id).await.unwrap().is_none());
         // Deleting again is harmless.
         assert!(delete(&pool, &note.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn only_comment_and_partner_sessions_are_web_sessions() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "A note").await.unwrap();
+        ensure(&pool, &note.id).await.unwrap();
+        set_session(&pool, &note.id, "partner-sess").await.unwrap();
+        let thread = crate::db::comments::create_thread(&pool, &note.id, 0, 4, "text")
+            .await
+            .unwrap();
+        crate::db::comments::set_session(&pool, &thread.id, "comment-sess")
+            .await
+            .unwrap();
+        assert!(is_web_session(&pool, "partner-sess").await.unwrap());
+        assert!(is_web_session(&pool, "comment-sess").await.unwrap());
+        assert!(!is_web_session(&pool, "ask-sess").await.unwrap());
     }
 
     #[tokio::test]

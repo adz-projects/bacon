@@ -6,6 +6,12 @@
 //! gate answers every pause automatically: read-only tools whose paths are
 //! verifiably inside Bacon's data dir are allowed, everything else is
 //! denied with a reason the UI can show.
+//!
+//! Web tools (`kitty-web`) are the one exception to "reads inside Bacon's
+//! data": they are allowed only in comment threads and partner mode
+//! (`ToolScope::LibraryAndWeb`), never in Ask, folder chat, filing or vision.
+//! The same scope is pinned on every session as the engine's `tool_allow`
+//! (`tool_allow`), so a session outside it is never even offered them.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -46,13 +52,62 @@ const PATHLESS_READ_TOOLS: &[&str] = &[
     "lean_scratchpad_list",
 ];
 
+/// kitty-web's tools: web search, its result paging, and page scraping.
+pub const WEB_TOOLS: &[&str] = &[
+    "lean_web_search",
+    "lean_web_search_read_chunk",
+    "lean_web_scrape",
+];
+
+/// Which tools a session may use. Every model turn names its scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolScope {
+    /// The read-only library tools only: Ask, folder chat, filing, vision.
+    Library,
+    /// The library tools plus the web: comment threads and partner mode.
+    LibraryAndWeb,
+}
+
+/// The engine `tool_allow` list for a scope (session metadata). An explicit
+/// list, never "unrestricted": anything not named here is neither offered
+/// nor dispatched, specialists included.
+pub fn tool_allow(scope: ToolScope) -> Vec<&'static str> {
+    let mut tools = READ_TOOLS.to_vec();
+    if scope == ToolScope::LibraryAndWeb {
+        tools.extend_from_slice(WEB_TOOLS);
+    }
+    tools
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     Allow,
     Deny(String),
 }
 
+#[cfg(test)]
 pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
+    decide_in(ToolScope::Library, tool_name, tool_args, data_dir)
+}
+
+/// `decide` for a session of the given scope: web tools pass only in
+/// `LibraryAndWeb` (they take URLs, not paths, so there is nothing to
+/// contain); every other tool follows the read-only rules.
+pub fn decide_in(
+    scope: ToolScope,
+    tool_name: &str,
+    tool_args: &Value,
+    data_dir: &Path,
+) -> Decision {
+    if WEB_TOOLS.contains(&tool_name) {
+        return if scope == ToolScope::LibraryAndWeb {
+            Decision::Allow
+        } else {
+            Decision::Deny(format!(
+                "{tool_name} is a web tool; Bacon allows the web only in comments and the writing partner"
+            ))
+        };
+    }
     if !READ_TOOLS.contains(&tool_name) {
         return Decision::Deny(format!(
             "{tool_name} is not a read-only tool; Bacon only allows reads inside its own data"
@@ -265,6 +320,40 @@ mod tests {
             decide("lean_pdf_read_text", &args, &root()),
             Decision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn web_tools_pass_only_in_comment_and_partner_sessions() {
+        let args = json!({ "query": "rust lifetimes" });
+        for tool in WEB_TOOLS {
+            assert!(matches!(decide(tool, &args, &root()), Decision::Deny(_)));
+            assert_eq!(
+                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root()),
+                Decision::Allow
+            );
+        }
+        // The wider scope does not loosen the read-only rules.
+        assert!(matches!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_file_write",
+                &json!({}),
+                &root()
+            ),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn the_allow_list_names_the_web_only_for_the_web_scope() {
+        let library = tool_allow(ToolScope::Library);
+        let web = tool_allow(ToolScope::LibraryAndWeb);
+        assert!(WEB_TOOLS.iter().all(|t| !library.contains(t)));
+        assert!(WEB_TOOLS.iter().all(|t| web.contains(t)));
+        assert!(READ_TOOLS
+            .iter()
+            .all(|t| library.contains(t) && web.contains(t)));
+        assert!(!web.contains(&"call_specialist"));
     }
 
     #[test]

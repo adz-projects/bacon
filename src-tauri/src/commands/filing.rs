@@ -171,14 +171,28 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
         }
     }
     let decision = match decision {
+        // The decision model only answers yes/no about tags that already
+        // exist, so it can never start a tag vocabulary (or add a topic the
+        // library has no tag for yet). When it found none, the provider
+        // proposes the tags; its folder is not used. A provider failure
+        // just leaves the decision model's answer.
+        Some(mut d) if d.tags.is_empty() && client.is_some() => {
+            let client = client.as_ref().expect("checked above");
+            match run_filer(&app, &pool, &note, client, max_new_tags).await {
+                Ok(provider) => d.tags = provider.tags,
+                Err(e) => tracing::info!("no tags from the provider model: {}", e.message()),
+            }
+            d
+        }
         Some(d) => d,
         None => match &client {
-            Some(client) => run_filer(&app, &pool, &note, client, max_new_tags)
-                .await
-                .map_err(|e| {
-                    tracing::warn!("provider filing failed: {e}");
-                    Failure::Offline
-                })?,
+            Some(client) => match run_filer(&app, &pool, &note, client, max_new_tags).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!("provider filing failed: {}", e.message());
+                    return Err(e.into());
+                }
+            },
             None if offline => return Err(Failure::Offline),
             None => return Ok(FilingOutcome::Skipped),
         },
@@ -252,6 +266,33 @@ impl Drop for InFlight {
     }
 }
 
+/// Why the provider filer gave no decision. Only `Offline` (the engine or
+/// every provider unreachable) queues the note for the offline sweep: a
+/// reply that would not parse is not cured by waiting, and a queued task
+/// that never succeeds would hold up everything queued behind it.
+#[derive(Debug)]
+enum FilerError {
+    Offline(String),
+    Failed(String),
+}
+
+impl FilerError {
+    fn message(&self) -> &str {
+        match self {
+            FilerError::Offline(e) | FilerError::Failed(e) => e,
+        }
+    }
+}
+
+impl From<FilerError> for Failure {
+    fn from(e: FilerError) -> Self {
+        match e {
+            FilerError::Offline(_) => Failure::Offline,
+            FilerError::Failed(e) => Failure::Other(e),
+        }
+    }
+}
+
 /// Run the filer specialist (with the plain-turn JSON fallback) and parse its
 /// decision. Shared by the filing and auto-tag paths.
 async fn run_filer(
@@ -260,10 +301,16 @@ async fn run_filer(
     note: &notes::Note,
     client: &crate::bigtiny::client::BigTinyClient,
     max_new_tags: u32,
-) -> Result<filing::FilerDecision, String> {
-    let request = build_request(pool, note, max_new_tags).await?;
-    specialists::ensure_filer(client).await?;
-    let session_id = chat::create_session(client, "bacon-filing").await?;
+) -> Result<filing::FilerDecision, FilerError> {
+    let request = build_request(pool, note, max_new_tags)
+        .await
+        .map_err(FilerError::Failed)?;
+    specialists::ensure_filer(client)
+        .await
+        .map_err(FilerError::Offline)?;
+    let session_id = chat::create_session(client, "bacon-filing")
+        .await
+        .map_err(FilerError::Offline)?;
     let decision = filer_decision(app, client, &session_id, &request).await;
     chat::delete_session(client, &session_id).await;
     decision
@@ -274,7 +321,7 @@ async fn filer_decision(
     client: &crate::bigtiny::client::BigTinyClient,
     session_id: &str,
     request: &str,
-) -> Result<filing::FilerDecision, String> {
+) -> Result<filing::FilerDecision, FilerError> {
     let result = match specialists::run_filer(client, session_id, request).await {
         Ok(result) => Some(result),
         Err(e) => {
@@ -290,7 +337,7 @@ async fn filer_decision(
         Some(d) => Ok(d),
         None => {
             let fallback = fallback_turn(app, client, session_id, request).await?;
-            filing::parse_decision(&fallback)
+            filing::parse_decision(&fallback).map_err(FilerError::Failed)
         }
     }
 }
@@ -327,7 +374,7 @@ async fn fallback_turn(
     client: &crate::bigtiny::client::BigTinyClient,
     session_id: &str,
     request: &str,
-) -> Result<Value, String> {
+) -> Result<Value, FilerError> {
     let prompt = format!(
         "{request}\n\nRespond with ONLY a JSON object: \
          {{\"folder_id\": \"<existing folder id, or empty if none fits>\", \
@@ -337,6 +384,9 @@ async fn fallback_turn(
          existing folder fits. No prose, no code fence."
     );
     let mut last_err = String::new();
+    // Whether any attempt got an answer at all (then a failure is the
+    // answer's fault, not the network's).
+    let mut answered = false;
     for _ in 0..2 {
         let outcome = crate::bigtiny::failover::send_turn(
             app,
@@ -347,7 +397,11 @@ async fn fallback_turn(
             crate::approvals::ToolScope::Library,
             |_| {},
         )
-        .await?;
+        .await
+        .map_err(FilerError::Offline)?;
+        if !outcome.text.trim().is_empty() {
+            answered = true;
+        }
         if let Some(err) = outcome.error {
             last_err = err;
             continue;
@@ -358,7 +412,12 @@ async fn fallback_turn(
         }
         last_err = "the fallback reply was not JSON".to_string();
     }
-    Err(format!("auto-filing failed: {last_err}"))
+    let message = format!("auto-filing failed: {last_err}");
+    Err(if answered {
+        FilerError::Failed(message)
+    } else {
+        FilerError::Offline(message)
+    })
 }
 
 /// Recent filing decisions for Settings, newest first.

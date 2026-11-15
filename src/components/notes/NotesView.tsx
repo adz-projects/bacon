@@ -207,7 +207,8 @@ function NoteEditorView() {
 
   // The comment / partner pane keeps its content clear of a bottom ribbon
   // that floats over it (--ribbon-clear). Measured, because the ribbon's
-  // height varies.
+  // height varies — and only while the ribbon actually reaches across into
+  // the pane (it is centred on the note, so usually it doesn't).
   useLayoutEffect(() => {
     const view = viewRef.current;
     const scroll = scrollRef.current;
@@ -215,9 +216,14 @@ function NoteEditorView() {
     const measure = () => {
       const scrollBox = scroll.getBoundingClientRect();
       const toolbar = view.querySelector<HTMLElement>('.toolbar:not(.toolbar-top)');
-      const clear = toolbar
-        ? Math.max(0, scrollBox.bottom - toolbar.getBoundingClientRect().top + 8)
-        : 0;
+      const pane = view.querySelector<HTMLElement>('.thread-margin');
+      let clear = 0;
+      if (toolbar && pane) {
+        const bar = toolbar.getBoundingClientRect();
+        const side = pane.getBoundingClientRect();
+        const overlaps = bar.right > side.left && bar.left < side.right;
+        if (overlaps) clear = Math.max(0, scrollBox.bottom - bar.top + 8);
+      }
       view.style.setProperty('--ribbon-clear', `${clear}px`);
     };
     measure();

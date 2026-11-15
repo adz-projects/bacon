@@ -10,6 +10,7 @@ mod db;
 mod decider;
 mod export;
 mod filing;
+mod grants;
 mod import;
 mod library;
 mod lifecycle;

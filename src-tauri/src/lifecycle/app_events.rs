@@ -153,14 +153,32 @@ async fn on_pause(
     // The web is for comment threads and partner mode only; any session
     // Bacon cannot place there (Ask, folder chat, filing, vision, unknown)
     // gets the library scope.
-    let scope = match crate::commands::pool(app) {
-        Ok(pool) => match crate::db::partners::is_web_session(&pool, &session_id).await {
-            Ok(true) => approvals::ToolScope::LibraryAndWeb,
-            _ => approvals::ToolScope::Library,
-        },
-        Err(_) => approvals::ToolScope::Library,
+    let (scope, granted) = match crate::commands::pool(app) {
+        Ok(pool) => {
+            let scope = match crate::db::partners::is_web_session(&pool, &session_id).await {
+                Ok(true) => approvals::ToolScope::LibraryAndWeb,
+                _ => approvals::ToolScope::Library,
+            };
+            // Paths the user named in this chat are readable too, while the
+            // setting is on (switching it off withdraws every grant).
+            let on = app
+                .state::<AppState>()
+                .config
+                .lock()
+                .unwrap()
+                .grant_mentioned_paths;
+            let granted = if on {
+                crate::grants::for_session(&pool, &session_id)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (scope, granted)
+        }
+        Err(_) => (approvals::ToolScope::Library, Vec::new()),
     };
-    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir);
+    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir, &granted);
     let (wire, reason) = match &decision {
         Decision::Allow => ("allow", None),
         Decision::Deny(reason) => ("reject", Some(reason.clone())),

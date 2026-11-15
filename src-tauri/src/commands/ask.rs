@@ -122,7 +122,13 @@ pub async fn ask_send(
     .await?;
     let (context, allowed) = library::format_context(&pool, &hits).await?;
     let map = library::library_map(&pool, scope.as_deref()).await?;
-    let prompt = ask_prompt(&map, &context, &question);
+    let named = match crate::bigtiny::client::ensure_client(&app) {
+        Ok(client) => {
+            crate::grants::grant_from_message(&app, &pool, &client, &session_id, &question).await
+        }
+        Err(_) => Vec::new(),
+    };
+    let prompt = crate::grants::annotate(ask_prompt(&map, &context, &question), &named);
 
     spawn_answer_turn(app, session_id, conversation_id, prompt, allowed);
     Ok(())

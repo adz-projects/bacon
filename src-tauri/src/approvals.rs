@@ -87,17 +87,20 @@ pub enum Decision {
 
 #[cfg(test)]
 pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
-    decide_in(ToolScope::Library, tool_name, tool_args, data_dir)
+    decide_in(ToolScope::Library, tool_name, tool_args, data_dir, &[])
 }
 
 /// `decide` for a session of the given scope: web tools pass only in
 /// `LibraryAndWeb` (they take URLs, not paths, so there is nothing to
 /// contain); every other tool follows the read-only rules.
+/// `granted` are the files and folders the user named in this conversation
+/// (`crate::grants`): reads inside them pass like reads inside the data dir.
 pub fn decide_in(
     scope: ToolScope,
     tool_name: &str,
     tool_args: &Value,
     data_dir: &Path,
+    granted: &[PathBuf],
 ) -> Decision {
     if WEB_TOOLS.contains(&tool_name) {
         return if scope == ToolScope::LibraryAndWeb {
@@ -124,9 +127,10 @@ pub fn decide_in(
         };
     }
     for path in paths {
-        if !within(&path, data_dir) {
+        let in_grant = granted.iter().any(|g| within(&path, g));
+        if !within(&path, data_dir) && !in_grant {
             return Decision::Deny(format!(
-                "{tool_name} wants {path}, which is outside Bacon's data directory"
+                "{tool_name} wants {path}, which is outside Bacon's data directory and every path named in this chat"
             ));
         }
         if is_private_file(&path) {
@@ -328,7 +332,7 @@ mod tests {
         for tool in WEB_TOOLS {
             assert!(matches!(decide(tool, &args, &root()), Decision::Deny(_)));
             assert_eq!(
-                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root()),
+                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[]),
                 Decision::Allow
             );
         }
@@ -338,7 +342,8 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "lean_file_write",
                 &json!({}),
-                &root()
+                &root(),
+                &[]
             ),
             Decision::Deny(_)
         ));
@@ -354,6 +359,35 @@ mod tests {
             .iter()
             .all(|t| library.contains(t) && web.contains(t)));
         assert!(!web.contains(&"call_specialist"));
+    }
+
+    #[test]
+    fn reads_inside_a_named_path_pass_and_writes_still_do_not() {
+        let dir = root();
+        let granted = if cfg!(windows) {
+            PathBuf::from("D:\\Coding Projects\\Kitty\\Bacon")
+        } else {
+            PathBuf::from("/home/me/code/bacon")
+        };
+        let args = json!({ "path": granted.join("README.md").to_string_lossy() });
+        let grants = [granted.clone()];
+        assert_eq!(
+            decide_in(ToolScope::Library, "lean_file_read", &args, &dir, &grants),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide("lean_file_read", &args, &dir),
+            Decision::Deny(_)
+        ));
+        let beside = json!({ "path": format!("{}-other", granted.to_string_lossy()) });
+        assert!(matches!(
+            decide_in(ToolScope::Library, "lean_file_read", &beside, &dir, &grants),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            decide_in(ToolScope::Library, "lean_file_write", &args, &dir, &grants),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]

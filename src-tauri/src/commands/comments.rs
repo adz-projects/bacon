@@ -310,12 +310,16 @@ pub async fn run_comment(
         &thread.anchor_quote,
         thread.anchor_start as usize,
     );
-    let prompt = comment_prompt(
-        &note.title,
-        &marked,
-        &thread.anchor_quote,
-        &context,
-        message,
+    let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
+    let prompt = crate::grants::annotate(
+        comment_prompt(
+            &note.title,
+            &marked,
+            &thread.anchor_quote,
+            &context,
+            message,
+        ),
+        &named,
     );
     let app3 = app.clone();
     let tid = thread_id.to_string();

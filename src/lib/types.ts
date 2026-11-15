@@ -28,6 +28,7 @@ export interface Config {
   setup_completed: boolean;
   kitty_tools_enabled: boolean;
   web_tools_enabled: boolean;
+  grant_mentioned_paths: boolean;
   filing: FilingConfig;
 }
 

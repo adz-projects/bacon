@@ -120,6 +120,22 @@ export default function AdvancedPanel() {
         </p>
       </div>
 
+      <h3>File access in chats</h3>
+      <label className="field-row" style={{ fontSize: '0.9rem' }}>
+        <input
+          type="checkbox"
+          checked={draft.grant_mentioned_paths}
+          onChange={(e) => set('grant_mentioned_paths', e.target.checked)}
+        />
+        Let the model read files and folders you name in a chat
+      </label>
+      <p className="hint">
+        When a message in a comment, the writing partner, Ask or a folder chat includes a path (for
+        example D:\Projects\report.pdf), the model may read that file — or anything in that folder —
+        for the rest of that conversation. Read-only; Bacon&apos;s own database and settings stay
+        off limits. Turning this off withdraws every such access.
+      </p>
+
       <h3>Auto-filing</h3>
       <div className="field-row">
         <div className="field" style={{ width: '200px' }}>

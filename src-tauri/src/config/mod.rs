@@ -109,6 +109,9 @@ pub struct Config {
     /// The kitty-web MCP row (web search and page reading), offered only to
     /// comment threads and partner mode (Advanced settings toggle).
     pub web_tools_enabled: bool,
+    /// A file or folder path the user names in a chat turn becomes readable
+    /// (read-only) for that conversation (Advanced settings toggle).
+    pub grant_mentioned_paths: bool,
     pub filing: FilingConfig,
 }
 
@@ -132,6 +135,7 @@ impl Default for Config {
             setup_completed: false,
             kitty_tools_enabled: true,
             web_tools_enabled: true,
+            grant_mentioned_paths: true,
             filing: FilingConfig::default(),
         }
     }

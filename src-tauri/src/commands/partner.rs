@@ -196,7 +196,12 @@ async fn partner_turn(
     let prompt = if revision {
         partner_revision_prompt(&note.title, &note.body_md, &context)
     } else {
-        partner_prompt(&note.title, &note.body_md, &context, message)
+        let named =
+            crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
+        crate::grants::annotate(
+            partner_prompt(&note.title, &note.body_md, &context, message),
+            &named,
+        )
     };
     let app2 = app.clone();
     let nid = note_id.to_string();

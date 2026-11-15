@@ -34,11 +34,15 @@ disagree, it wins and this file gets fixed.
 7. **Chat with a folder** (NotebookLM-style): answers cite the passage they
    came from, and "compile" turns selected sources into a new note.
 8. **Comment and response.** Select text, comment, the model replies in a
-   thread and may propose an edit as a diff the user accepts or rejects.
+   thread and may propose an edit as a diff the user accepts or rejects. A
+   second tab on the same panel is the **writing partner**: plan a piece in
+   conversation, then have it drafted on the user's behalf.
 9. **Export.** A note to accessible, well-designed `.docx`; a table to `.csv`;
    a folder's note list to `.csv`.
-10. **Version history.** Every note keeps earlier versions the user can
-    browse, compare and restore.
+10. **Version history and diff mode.** Every note keeps earlier versions the
+    user can browse, compare and restore. Diff mode shows the live note
+    directly against a chosen previous revision in place, with color coding and
+    strikethrough.
 11. **Ask everything.** One keystroke opens a question box over the whole
     library and returns a cited answer.
 
@@ -145,9 +149,9 @@ Mirror Kitty's stack so the two apps stay maintainable by one person.
 1. **Notes, folders, tags, sources, chunks, vectors, comment anchors, pending
    suggestions, the filing log** → Bacon's SQLite file
    (`%APPDATA%/Bacon/bacon.db`; app-private directory on Android).
-2. **Conversations** (comment-thread replies, folder chats) → the engine.
-   Bacon stores a `session_id` and re-fetches history; it never copies chat
-   transcripts into its own database.
+2. **Conversations** (comment-thread replies, folder chats, partner plans)
+   → the engine. Bacon stores a `session_id` and re-fetches history; it never
+   copies chat transcripts into its own database.
 3. **Provider configuration and keys** → the engine.
 4. **Settings** → `config.json`. Never secrets.
 
@@ -170,6 +174,7 @@ chunks_fts                                          -- FTS5 over chunks.text
 comment_threads(id, note_id, anchor_start, anchor_end, anchor_quote,
                 session_id, status)
 suggestions(id, thread_id, range_start, range_end, replacement, status)
+note_partners(note_id, session_id, created_at)    -- one partner per note
 filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
 ```
 
@@ -191,6 +196,15 @@ filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
   note, the selected range and the comment. A proposed edit comes back in a
   fenced block Bacon parses into a `suggestions` row. The model never writes
   to a note.
+- **Partner mode.** The comment panel's second tab: one session per note for
+  planning a piece of writing, then drafting on the user's behalf. The prompt
+  follows the Calibrated Reliance principles (an honest advisor, nudges said
+  once, the claims only the user can supply stay theirs) with the writing done
+  for the user when asked. A draft for an empty note is proposed in chat in a
+  fenced `draft` block and applied by the user's click; for a note with text,
+  Apply runs a revision turn that writes the revised body directly. Both
+  snapshot a version first and re-find comment anchors. Retrieval and
+  citations are the shared comment/ask path; the vault is excluded.
 - **Folder chat and compile.** One session per chat, scoped to a folder and
   its subfolders. Compile writes a **new** note in that folder, marked
   `placed_by = 'user'` because the user asked for it there.

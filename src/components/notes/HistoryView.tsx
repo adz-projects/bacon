@@ -12,7 +12,11 @@ const CAUSE_LABEL: Record<string, string> = {
   restore: 'Restore',
 };
 
-export default function HistoryView() {
+interface HistoryViewProps {
+  onShowDiff?: (versionId: string) => void;
+}
+
+export default function HistoryView({ onShowDiff }: HistoryViewProps) {
   const note = useNotesStore((s) => s.currentNote);
   const setHistoryOpen = useNotesStore((s) => s.setHistoryOpen);
   const [versions, setVersions] = useState<VersionMeta[]>([]);
@@ -86,6 +90,15 @@ export default function HistoryView() {
     <div className="history-panel">
       <div className="history-header">
         <span style={{ flex: 1 }}>Version history</span>
+        {selected && onShowDiff && (
+          <button
+            className="ghost-btn"
+            onClick={() => onShowDiff(selected.id)}
+            title="Compare the current note to this version in the note page"
+          >
+            Show in diff mode
+          </button>
+        )}
         {selected && (
           <button className="ghost-btn" onClick={() => setRestoring(true)}>
             Restore this version

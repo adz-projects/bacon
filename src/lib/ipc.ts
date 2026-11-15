@@ -28,6 +28,7 @@ import type {
   McpServer,
   Note,
   NoteSummary,
+  PartnerDone,
   ProviderProfile,
   ProviderView,
   SearchResponse,
@@ -95,6 +96,8 @@ export const ipc = {
     invoke<Note>('update_note', { id, title, bodyMd }),
   deleteNote: (id: string) => invoke<void>('delete_note', { id }),
   moveNote: (id: string, folderId: string) => invoke<Note>('move_note', { id, folderId }),
+  setLastNote: (noteId: string | null) => invoke<void>('set_last_note', { noteId }),
+  takeInitialNote: () => invoke<string | null>('take_initial_note'),
 
   listTags: () => invoke<Tag[]>('list_tags'),
   createTag: (name: string) => invoke<Tag>('create_tag', { name }),
@@ -178,6 +181,16 @@ export const ipc = {
   acceptSuggestion: (suggestionId: string) => invoke<Note>('accept_suggestion', { suggestionId }),
   rejectSuggestion: (suggestionId: string) => invoke<void>('reject_suggestion', { suggestionId }),
 
+  partnerHistory: (noteId: string) => invoke<HistoryMessage[]>('partner_history', { noteId }),
+  sendPartner: (noteId: string, message: string) =>
+    invoke<void>('send_partner', { noteId, message }),
+  /** Apply on a note with text: a revision turn writes the note itself. */
+  reviseWithPartner: (noteId: string) => invoke<void>('revise_with_partner', { noteId }),
+  /** Apply a draft the partner produced in chat. */
+  applyPartnerDraft: (noteId: string, body: string) =>
+    invoke<Note>('apply_partner_draft', { noteId, body }),
+  resetPartner: (noteId: string) => invoke<void>('reset_partner', { noteId }),
+
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>
     invoke<Conversation>('start_conversation', { scopeFolderId, title }),
@@ -251,6 +264,12 @@ export const onAskDelta = (
   listen<{ conversation_id: string; text: string }>('ask://delta', (e) => cb(e.payload));
 export const onAskDone = (cb: (p: AskDone) => void): Promise<UnlistenFn> =>
   listen<AskDone>('ask://done', (e) => cb(e.payload));
+export const onPartnerDelta = (
+  cb: (p: { note_id: string; text: string }) => void
+): Promise<UnlistenFn> =>
+  listen<{ note_id: string; text: string }>('partner://delta', (e) => cb(e.payload));
+export const onPartnerDone = (cb: (p: PartnerDone) => void): Promise<UnlistenFn> =>
+  listen<PartnerDone>('partner://done', (e) => cb(e.payload));
 export const onFilingFiled = (cb: (p: FilingFiledEvent) => void): Promise<UnlistenFn> =>
   listen<FilingFiledEvent>('filing://filed', (e) => cb(e.payload));
 export const onVaultChanged = (cb: () => void): Promise<UnlistenFn> =>

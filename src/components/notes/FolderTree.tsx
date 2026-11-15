@@ -5,7 +5,7 @@ import { useAskStore } from '@/stores/askStore';
 import LockIcon from '@/components/shared/LockIcon';
 import ChatIcon from '@/components/shared/ChatIcon';
 import { useRouteStore } from '@/stores/routeStore';
-import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { useNotesStore, GENERAL, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useVaultStore } from '@/stores/vaultStore';
 import { beginPointerDrag, ROOT_DROP, useDndStore } from '@/lib/dnd';
 import type { Folder } from '@/lib/types';
@@ -201,7 +201,7 @@ export default function FolderTree() {
                 <NewSubfolderIcon />
               </button>
             )}
-            {!folder.is_system && (
+            {!folder.is_system && folder.id !== GENERAL && (
               <>
                 <button
                   aria-label={`Rename ${folder.name}`}

@@ -313,6 +313,15 @@ export interface CommentDone {
   citations: Citation[];
 }
 
+export interface PartnerDone {
+  note_id: string;
+  text: string;
+  error: string | null;
+  citations: Citation[];
+  /** Set when a revision turn wrote the note: the editor adopts it. */
+  note: Note | null;
+}
+
 /** A comment's live position as the editor sees it (UTF-8 byte offsets). */
 export interface AnchorSync {
   id: string;

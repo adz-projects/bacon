@@ -111,7 +111,7 @@ pub async fn ask_send(
         Some(id) => Some(search::folder_subtree(&pool, id).await?),
         None => None,
     };
-    let previous = previous_user_question(&app, &conv).await;
+    let previous = previous_user_question(&app, conv.session_id.as_deref()).await;
     let hits = library::retrieve_context(
         &app,
         &pool,
@@ -244,12 +244,13 @@ async fn ensure_session(
 
 /// The question asked just before this one, used to give a follow-up
 /// ("and the second one?") something to retrieve with. History is re-fetched
-/// from the engine; any failure just means no extra cue.
-async fn previous_user_question(
+/// from the engine; any failure just means no extra cue. Shared with partner
+/// mode, which retrieves the same way.
+pub(crate) async fn previous_user_question(
     app: &AppHandle,
-    conv: &conversations::Conversation,
+    session_id: Option<&str>,
 ) -> Option<String> {
-    let session_id = conv.session_id.as_deref()?;
+    let session_id = session_id?;
     let client = crate::bigtiny::client::ensure_client(app).ok()?;
     let history = chat::history(&client, session_id).await.ok()?;
     history

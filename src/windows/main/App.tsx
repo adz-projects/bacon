@@ -4,6 +4,7 @@ import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { useNotesStore } from '@/stores/notesStore';
+import { usePartnerStore } from '@/stores/partnerStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -32,11 +33,13 @@ export default function App() {
     void (async () => {
       await useConfigStore.getState().init();
       const config = useConfigStore.getState().config;
-      if (config && !config.setup_completed) {
+      const needsWizard = Boolean(config && !config.setup_completed);
+      if (needsWizard) {
         useRouteStore.getState().goto('wizard');
       }
       await useStackStore.getState().init();
-      await useNotesStore.getState().init();
+      await useNotesStore.getState().init(!needsWizard);
+      await usePartnerStore.getState().init();
       await useVaultStore.getState().init();
     })();
   }, []);

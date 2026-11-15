@@ -47,6 +47,7 @@ import {
   readAnchors,
   setCommentRanges,
 } from './commentAnchors';
+import { diffView, setDiffBase } from './diffView';
 
 export interface EditorController {
   applyStyle: (style: BlockStyle) => void;
@@ -105,6 +106,8 @@ interface EditorProps {
   threads?: CommentThread[];
   activeThreadId?: string | null;
   onThreadClick?: (threadId: string) => void;
+  /** Previous revision body to compare against in Diff mode (null = off). */
+  diffAgainst?: string | null;
 }
 
 /** The block style at a 0-based line, reading only the lines up to it. */
@@ -129,6 +132,7 @@ export default function Editor({
   threads = [],
   activeThreadId = null,
   onThreadClick,
+  diffAgainst = null,
 }: EditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -171,6 +175,7 @@ export default function Editor({
   const bindingsRef = useRef(bindings);
   bindingsRef.current = bindings;
   const keymapCompartment = useRef(new Compartment());
+  const tableCompartment = useRef(new Compartment());
   const formattingActions: FormattingActions = {
     list: (ordered) => controllerRef.current?.toggleList(ordered),
     codeBlock: () => controllerRef.current?.toggleCodeBlock(),
@@ -238,7 +243,7 @@ export default function Editor({
           ),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           livePreview,
-          tableEditing,
+          tableCompartment.current.of(diffAgainst !== null ? [] : tableEditing),
           autolink,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           selectionBubble(
@@ -251,6 +256,7 @@ export default function Editor({
             () => bindingsRef.current
           ),
           commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
+          diffView(diffAgainst),
           EditorView.contentAttributes.of({
             spellcheck: 'true',
             'aria-label': 'Note body, markdown',
@@ -455,6 +461,20 @@ export default function Editor({
     const view = viewRef.current;
     if (view) pushComments(view);
   }, [threads, activeThreadId]);
+
+  // Diff mode: show inline additions/deletions against the selected previous
+  // revision, and flatten pipe tables so cell diffs are visible in place.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: [
+        setDiffBase.of(diffAgainst),
+        tableCompartment.current.reconfigure(diffAgainst !== null ? [] : tableEditing),
+      ],
+    });
+    callbacks.current.onLayoutChange?.();
+  }, [diffAgainst]);
 
   return <div ref={host} className="editor-host" />;
 }

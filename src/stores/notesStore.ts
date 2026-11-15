@@ -3,6 +3,7 @@ import { ipc, onDbChanged } from '@/lib/ipc';
 import type { Folder, Note, NoteSummary, Source, Tag } from '@/lib/types';
 
 export const TO_BE_FILED = 'to-be-filed';
+export const GENERAL = 'general';
 /** The vault: notes only, never read by a model, optionally encrypted. */
 export const VAULT = 'vault';
 
@@ -36,7 +37,7 @@ interface NotesState {
   /// A note waiting for the user to confirm moving it into the vault.
   pendingVaultMove: { id: string; title: string } | null;
 
-  init: () => Promise<void>;
+  init: (restoreLastNote?: boolean) => Promise<void>;
   refreshLists: () => Promise<void>;
   selectFolder: (id: string | null) => Promise<void>;
   selectTag: (id: string | null) => Promise<void>;
@@ -102,7 +103,21 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   pendingInsert: null,
   pendingVaultMove: null,
 
-  init: async () => {
+  init: async (restoreLastNote = false) => {
+    if (restoreLastNote) {
+      const lastId = await ipc.takeInitialNote().catch(() => null);
+      if (lastId) {
+        try {
+          await get().openNote(lastId);
+          const opened = get().currentNote;
+          if (opened) {
+            set({ selectedFolderId: opened.folder_id, selectedTagId: null });
+          }
+        } catch {
+          // Deleted note or locked encrypted vault: stay on the note list.
+        }
+      }
+    }
     await get().refreshLists();
     await onDbChanged(() => {
       const s = get();
@@ -152,6 +167,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     get().closeSource();
     const [note, tags] = await Promise.all([ipc.getNote(id), ipc.tagsForNote(id)]);
     set({ currentNote: note, currentTags: tags, dirty: false, historyOpen: false });
+    void ipc.setLastNote(note.id).catch(() => {});
   },
 
   openNoteAtPassage: async (id, text) => {

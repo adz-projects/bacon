@@ -3,9 +3,28 @@
 //! the wizard are routes inside a window. The custom title bar (centered note title + window buttons) is
 //! frontend-rendered, so the desktop window is decorationless.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
+
+/// Windows that were opened while no other window existed — they auto-open the
+/// last note the user was working on, once.
+static RESTORE_ON_OPEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn restore_set() -> &'static Mutex<HashSet<String>> {
+    RESTORE_ON_OPEN.get_or_init(Default::default)
+}
+
+/// Whether this window opened with no other window open (consumed once).
+pub fn take_restore(label: &str) -> bool {
+    restore_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(label)
+}
 
 pub fn create_main(app: &AppHandle) -> Result<(), String> {
     build(app, MAIN, None)
@@ -29,6 +48,13 @@ pub fn create_another(app: &AppHandle, from: Option<&tauri::WebviewWindow>) -> R
 }
 
 fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), String> {
+    let restore = app.webview_windows().is_empty();
+    if restore {
+        restore_set()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(label.to_string());
+    }
     let builder = WebviewWindowBuilder::new(
         app,
         label,
@@ -45,8 +71,25 @@ fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), Str
     #[cfg(desktop)]
     let builder = builder.decorations(false);
 
-    builder
+    let res = builder
         .build()
         .map(|_| ())
-        .map_err(|e| format!("could not open the Bacon window: {e}"))
+        .map_err(|e| format!("could not open the Bacon window: {e}"));
+    if res.is_err() && restore {
+        let _ = take_restore(label);
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_flag_is_consumed_once_per_window_label() {
+        restore_set().lock().unwrap().insert("test-win".to_string());
+        assert!(take_restore("test-win"));
+        assert!(!take_restore("test-win"));
+        assert!(!take_restore("other-win"));
+    }
 }

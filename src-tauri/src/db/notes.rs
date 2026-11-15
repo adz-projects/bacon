@@ -353,9 +353,54 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM app_state WHERE key = ? AND value = ?")
+        .bind(LAST_NOTE_KEY)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     // Deleting a note can orphan its tags; tags exist only to label notes.
     super::tags::prune_orphans(pool).await?;
     Ok(())
+}
+
+const LAST_NOTE_KEY: &str = "last_note_id";
+
+pub async fn set_last_note_id(pool: &SqlitePool, note_id: Option<&str>) -> Result<(), String> {
+    match note_id {
+        Some(id) => {
+            sqlx::query(
+                "INSERT INTO app_state (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(LAST_NOTE_KEY)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            sqlx::query("DELETE FROM app_state WHERE key = ?")
+                .bind(LAST_NOTE_KEY)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The last note the user was working on, provided it still exists.
+pub async fn get_last_note_id(pool: &SqlitePool) -> Result<Option<String>, String> {
+    sqlx::query_scalar(
+        "SELECT a.value FROM app_state a
+         JOIN notes n ON n.id = a.value
+         WHERE a.key = ?",
+    )
+    .bind(LAST_NOTE_KEY)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -422,5 +467,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn last_note_id_tracks_existing_notes_and_clears_on_delete() {
+        let pool = test_pool().await;
+        assert_eq!(get_last_note_id(&pool).await.unwrap(), None);
+
+        let a = create_note(&pool, None, "A").await.unwrap();
+        let b = create_note(&pool, None, "B").await.unwrap();
+        set_last_note_id(&pool, Some(&a.id)).await.unwrap();
+        assert_eq!(
+            get_last_note_id(&pool).await.unwrap().as_deref(),
+            Some(a.id.as_str())
+        );
+
+        set_last_note_id(&pool, Some(&b.id)).await.unwrap();
+        assert_eq!(
+            get_last_note_id(&pool).await.unwrap().as_deref(),
+            Some(b.id.as_str())
+        );
+
+        delete(&pool, &b.id).await.unwrap();
+        assert_eq!(get_last_note_id(&pool).await.unwrap(), None);
+
+        set_last_note_id(&pool, Some("missing")).await.unwrap();
+        assert_eq!(get_last_note_id(&pool).await.unwrap(), None);
     }
 }

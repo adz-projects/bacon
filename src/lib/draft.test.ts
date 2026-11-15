@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { splitDrafts } from './draft';
+
+describe('splitDrafts', () => {
+  it('returns plain prose as one segment', () => {
+    expect(splitDrafts('Just a plan.')).toEqual([{ kind: 'prose', text: 'Just a plan.' }]);
+    expect(splitDrafts('')).toEqual([]);
+    expect(splitDrafts('   \n  ')).toEqual([]);
+  });
+
+  it('splits prose around a draft fence', () => {
+    const text = 'Here is the draft:\n```draft\n# Title\n\nBody.\n```\nWhat I did.';
+    expect(splitDrafts(text)).toEqual([
+      { kind: 'prose', text: 'Here is the draft:\n' },
+      { kind: 'draft', text: '# Title\n\nBody.' },
+      { kind: 'prose', text: '\nWhat I did.' },
+    ]);
+  });
+
+  it('takes the label case-insensitively and trims trailing newlines only', () => {
+    expect(splitDrafts('```DRAFT\na\nb\n\n```')).toEqual([{ kind: 'draft', text: 'a\nb' }]);
+  });
+
+  it('keeps other fences in the prose', () => {
+    const text = 'Look:\n```rust\nfn a() {}\n```\n```draft\nthe body\n```';
+    expect(splitDrafts(text)).toEqual([
+      { kind: 'prose', text: 'Look:\n```rust\nfn a() {}\n```\n' },
+      { kind: 'draft', text: 'the body' },
+    ]);
+  });
+
+  it('leaves an unclosed draft fence as prose while it streams', () => {
+    const text = 'Writing it now:\n```draft\n# Title\n\nHalf a para';
+    expect(splitDrafts(text)).toEqual([{ kind: 'prose', text }]);
+  });
+
+  it('drops an empty draft but keeps the prose', () => {
+    expect(splitDrafts('Before\n```draft\n\n```\nAfter')).toEqual([
+      { kind: 'prose', text: 'Before\n' },
+      { kind: 'prose', text: '\nAfter' },
+    ]);
+  });
+
+  it('handles several drafts in one reply', () => {
+    const text = '```draft\none\n```\nmid\n```draft\ntwo\n```';
+    expect(splitDrafts(text)).toEqual([
+      { kind: 'draft', text: 'one' },
+      { kind: 'prose', text: '\nmid\n' },
+      { kind: 'draft', text: 'two' },
+    ]);
+  });
+
+  it('keeps nested code blocks and CRLF intact inside a draft', () => {
+    const nested = 'Intro\n```draft\n# Guide\n\n```rust\nfn main() {}\n```\n\nDone.\n```\nOutro';
+    expect(splitDrafts(nested)).toEqual([
+      { kind: 'prose', text: 'Intro\n' },
+      { kind: 'draft', text: '# Guide\n\n```rust\nfn main() {}\n```\n\nDone.' },
+      { kind: 'prose', text: '\nOutro' },
+    ]);
+
+    const fourTicks = '````draft\n```\nplain\n```\n````';
+    expect(splitDrafts(fourTicks)).toEqual([{ kind: 'draft', text: '```\nplain\n```' }]);
+
+    const crlf = '```draft\r\nLine 1\r\nLine 2\r\n```\r\n';
+    expect(splitDrafts(crlf)).toEqual([{ kind: 'draft', text: 'Line 1\r\nLine 2' }]);
+  });
+
+  it('ignores inline triple backticks inside prose', () => {
+    const text = 'Mentioning ```draft inline is not a block.\n```draft\nReal\n```';
+    expect(splitDrafts(text)).toEqual([
+      { kind: 'prose', text: 'Mentioning ```draft inline is not a block.\n' },
+      { kind: 'draft', text: 'Real' },
+    ]);
+  });
+});

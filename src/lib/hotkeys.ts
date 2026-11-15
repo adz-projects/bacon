@@ -17,7 +17,9 @@ export type HotkeyId =
   | 'quote'
   | 'codeblock'
   | 'comment'
-  | 'cite';
+  | 'cite'
+  | 'partner'
+  | 'diff';
 
 export interface HotkeyAction {
   id: HotkeyId;
@@ -45,6 +47,8 @@ export const HOTKEY_ACTIONS: HotkeyAction[] = [
     group: 'Notes',
     default: 'Ctrl+Alt+C',
   },
+  { id: 'partner', label: 'Talk to the writing partner', group: 'Notes', default: 'Ctrl+Alt+P' },
+  { id: 'diff', label: 'Toggle diff mode', group: 'Notes', default: 'Ctrl+Alt+D' },
 ];
 
 /** Shortcuts the editor or the system owns. Listed for reference; they cannot

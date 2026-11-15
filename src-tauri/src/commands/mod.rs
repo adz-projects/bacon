@@ -8,6 +8,7 @@ pub mod links;
 pub mod mcp_servers;
 pub mod models;
 pub mod notes;
+pub mod partner;
 pub mod provider;
 pub mod reference;
 pub mod search;

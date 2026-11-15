@@ -9,6 +9,7 @@ pub mod conversations;
 pub mod filing;
 pub mod folders;
 pub mod notes;
+pub mod partners;
 pub mod search;
 pub mod source_notes;
 pub mod sources;
@@ -24,6 +25,9 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 
 pub const TO_BE_FILED: &str = "to-be-filed";
+/// The starting ordinary folder: not a system folder (auto-filing and
+/// retrieval still use it), but never renamed or deleted.
+pub const GENERAL: &str = "general";
 /// The vault folder: notes only, never read by a model, optionally encrypted
 /// (see `crate::vault`).
 pub const VAULT: &str = "vault";

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { ipc, onCommentDelta, onCommentDone } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
@@ -14,8 +15,17 @@ import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import PartnerPanel from './PartnerPanel';
+
+export type PanelTab = 'comments' | 'partner';
 
 interface ThreadPanelProps {
+  noteId: string;
+  noteBody: string;
+  partnerFocusTick?: number;
+  /** Which tab is showing: the comment threads, or the writing partner. */
+  tab: PanelTab;
+  onTabChange: (tab: PanelTab) => void;
   threads: ThreadView[];
   activeThreadId: string | null;
   /** Select a thread and scroll the note to its passage. */
@@ -66,6 +76,11 @@ function CrossIcon() {
 }
 
 export default function ThreadPanel({
+  noteId,
+  noteBody,
+  partnerFocusTick = 0,
+  tab,
+  onTabChange,
   threads,
   activeThreadId,
   onFocusThread,
@@ -115,8 +130,10 @@ export default function ThreadPanel({
   };
 
   // Place each card level with its passage, pushed down only as far as it
-  // takes not to overlap the card above.
+  // takes not to overlap the card above. The partner tab is a chat column,
+  // not a margin layout.
   useLayoutEffect(() => {
+    if (tab !== 'comments') return;
     const root = rootRef.current;
     if (!root) return;
     const base = root.getBoundingClientRect().top;
@@ -133,7 +150,7 @@ export default function ThreadPanel({
     const next = { tops, restTop, height: restTop + (restRef.current?.offsetHeight ?? 0) };
     setLayout((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchoredKey, layoutTick, measureTick, threads, histories, streaming, showResolved]);
+  }, [anchoredKey, layoutTick, measureTick, threads, histories, streaming, showResolved, tab]);
 
   // Histories live in the engine; re-fetch them when the set of threads
   // changes (not on every anchor update).
@@ -358,55 +375,107 @@ export default function ThreadPanel({
     );
   };
 
+  const onTabKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next: PanelTab = tab === 'comments' ? 'partner' : 'comments';
+    onTabChange(next);
+    e.currentTarget.querySelector<HTMLButtonElement>(`#panel-tab-${next}`)?.focus();
+  };
+
   return (
     <div
       ref={rootRef}
-      className="thread-panel thread-margin"
-      aria-label="Comment threads"
-      style={{ minHeight: layout.height }}
+      className={`thread-panel thread-margin${tab === 'partner' ? ' partner-mode' : ''}`}
+      aria-label="Comments and writing partner"
+      style={tab === 'comments' ? { minHeight: layout.height } : undefined}
     >
-      {/* Pinned to the top of the margin: the title, and while there are no
-          comments, how to start one. */}
-      <div className="thread-margin-head" ref={headRef}>
-        <div className="history-header">
-          <span style={{ flex: 1 }}>Comments</span>
-          <button className="icon-btn" onClick={onClose} aria-label="Close comments">
-            ✕
-          </button>
-        </div>
-        {active.length === 0 && (
-          <p className="hint thread-margin-hint">
-            Select text in the note and press Comment to start a thread. The commented passage stays
-            highlighted and moves with the text as you edit. Resolve a comment (✓) to archive it, or
-            delete it (✕).
-          </p>
-        )}
-      </div>
-      {anchored.map((t) =>
-        renderThread(t, { position: 'absolute', left: 0, right: 0, top: layout.tops[t.id] ?? 0 })
-      )}
-      <div
-        ref={(el) => {
-          restRef.current = el;
-          observe(el);
-        }}
-        className="thread-rest"
-        style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
-      >
-        {loose.map((t) => renderThread(t))}
-        {resolved.length > 0 && (
-          <>
-            <button
-              className="thread-resolved-toggle"
-              onClick={() => setShowResolved((v) => !v)}
-              aria-expanded={showResolved}
+      <div className={tab === 'partner' ? 'partner-sticky' : undefined}>
+        {/* Pinned to the top of the margin: the two tabs, and while there are
+            no comments, how to start one. */}
+        <div className="thread-margin-head" ref={headRef}>
+          <div className="history-header">
+            <div
+              className="panel-tabs"
+              role="tablist"
+              aria-label="Comments and partner"
+              onKeyDown={onTabKey}
             >
-              {showResolved ? '▾' : '▸'} Resolved ({resolved.length})
+              <button
+                role="tab"
+                id="panel-tab-comments"
+                aria-selected={tab === 'comments'}
+                className="panel-tab"
+                onClick={() => onTabChange('comments')}
+              >
+                Comments{threads.length > 0 ? ` (${threads.length})` : ''}
+              </button>
+              <button
+                role="tab"
+                id="panel-tab-partner"
+                aria-selected={tab === 'partner'}
+                className="panel-tab"
+                onClick={() => onTabChange('partner')}
+              >
+                Partner
+              </button>
+            </div>
+            <button className="icon-btn" onClick={onClose} aria-label="Close comments and partner">
+              ✕
             </button>
-            {showResolved && resolved.map((t) => renderThread(t))}
-          </>
+          </div>
+          {tab === 'comments' && active.length === 0 && (
+            <p className="hint thread-margin-hint">
+              Select text in the note and press Comment to start a thread. The commented passage
+              stays highlighted and moves with the text as you edit. Resolve a comment (✓) to
+              archive it, or delete it (✕).
+            </p>
+          )}
+        </div>
+        {tab === 'partner' && (
+          <PartnerPanel
+            noteId={noteId}
+            noteBody={noteBody}
+            focusTick={partnerFocusTick}
+            onBeforeSend={onBeforeSend}
+            onChanged={onChanged}
+          />
         )}
       </div>
+      {tab === 'comments' && (
+        <>
+          {anchored.map((t) =>
+            renderThread(t, {
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: layout.tops[t.id] ?? 0,
+            })
+          )}
+          <div
+            ref={(el) => {
+              restRef.current = el;
+              observe(el);
+            }}
+            className="thread-rest"
+            style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
+          >
+            {loose.map((t) => renderThread(t))}
+            {resolved.length > 0 && (
+              <>
+                <button
+                  className="thread-resolved-toggle"
+                  onClick={() => setShowResolved((v) => !v)}
+                  aria-expanded={showResolved}
+                >
+                  {showResolved ? '▾' : '▸'} Resolved ({resolved.length})
+                </button>
+                {showResolved && resolved.map((t) => renderThread(t))}
+              </>
+            )}
+          </div>
+        </>
+      )}
       {deleting && (
         <ConfirmDialog
           title="Delete this comment?"

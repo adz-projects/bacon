@@ -55,12 +55,15 @@ pub async fn create_note(
     folder_id: Option<String>,
     title: Option<String>,
 ) -> Result<notes::Note, String> {
-    notes::create_note(
-        &pool(&app)?,
+    let pool = pool(&app)?;
+    let note = notes::create_note(
+        &pool,
         folder_id.as_deref(),
         title.as_deref().unwrap_or("Untitled"),
     )
-    .await
+    .await?;
+    notes::set_last_note_id(&pool, Some(&note.id)).await?;
+    Ok(note)
 }
 
 #[tauri::command]
@@ -75,7 +78,9 @@ pub async fn update_note(
     title: Option<String>,
     body_md: Option<String>,
 ) -> Result<notes::Note, String> {
-    let note = notes::update(&pool(&app)?, &id, title.as_deref(), body_md.as_deref()).await?;
+    let pool = pool(&app)?;
+    let note = notes::update(&pool, &id, title.as_deref(), body_md.as_deref()).await?;
+    notes::set_last_note_id(&pool, Some(&id)).await?;
     if body_md.is_some() {
         reindex_in_background(&app, &id);
     }
@@ -101,6 +106,15 @@ fn reindex_in_background(app: &AppHandle, note_id: &str) {
 
 #[tauri::command]
 pub async fn delete_note(app: AppHandle, id: String) -> Result<(), String> {
+    // The note's engine conversations (comment threads, partner) would
+    // otherwise outlive it in the shared daemon. Best effort: the note goes
+    // either way.
+    if let Err(e) = super::comments::purge_threads(&app, &id).await {
+        tracing::warn!("could not remove a deleted note's comment threads: {e}");
+    }
+    if let Err(e) = super::partner::purge_partner(&app, &id).await {
+        tracing::warn!("could not remove a deleted note's partner conversation: {e}");
+    }
     notes::delete(&pool(&app)?, &id).await
 }
 
@@ -121,12 +135,16 @@ pub async fn move_note(
 
 /// What every move of a note must do after `notes::move_note`: into the vault,
 /// its comment threads and their engine conversations go (a model may have
-/// kept the note there); out of it, the note becomes searchable again.
+/// kept the note there), and so does its partner conversation; out of it, the
+/// note becomes searchable again.
 pub(crate) async fn after_move(app: &AppHandle, id: &str, was_in_vault: bool, folder_id: &str) {
     let entering = folder_id == crate::db::VAULT && !was_in_vault;
     if entering {
         if let Err(e) = super::comments::purge_threads(app, id).await {
             tracing::warn!("could not remove a vault note's comment threads: {e}");
+        }
+        if let Err(e) = super::partner::purge_partner(app, id).await {
+            tracing::warn!("could not remove a vault note's partner conversation: {e}");
         }
     }
     if was_in_vault && folder_id != crate::db::VAULT {
@@ -191,9 +209,27 @@ pub async fn restore_version(
     note_id: String,
     version_id: String,
 ) -> Result<notes::Note, String> {
-    let note = versions::restore(&pool(&app)?, &note_id, &version_id).await?;
+    let pool = pool(&app)?;
+    let note = versions::restore(&pool, &note_id, &version_id).await?;
+    notes::set_last_note_id(&pool, Some(&note_id)).await?;
     reindex_in_background(&app, &note_id);
     Ok(note)
+}
+
+#[tauri::command]
+pub async fn set_last_note(app: AppHandle, note_id: Option<String>) -> Result<(), String> {
+    notes::set_last_note_id(&pool(&app)?, note_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn take_initial_note(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>, String> {
+    if !crate::windows::take_restore(window.label()) {
+        return Ok(None);
+    }
+    notes::get_last_note_id(&pool(&app)?).await
 }
 
 /// The close/idle snapshot (version rule 2). Idempotent while nothing

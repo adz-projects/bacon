@@ -4,7 +4,7 @@
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::{new_id, TO_BE_FILED, VAULT};
+use super::{new_id, GENERAL, TO_BE_FILED, VAULT};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
@@ -77,6 +77,9 @@ pub async fn rename(pool: &SqlitePool, id: &str, name: &str) -> Result<(), Strin
     if id == TO_BE_FILED || id == VAULT {
         return Err("The system folder cannot be renamed".to_string());
     }
+    if id == GENERAL {
+        return Err("The General folder cannot be renamed".to_string());
+    }
     sqlx::query("UPDATE folders SET name = ? WHERE id = ? AND is_system = 0")
         .bind(name)
         .bind(id)
@@ -148,6 +151,9 @@ async fn is_descendant(
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
     if id == TO_BE_FILED || id == VAULT {
         return Err("The system folder cannot be deleted".to_string());
+    }
+    if id == GENERAL {
+        return Err("The General folder cannot be deleted".to_string());
     }
     let parent: Option<String> = sqlx::query_scalar("SELECT parent_id FROM folders WHERE id = ?")
         .bind(id)
@@ -269,5 +275,21 @@ mod tests {
         assert!(create_folder(&pool, "x", Some(TO_BE_FILED)).await.is_err());
         let f = create_folder(&pool, "f", None).await.unwrap();
         assert!(move_folder(&pool, &f.id, Some(TO_BE_FILED)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_general_folder_cannot_be_renamed_or_deleted() {
+        let pool = test_pool().await;
+        assert!(rename(&pool, GENERAL, "Other").await.is_err());
+        assert!(delete(&pool, GENERAL).await.is_err());
+        let general = list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == GENERAL)
+            .unwrap();
+        assert_eq!(general.name, "General");
+        // Still ordinary (not system) so auto-filing and retrieval can use it.
+        assert!(!general.is_system);
     }
 }

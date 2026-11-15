@@ -648,6 +648,11 @@ button.tree-toggle:hover {
   background: var(--surface-2);
 }
 
+.icon-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .editor-scroll {
   flex: 1;
   overflow-y: auto;
@@ -2156,6 +2161,188 @@ kbd {
 
 .thread-margin .field-row input {
   min-width: 0;
+}
+
+/* The panel's two tabs: comment threads, and the writing partner. */
+.panel-tabs {
+  display: flex;
+  flex: 1;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.panel-tab {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  padding: 0.25rem 0.5rem;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.panel-tab:hover {
+  color: var(--text);
+}
+
+.panel-tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+/* Partner mode: sticky to the viewport inside .editor-scroll so the chat
+   stays on screen even when scrolled down a long note. The transcript scrolls
+   itself inside it. */
+.partner-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 10.5rem);
+  background: var(--surface);
+}
+
+.partner-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 0.5rem;
+  padding: 0.5rem;
+}
+
+.partner-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.partner-hint {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.partner-messages {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 4rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.partner-draft {
+  margin: 0.4rem 0;
+  padding: 0.5rem;
+  background: var(--surface-2);
+  white-space: normal;
+  font-family: var(--font-family);
+}
+
+.partner-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.partner-input textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 2.8rem;
+  font-size: 0.85rem;
+}
+
+/* Diff mode: bar below the note header + inline color/strikethrough marks
+   inside CodeMirror. */
+.diff-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.diff-bar-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.diff-bar label {
+  color: var(--text-muted);
+}
+
+.diff-bar select {
+  font-size: 0.8rem;
+  padding: 0.25rem 0.45rem;
+}
+
+.diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.diff-stat-add,
+.diff-add-inline {
+  background: var(--ok-bg);
+  color: var(--ok);
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-chip);
+  text-decoration: none;
+}
+
+.diff-stat-del,
+.diff-del-inline {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-chip);
+  text-decoration: line-through;
+}
+
+.diff-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  font-family: var(--font-serif);
+  font-size: 1rem;
+}
+
+.diff-title-label {
+  font-family: var(--font-family);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.cm-diff-add {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-radius: 2px;
+}
+
+.cm-diff-del {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  text-decoration: line-through;
+  border-radius: 2px;
+  white-space: pre-wrap;
+}
+
+.cm-diff-del-block {
+  margin: 0.2rem 0;
+  padding: 0.15rem 0.35rem;
+  background: var(--danger-bg);
+  border-left: 2px solid var(--danger-text);
+  border-radius: var(--radius-chip);
+  white-space: pre-wrap;
+}
+
+.cm-diff-del-block .cm-diff-del {
+  background: transparent;
 }
 
 /* Settings → Advanced → Danger zone. */

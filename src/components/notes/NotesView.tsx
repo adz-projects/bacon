@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { extractHeadings, headingIndexAt, wordCount, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
+import { resolveBindings } from '@/lib/hotkeys';
+import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
-import type { ThreadView } from '@/lib/types';
+import type { ThreadView, Version } from '@/lib/types';
+import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -16,8 +19,9 @@ import CiteDialog from './CiteDialog';
 import LinkDialog from './LinkDialog';
 import SectionJump from './SectionJump';
 import HistoryView from './HistoryView';
+import DiffBar from './DiffBar';
 import TagsEditor from './TagsEditor';
-import ThreadPanel from './ThreadPanel';
+import ThreadPanel, { type PanelTab } from './ThreadPanel';
 import FolderTree from './FolderTree';
 import NoteList from './NoteList';
 import DragGhost from './DragGhost';
@@ -172,6 +176,11 @@ function NoteEditorView() {
   const [tagsOpen, setTagsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [threadsOpen, setThreadsOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState<PanelTab>('comments');
+  const [partnerFocusTick, setPartnerFocusTick] = useState(0);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffVersionId, setDiffVersionId] = useState<string | null>(null);
+  const [diffVersion, setDiffVersion] = useState<Version | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [threads, setThreads] = useState<ThreadView[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -206,13 +215,58 @@ function NoteEditorView() {
   }, [refreshThreads]);
 
   // Resolving or deleting the last open comment closes the panel (opening it
-  // with no comments, to read how to start one, does not).
+  // with no comments, to read how to start one, does not) — but never while
+  // the partner tab is in use.
   const openCount = threads.filter((t) => t.status !== 'resolved').length;
   const lastOpenCount = useRef(openCount);
   useEffect(() => {
-    if (lastOpenCount.current > 0 && openCount === 0) setThreadsOpen(false);
+    if (lastOpenCount.current > 0 && openCount === 0 && panelTab === 'comments') {
+      setThreadsOpen(false);
+    }
     lastOpenCount.current = openCount;
-  }, [openCount]);
+  }, [openCount, panelTab]);
+
+  const toggleDiff = useCallback(() => {
+    setDiffOpen((open) => {
+      if (open) {
+        setDiffVersionId(null);
+        setDiffVersion(null);
+      }
+      return !open;
+    });
+  }, []);
+
+  // The partner and diff shortcuts work anywhere in the note, including while
+  // editing. Rebindable in Settings → Hotkeys.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || useAskStore.getState().open) return;
+      const bindings = resolveBindings(useConfigStore.getState().config);
+      const partner = parseShortcut(bindings.partner);
+      if (partner && matchesShortcut(e, partner)) {
+        e.preventDefault();
+        if (note.folder_id === VAULT) {
+          useToastStore
+            .getState()
+            .show(
+              'Notes in the vault are never shared with the assistant, so they have no partner.'
+            );
+          return;
+        }
+        setPanelTab('partner');
+        setThreadsOpen(true);
+        setPartnerFocusTick((n) => n + 1);
+        return;
+      }
+      const diff = parseShortcut(bindings.diff);
+      if (diff && matchesShortcut(e, diff)) {
+        e.preventDefault();
+        toggleDiff();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [note.id, note.folder_id, toggleDiff]);
 
   // A resolved or deleted comment no longer has a highlight to focus.
   useEffect(() => {
@@ -347,6 +401,7 @@ function NoteEditorView() {
       const created = await ipc.createThread(note.id, selection.from, selection.to, selection.text);
       await refreshThreads();
       setActiveThreadId(created.id);
+      setPanelTab('comments');
       setThreadsOpen(true);
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
@@ -391,20 +446,17 @@ function NoteEditorView() {
             </option>
           ))}
         </select>
-        {threads.length > 0 && (
-          // Opens the comments, including when every one is resolved (there
-          // is no highlight in the text left to click).
+        {note.folder_id !== VAULT && (
+          // Opens the panel — comments and the writing partner — including
+          // when every comment is resolved (there is no highlight left to
+          // click) and when there are none yet.
           <button
             className="icon-btn"
             onClick={() => setThreadsOpen((o) => !o)}
             aria-expanded={threadsOpen}
-            title={
-              openCount === 0
-                ? 'All comments are resolved; open them to read or reopen one'
-                : 'Show the comments on this note'
-            }
+            title="Show the comments on this note and the writing partner"
           >
-            Comments ({threads.length})
+            Comments{threads.length > 0 ? ` (${threads.length})` : ''}
           </button>
         )}
         <button
@@ -414,6 +466,14 @@ function NoteEditorView() {
         >
           History
         </button>
+        <button
+          className={`icon-btn${diffOpen ? ' active' : ''}`}
+          onClick={toggleDiff}
+          aria-pressed={diffOpen}
+          title="Compare this note to a previous revision"
+        >
+          Diff
+        </button>
         <button className="icon-btn" onClick={() => setExportOpen(true)}>
           Export
         </button>
@@ -421,6 +481,18 @@ function NoteEditorView() {
           Delete
         </button>
       </div>
+      {diffOpen && (
+        <DiffBar
+          noteId={note.id}
+          encrypted={note.encrypted}
+          currentTitle={title}
+          currentBody={body}
+          requestedVersionId={diffVersionId}
+          refreshKey={note.updated_at}
+          onVersionLoaded={setDiffVersion}
+          onClose={toggleDiff}
+        />
+      )}
       <div className="editor-scroll">
         <div className="editor-row">
           <div className="editor-column">
@@ -441,13 +513,20 @@ function NoteEditorView() {
               activeThreadId={activeThreadId}
               onThreadClick={(id) => {
                 setActiveThreadId(id);
+                setPanelTab('comments');
                 setThreadsOpen(true);
               }}
+              diffAgainst={diffOpen ? (diffVersion?.body_md ?? null) : null}
               onLayoutChange={onLayoutChange}
             />
           </div>
-          {threadsOpen && (
+          {threadsOpen && note.folder_id !== VAULT && (
             <ThreadPanel
+              noteId={note.id}
+              noteBody={body}
+              partnerFocusTick={partnerFocusTick}
+              tab={panelTab}
+              onTabChange={setPanelTab}
               threads={threads}
               activeThreadId={activeThreadId}
               onFocusThread={(id) => {
@@ -496,7 +575,15 @@ function NoteEditorView() {
           onClose={() => setLinkContext(null)}
         />
       )}
-      {historyOpen && <HistoryView />}
+      {historyOpen && (
+        <HistoryView
+          onShowDiff={(versionId) => {
+            setDiffVersionId(versionId);
+            setDiffOpen(true);
+            setHistoryOpen(false);
+          }}
+        />
+      )}
       {tagsOpen && <TagsEditor onClose={() => setTagsOpen(false)} />}
       {exportOpen && <ExportNoteDialog onClose={() => setExportOpen(false)} />}
       {deleting && (

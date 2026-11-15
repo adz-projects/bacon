@@ -12,21 +12,34 @@ pub struct NotePartner {
     pub note_id: String,
     pub session_id: Option<String>,
     pub created_at: String,
+    /// The provider card chosen for this chat; `None` = the app default.
+    pub provider_id: Option<String>,
+    /// The reasoning effort chosen for this chat; `None` = the model's own.
+    pub effort: Option<String>,
 }
 
-type Row = (String, Option<String>, String);
+type Row = (
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
 fn from_row(r: Row) -> NotePartner {
     NotePartner {
         note_id: r.0,
         session_id: r.1,
         created_at: r.2,
+        provider_id: r.3,
+        effort: r.4,
     }
 }
 
 pub async fn get(pool: &SqlitePool, note_id: &str) -> Result<Option<NotePartner>, String> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT note_id, session_id, created_at FROM note_partners WHERE note_id = ?",
+        "SELECT note_id, session_id, created_at, provider_id, effort
+         FROM note_partners WHERE note_id = ?",
     )
     .bind(note_id)
     .fetch_optional(pool)
@@ -58,6 +71,29 @@ pub async fn ensure(pool: &SqlitePool, note_id: &str) -> Result<NotePartner, Str
 pub async fn set_session(pool: &SqlitePool, note_id: &str, session_id: &str) -> Result<(), String> {
     sqlx::query("UPDATE note_partners SET session_id = ? WHERE note_id = ?")
         .bind(session_id)
+        .bind(note_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Choose this chat's model and effort (`None` = the default). Kept until
+/// the chat is reset, which deletes the row.
+pub async fn set_choice(
+    pool: &SqlitePool,
+    note_id: &str,
+    provider_id: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    ensure(pool, note_id).await?;
+    fn clean(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim)
+            .filter(|v| !v.is_empty() && *v != "default")
+    }
+    sqlx::query("UPDATE note_partners SET provider_id = ?, effort = ? WHERE note_id = ?")
+        .bind(clean(provider_id))
+        .bind(clean(effort))
         .bind(note_id)
         .execute(pool)
         .await
@@ -156,6 +192,32 @@ mod tests {
         assert!(is_web_session(&pool, "partner-sess").await.unwrap());
         assert!(is_web_session(&pool, "comment-sess").await.unwrap());
         assert!(!is_web_session(&pool, "ask-sess").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_model_choice_is_kept_until_the_chat_is_reset() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "A note").await.unwrap();
+        set_choice(&pool, &note.id, Some("prof_b"), Some("high"))
+            .await
+            .unwrap();
+        set_session(&pool, &note.id, "s1").await.unwrap();
+        let p = get(&pool, &note.id).await.unwrap().unwrap();
+        assert_eq!(p.provider_id.as_deref(), Some("prof_b"));
+        assert_eq!(p.effort.as_deref(), Some("high"));
+        // "Default" stores nothing.
+        set_choice(&pool, &note.id, None, Some("default"))
+            .await
+            .unwrap();
+        let p = get(&pool, &note.id).await.unwrap().unwrap();
+        assert_eq!((p.provider_id, p.effort), (None, None));
+        // A new chat reverts to the defaults.
+        set_choice(&pool, &note.id, Some("prof_b"), Some("low"))
+            .await
+            .unwrap();
+        delete(&pool, &note.id).await.unwrap();
+        let p = ensure(&pool, &note.id).await.unwrap();
+        assert_eq!((p.provider_id, p.effort), (None, None));
     }
 
     #[tokio::test]

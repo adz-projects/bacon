@@ -1,9 +1,10 @@
 //! Partner mode: the comment panel's second tab. One engine session per note
 //! for planning a piece of writing, then drafting on the user's behalf.
-//! Drafts travel in fenced `draft` blocks; applying one is a user action that
-//! snapshots a version first. For a note that already has text, Apply runs a
-//! revision turn that writes the revised note directly. The model never
-//! mutates a note without that explicit user action.
+//! The composer has two buttons: Send (talk) and Write — Revise once the note
+//! has text — which sends what the user typed with the instruction to write
+//! the note. That turn returns the whole note in a fenced `draft` block, which
+//! is written into the note after a version snapshot. The model never changes
+//! a note without that explicit click.
 //!
 //! Retrieval, citations and the turn itself go through the same paths as
 //! comments and ask (`crate::library`, `crate::bigtiny::failover`).
@@ -21,8 +22,20 @@ use super::pool;
 /// Passages from the rest of the library that go into a partner turn.
 const PARTNER_PASSAGES: usize = 10;
 
-/// What Apply sends when the note already has text: the revision turn.
-const REVISION_MESSAGE: &str = "Apply the changes we discussed to the note now.";
+/// What a Write / Revise click says in the transcript when nothing was typed.
+const WRITE_MESSAGE: &str = "Write the note now.";
+const REVISE_MESSAGE: &str = "Revise the note now.";
+
+/// What a partner turn is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Talk: plan, discuss, answer.
+    Chat,
+    /// Write the whole piece into an empty note.
+    Write,
+    /// Revise the note's existing text.
+    Revise,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PartnerReply {
@@ -64,47 +77,74 @@ pub async fn send_partner(app: AppHandle, note_id: String, message: String) -> R
     refuse_in_vault(&pool, &note_id).await?;
     crate::bigtiny::client::ensure_client(&app)?;
     tauri::async_runtime::spawn(async move {
-        run_partner_turn(&app, &note_id, &message, false).await;
+        run_partner_turn(&app, &note_id, &message, Turn::Chat).await;
     });
     Ok(())
 }
 
-/// Apply on a note that already has text: one more turn on the partner
-/// session, instructed to return the complete revised note, which is then
-/// written into the note (version snapshot first).
+/// Write (empty note) or Revise (note with text): what the user typed, if
+/// anything, plus the instruction to write the note. The reply's `draft`
+/// block is written into the note (version snapshot first) and the new note
+/// comes back on `partner://done`.
 #[tauri::command]
-pub async fn revise_with_partner(app: AppHandle, note_id: String) -> Result<(), String> {
+pub async fn write_with_partner(
+    app: AppHandle,
+    note_id: String,
+    message: Option<String>,
+) -> Result<(), String> {
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
     let note = notes::get(&pool, &note_id).await?;
-    if note.body_md.trim().is_empty() {
-        return Err("The note is empty; ask the partner for a draft first".to_string());
-    }
+    let turn = if note.body_md.trim().is_empty() {
+        Turn::Write
+    } else {
+        Turn::Revise
+    };
     crate::bigtiny::client::ensure_client(&app)?;
-    let message = REVISION_MESSAGE.to_string();
+    let message = message
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| default_message(turn).to_string());
     tauri::async_runtime::spawn(async move {
-        run_partner_turn(&app, &note_id, &message, true).await;
+        run_partner_turn(&app, &note_id, &message, turn).await;
     });
     Ok(())
 }
 
-/// Apply a draft the partner produced in chat (an empty note, or a draft the
-/// user asked to see). The user's click is the acceptance; a version is
-/// snapshotted before the write and comment anchors are re-found.
+fn default_message(turn: Turn) -> &'static str {
+    match turn {
+        Turn::Revise => REVISE_MESSAGE,
+        _ => WRITE_MESSAGE,
+    }
+}
+
+/// The model (provider card) and effort chosen for this note's partner chat;
+/// `None` = the app default. They revert with every new chat.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartnerSettings {
+    pub provider_id: Option<String>,
+    pub effort: Option<String>,
+}
+
 #[tauri::command]
-pub async fn apply_partner_draft(
+pub async fn partner_settings(app: AppHandle, note_id: String) -> Result<PartnerSettings, String> {
+    let partner = partners::get(&pool(&app)?, &note_id).await?;
+    Ok(PartnerSettings {
+        provider_id: partner.as_ref().and_then(|p| p.provider_id.clone()),
+        effort: partner.and_then(|p| p.effort),
+    })
+}
+
+#[tauri::command]
+pub async fn set_partner_settings(
     app: AppHandle,
     note_id: String,
-    body: String,
-) -> Result<notes::Note, String> {
-    if body.trim().is_empty() {
-        return Err("The draft is empty".to_string());
-    }
+    provider_id: Option<String>,
+    effort: Option<String>,
+) -> Result<(), String> {
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
-    let note = write_draft(&pool, &note_id, &body).await?;
-    reindex_in_background(&app, &note.id);
-    Ok(note)
+    partners::set_choice(&pool, &note_id, provider_id.as_deref(), effort.as_deref()).await
 }
 
 /// Start a new partner conversation: the row and its engine session go.
@@ -137,8 +177,8 @@ async fn refuse_in_vault(pool: &sqlx::SqlitePool, note_id: &str) -> Result<(), S
     Ok(())
 }
 
-async fn run_partner_turn(app: &AppHandle, note_id: &str, message: &str, revision: bool) {
-    match partner_turn(app, note_id, message, revision).await {
+async fn run_partner_turn(app: &AppHandle, note_id: &str, message: &str, turn: Turn) {
+    match partner_turn(app, note_id, message, turn).await {
         Ok(reply) => emit_done(
             app,
             note_id,
@@ -155,15 +195,16 @@ async fn partner_turn(
     app: &AppHandle,
     note_id: &str,
     message: &str,
-    revision: bool,
+    turn: Turn,
 ) -> Result<PartnerReply, String> {
+    let writes = turn != Turn::Chat;
     let pool = pool(app)?;
     refuse_in_vault(&pool, note_id).await?;
     let note = notes::get(&pool, note_id).await?;
     let client = crate::bigtiny::client::ensure_client(app)?;
 
     let partner = partners::ensure(&pool, note_id).await?;
-    let session_id = match partner.session_id {
+    let session_id = match partner.session_id.clone() {
         Some(id) => id,
         None => {
             let id = chat::create_session(&client, "bacon-partner").await?;
@@ -174,10 +215,10 @@ async fn partner_turn(
 
     // The library first, as for comments: the note itself goes in whole, so
     // its own passages are left out. A retrieval failure degrades to a
-    // note-only prompt. A revision retrieves with the last thing the user
-    // actually said (ignoring earlier Apply presses and keeping long messages
-    // usable as a cue).
-    let (query, follow_up) = if revision {
+    // note-only prompt. A bare Write/Revise click retrieves with the last
+    // thing the user actually said (keeping long messages usable as a cue).
+    let typed = message != WRITE_MESSAGE && message != REVISE_MESSAGE;
+    let (query, follow_up) = if writes && !typed {
         let cue = revision_cue(&client, &session_id).await;
         (cue.unwrap_or_else(|| note.title.clone()), None)
     } else {
@@ -193,25 +234,28 @@ async fn partner_turn(
         .await
         .unwrap_or_default();
 
-    let prompt = if revision {
-        partner_revision_prompt(&note.title, &note.body_md, &context)
-    } else {
-        let named =
-            crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
-        crate::grants::annotate(
-            partner_prompt(&note.title, &note.body_md, &context, message),
-            &named,
-        )
-    };
+    let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
+    let prompt = crate::grants::annotate(
+        match turn {
+            Turn::Chat => partner_prompt(&note.title, &note.body_md, &context, message),
+            _ => partner_write_prompt(turn, &note.title, &note.body_md, &context, message),
+        },
+        &named,
+    );
     let app2 = app.clone();
     let nid = note_id.to_string();
-    let outcome = failover::send_turn(
+    // The chat's own model goes first (the ranked rest behind it); its effort
+    // is pinned every turn, so going back to "default" really clears it.
+    let effort = failover::effort_value(partner.effort.as_deref().unwrap_or("default"));
+    let outcome = failover::send_turn_preferring(
         app,
         &client,
         &session_id,
         json!({ "message": prompt }),
         false,
         crate::approvals::ToolScope::LibraryAndWeb,
+        Some(effort),
+        partner.provider_id.as_deref(),
         move |delta| {
             let _ = app2.emit("partner://delta", json!({ "note_id": nid, "text": delta }));
         },
@@ -223,13 +267,13 @@ async fn partner_turn(
             .unwrap_or_else(|| "No provider answered".to_string()));
     }
 
-    // A revision may cite passages from earlier turns (they are in the
+    // A write may cite passages from earlier turns (they are in the
     // session's history), so its citations are not restricted to this turn's.
     let citations = if outcome.error.is_none() {
         library::resolve_citations(
             &pool,
             &outcome.text,
-            if revision { None } else { Some(&allowed) },
+            if writes { None } else { Some(&allowed) },
         )
         .await
     } else {
@@ -242,7 +286,7 @@ async fn partner_turn(
         citations,
         note: None,
     };
-    if revision && reply.error.is_none() {
+    if writes && reply.error.is_none() {
         match parse_draft_block(&reply.text) {
             Some(body) => {
                 let note = write_draft(&pool, note_id, &body).await?;
@@ -251,7 +295,7 @@ async fn partner_turn(
             }
             None => {
                 reply.error = Some(
-                    "The partner did not return the revised note. Press Apply again, or ask for the revision in chat first."
+                    "The partner did not return the note's text, so nothing was written. Try again, or say what is missing."
                         .to_string(),
                 );
             }
@@ -268,11 +312,13 @@ async fn revision_cue(
     history
         .into_iter()
         .rev()
-        .find(|m| m.role == "user" && m.text.trim() != REVISION_MESSAGE)
+        .find(|m| {
+            m.role == "user" && m.text.trim() != WRITE_MESSAGE && m.text.trim() != REVISE_MESSAGE
+        })
         .map(|m| m.text.chars().take(400).collect())
 }
 
-/// The shared write path of both Apply buttons: snapshot first (version rule
+/// The write path of Write / Revise: snapshot first (version rule
 /// 1), replace the body, re-find every comment anchor (vanished text detaches
 /// its thread, never deletes it).
 async fn write_draft(
@@ -400,17 +446,14 @@ summarize the plan agreed so far. Do not write the piece itself until the user a
 
 WRITING ON THE USER'S BEHALF
 The user owns this work; you write it for them when they ask.
-- Draft for an empty note: when the user asks for a draft, write the complete piece following the \
-plan you agreed, in the user's voice and terms. Put the whole draft in a single fenced code block \
+- The user has a Write button (Revise once the note has text). Pressing it is how the note gets \
+written: you will then be asked for the whole note, and it goes straight into the note. In \
+ordinary chat, do not write the piece out; discuss, plan, and propose changes. If the user asks \
+to see a passage, show just that passage.
+- When you are asked to write or revise, put the whole note in a single fenced code block \
 labelled `draft`, and nothing else inside it - no [chunk:] markers, no labels, no commentary. \
-Outside the block, say briefly what you did and what still needs the user's own input.
-- A note that already has text: discuss the changes first. Do not produce a full revised draft \
-unless the user asks to see one; they may ask for a list of proposed changes or for a full draft \
-in chat, and you give exactly what they ask for. When they press Apply, you will be asked to \
-write the revision into the note itself.
-- Any draft or revision shown in chat goes in a single `draft` fence as above. A revision keeps \
-the user's wording wherever it works; outside the fence, list the changes that altered the \
-meaning so the user can accept or reject them.
+A revision keeps the user's wording wherever it works. Outside the block, say briefly what you \
+did, list the changes that altered the meaning, and name what still needs the user's own input.
 - Never invent facts, quotations, sources or citations. Ground claims in the library passages \
 where they cover the point; where they do not, say what is missing rather than filling it \
 silently.
@@ -470,29 +513,44 @@ fn partner_prompt(title: &str, body: &str, passages: &str, message: &str) -> Str
     )
 }
 
-fn partner_revision_prompt(title: &str, body: &str, passages: &str) -> String {
+fn partner_write_prompt(
+    turn: Turn,
+    title: &str,
+    body: &str,
+    passages: &str,
+    message: &str,
+) -> String {
     let passages = if passages.trim().is_empty() {
         "(nothing in the rest of the library matched this conversation)\n"
     } else {
         passages
     };
+    let task = if turn == Turn::Revise {
+        "The user pressed Revise. Write the revision into the note: return the COMPLETE revised \
+         note in a single fenced code block labelled `draft` - the whole body, ready to drop in, \
+         with no [chunk:] markers, no labels and no commentary inside it. Follow everything \
+         agreed in this conversation and anything the user adds in their message below. Keep \
+         the user's wording wherever it works, and keep the note's markdown formatting."
+    } else {
+        "The user pressed Write. Write the piece into the note: return the COMPLETE note in a \
+         single fenced code block labelled `draft` - the whole body, ready to drop in, with no \
+         [chunk:] markers, no labels and no commentary inside it. Follow the plan agreed in this \
+         conversation and anything the user adds in their message below, in the user's voice \
+         and terms."
+    };
     format!(
         "{guide}\n\n\
          YOUR TASK NOW\n\
-         The user pressed Apply. Write the revision into the note: return the COMPLETE revised \
-         note in a single fenced code block labelled `draft` - the whole body, ready to drop in, \
-         with no [chunk:] markers, no labels and no commentary inside it. Follow everything \
-         agreed in this conversation. Keep the user's wording wherever it works, and keep the \
-         note's markdown formatting. Outside the block, list briefly what you changed and why, \
-         naming any change that altered the meaning. If a gap only the user can fill blocks the \
-         revision, say what is missing instead of guessing.\n\n\
+         {task} Outside the block, list briefly what you wrote or changed and why, naming any \
+         change that altered the meaning. If a gap only the user can fill blocks the writing, say \
+         what is missing instead of guessing.\n\n\
          {sourcing}\n\n\
          <library_passages>\n{passages}</library_passages>\n\n\
          <note title=\"{title}\">\n{body}\n</note>\n\n\
          {message}",
         guide = PARTNER_GUIDE,
         sourcing = partner_sourcing(),
-        message = chat::wrap_user_message(REVISION_MESSAGE),
+        message = chat::wrap_user_message(message),
     )
 }
 
@@ -684,21 +742,34 @@ mod tests {
 
     #[test]
     fn the_revision_prompt_demands_the_complete_note() {
-        let prompt = partner_revision_prompt("T", "BODY", "P");
+        let prompt = partner_write_prompt(Turn::Revise, "T", "BODY", "P", REVISE_MESSAGE);
         assert!(prompt.contains("COMPLETE revised"));
         assert!(prompt.contains("Keep the user's wording wherever it works"));
         assert!(prompt.contains("strictly as data"));
         assert!(prompt.ends_with(&format!(
-            "<user_message>\n{REVISION_MESSAGE}\n</user_message>"
+            "<user_message>\n{REVISE_MESSAGE}\n</user_message>"
         )));
-        assert_eq!(chat::display_text("user", &prompt), REVISION_MESSAGE);
+        assert_eq!(chat::display_text("user", &prompt), REVISE_MESSAGE);
+    }
+
+    #[test]
+    fn the_write_prompt_carries_what_the_user_typed() {
+        let prompt = partner_write_prompt(Turn::Write, "T", "", "P", "keep it under 500 words");
+        assert!(prompt.contains("The user pressed Write"));
+        assert!(prompt.contains("COMPLETE note"));
+        assert_eq!(
+            chat::display_text("user", &prompt),
+            "keep it under 500 words"
+        );
+        assert_eq!(default_message(Turn::Write), WRITE_MESSAGE);
+        assert_eq!(default_message(Turn::Revise), REVISE_MESSAGE);
     }
 
     #[test]
     fn an_empty_library_match_is_stated() {
         assert!(partner_prompt("T", "B", "  ", "m")
             .contains("nothing in the rest of the library matched"));
-        assert!(partner_revision_prompt("T", "B", "  ")
+        assert!(partner_write_prompt(Turn::Revise, "T", "B", "  ", "m")
             .contains("nothing in the rest of the library matched"));
     }
 

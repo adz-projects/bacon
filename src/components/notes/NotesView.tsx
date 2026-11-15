@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { extractHeadings, headingIndexAt, wordCount, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
@@ -198,6 +198,33 @@ function NoteEditorView() {
   const lastSyncedAnchors = useRef('');
   const controllerRef = useRef<EditorController | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // The comment / partner pane is exactly as tall as the visible note area
+  // (--pane-h), and keeps its content clear of a bottom ribbon that floats
+  // over it (--ribbon-clear). Measured, because the ribbon's height and the
+  // header above the note both vary.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const scroll = scrollRef.current;
+    if (!view || !scroll) return;
+    const measure = () => {
+      const scrollBox = scroll.getBoundingClientRect();
+      view.style.setProperty('--pane-h', `${scroll.clientHeight}px`);
+      const toolbar = view.querySelector<HTMLElement>('.toolbar:not(.toolbar-top)');
+      const clear = toolbar
+        ? Math.max(0, scrollBox.bottom - toolbar.getBoundingClientRect().top + 8)
+        : 0;
+      view.style.setProperty('--ribbon-clear', `${clear}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroll);
+    const toolbar = view.querySelector<HTMLElement>('.toolbar');
+    if (toolbar) observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [ribbonTop]);
   const latest = useRef({ title, body });
   latest.current = { title, body };
 
@@ -410,6 +437,7 @@ function NoteEditorView() {
 
   return (
     <div
+      ref={viewRef}
       className={`editor-view${ribbonTop ? ' ribbon-top' : ''}${threadsOpen ? ' comments-open' : ''}`}
     >
       <div className="note-header">
@@ -493,7 +521,7 @@ function NoteEditorView() {
           onClose={toggleDiff}
         />
       )}
-      <div className="editor-scroll">
+      <div className="editor-scroll" ref={scrollRef}>
         <div className="editor-row">
           <div className="editor-column">
             <Editor

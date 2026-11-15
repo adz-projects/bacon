@@ -3,7 +3,7 @@ import { onPartnerDelta, onPartnerDone } from '@/lib/ipc';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
-export type PartnerBusy = 'chat' | 'revision';
+export type PartnerBusy = 'chat' | 'write';
 
 interface PartnerState {
   streaming: Record<string, string>;

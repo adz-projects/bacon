@@ -315,6 +315,13 @@ export interface CommentDone {
   citations: Citation[];
 }
 
+/** A partner chat's own model and effort; null = the app default. Both
+    revert with every new chat. */
+export interface PartnerSettings {
+  provider_id: string | null;
+  effort: string | null;
+}
+
 export interface PartnerDone {
   note_id: string;
   text: string;

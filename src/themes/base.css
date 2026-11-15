@@ -667,6 +667,22 @@ button.tree-toggle:hover {
   padding-bottom: 96px;
 }
 
+/* A note: the room below the text (so it scrolls clear of the floating
+   ribbon) belongs to the text column, not the scroll area, so the comment
+   pane beside it can run the full height of the window without adding a
+   scrollbar of its own. */
+.editor-scroll:has(> .editor-row) {
+  padding-bottom: 0;
+}
+
+.editor-row > .editor-column {
+  padding-bottom: 96px;
+}
+
+.editor-view.ribbon-top .editor-row > .editor-column {
+  padding-bottom: 2rem;
+}
+
 /* Read-only rendered source: the CodeMirror grows to fit its content and the
    surrounding .editor-scroll does the scrolling. */
 .markdown-view .cm-editor {
@@ -1907,7 +1923,7 @@ html.is-dragging .rank-grip {
   margin-left: auto;
 }
 
-.editor-view.ribbon-top .editor-scroll {
+.editor-view.ribbon-top .editor-scroll:not(:has(> .editor-row)) {
   padding-bottom: 2rem;
 }
 
@@ -2130,6 +2146,9 @@ kbd {
   right: auto;
   bottom: auto;
   flex: none;
+  /* At least the window's height (the row stretches it), never taller than
+     its content needs, so it adds no scrollbar. */
+  min-height: var(--pane-h, 100%);
   width: clamp(240px, 30%, 340px);
   display: block;
   box-shadow: none;
@@ -2207,10 +2226,10 @@ kbd {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  /* A fixed height, not a maximum: the transcript takes the space and the
-     composer stays pinned to the bottom of the pane even when the chat is
-     short. */
-  height: calc(100vh - 10.5rem);
+  /* Exactly the visible note area (measured in NotesView): the transcript
+     takes the space and the composer stays pinned to the bottom of the pane,
+     with no scrollbar of the pane's own making. */
+  height: var(--pane-h, 100%);
   background: var(--surface);
 }
 
@@ -2221,6 +2240,38 @@ kbd {
   min-height: 0;
   gap: 0.5rem;
   padding: 0.5rem;
+  /* Clear of a ribbon floating at the bottom of the window. */
+  padding-bottom: calc(0.5rem + var(--ribbon-clear, 0px));
+}
+
+.partner-meta {
+  flex-wrap: wrap;
+}
+
+/* The chat's model and effort: compact, like the pane's buttons. */
+.partner-select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  font-size: calc(11px * var(--font-scale));
+}
+
+.partner-written {
+  margin: 0.3rem 0 0;
+  font-size: 0.8rem;
+}
+
+/* Compact buttons in the comment and partner panes: the room is for the
+   work. 4px smaller than the body text, 5px above and below. */
+.thread-panel :is(.primary-btn, .ghost-btn, .danger-btn) {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: calc(11px * var(--font-scale));
+}
+
+.thread-panel .icon-btn {
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .partner-meta {

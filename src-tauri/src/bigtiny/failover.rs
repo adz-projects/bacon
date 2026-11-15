@@ -97,6 +97,17 @@ pub struct Candidate {
 
 /// The order to try providers in: ranked, with any on cooldown moved behind
 /// the rest (still tried, last — better a slow answer than none).
+/// Move the card the user chose for this conversation to the front (even if
+/// it is cooling down: it was asked for by name). The rest stay behind it
+/// as fallbacks. An unknown id changes nothing.
+pub fn prefer(mut plan: Vec<Candidate>, preferred: Option<&str>) -> Vec<Candidate> {
+    if let Some(at) = preferred.and_then(|id| plan.iter().position(|c| c.id == id)) {
+        let chosen = plan.remove(at);
+        plan.insert(0, chosen);
+    }
+    plan
+}
+
 pub fn order(ranked: Vec<Candidate>, cooled: &HashSet<String>) -> Vec<Candidate> {
     let (fresh, tired): (Vec<_>, Vec<_>) =
         ranked.into_iter().partition(|c| !cooled.contains(&c.id));
@@ -288,6 +299,34 @@ pub async fn send_turn_with_effort(
     effort: Option<String>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
+    send_turn_preferring(
+        app,
+        client,
+        session_id,
+        body,
+        need_vision,
+        tools,
+        effort,
+        None,
+        on_delta,
+    )
+    .await
+}
+
+/// `send_turn_with_effort`, trying the card `preferred` first (a model the
+/// user chose for this conversation); the ranked rest follow as fallbacks.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_turn_preferring(
+    app: &AppHandle,
+    client: &BigTinyClient,
+    session_id: &str,
+    body: Value,
+    need_vision: bool,
+    tools: ToolScope,
+    effort: Option<String>,
+    preferred: Option<&str>,
+    on_delta: impl FnMut(&str) + Send,
+) -> Result<TurnOutcome, String> {
     pin_tools(client, session_id, tools).await?;
     let effort = effort.as_deref();
     let timeout = app
@@ -301,7 +340,7 @@ pub async fn send_turn_with_effort(
         // No usable card: let the engine answer with whatever it has.
         return chat::stream_send(client, session_id, body, None, on_delta).await;
     }
-    let plan = order(ranked, &cooled_now());
+    let plan = prefer(order(ranked, &cooled_now()), preferred);
     let app2 = app.clone();
     let sink = Mutex::new(on_delta);
     run_ranked(
@@ -510,5 +549,18 @@ mod tests {
             seen.into_inner(),
             [("a".to_string(), false), ("b".to_string(), true)]
         );
+    }
+
+    #[test]
+    fn the_chosen_card_goes_first_and_the_rest_stay_as_fallbacks() {
+        let c = |id: &str| Candidate {
+            id: id.into(),
+            name: id.into(),
+        };
+        let ids = |plan: Vec<Candidate>| plan.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let plan = vec![c("a"), c("b"), c("c")];
+        assert_eq!(ids(prefer(plan.clone(), Some("c"))), ["c", "a", "b"]);
+        assert_eq!(ids(prefer(plan.clone(), None)), ["a", "b", "c"]);
+        assert_eq!(ids(prefer(plan, Some("gone"))), ["a", "b", "c"]);
     }
 }

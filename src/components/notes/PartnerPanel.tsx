@@ -2,14 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts } from '@/lib/draft';
-import type { AskContext, HistoryMessage } from '@/lib/types';
+import type { AskContext, HistoryMessage, PartnerSettings } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
-import { useNotesStore } from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
-import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 
 /** Size a textarea to its content, at most `maxLines` lines tall. */
@@ -29,6 +27,18 @@ function fitToLines(el: HTMLTextAreaElement, maxLines: number) {
   el.style.overflowY = wanted > max ? 'auto' : 'hidden';
 }
 
+/** Reasoning effort choices for a partner chat ('' = the model's own). */
+const EFFORTS: { value: string; label: string }[] = [
+  { value: '', label: 'Default effort' },
+  { value: 'off', label: 'Effort: off' },
+  { value: 'minimal', label: 'Effort: minimal' },
+  { value: 'low', label: 'Effort: low' },
+  { value: 'medium', label: 'Effort: medium' },
+  { value: 'high', label: 'Effort: high' },
+];
+
+const DEFAULT_SETTINGS: PartnerSettings = { provider_id: null, effort: null };
+
 interface PartnerPanelProps {
   noteId: string;
   /** The live note body in the editor (may lead the saved store by 600ms). */
@@ -41,10 +51,17 @@ interface PartnerPanelProps {
   onChanged: () => Promise<void>;
 }
 
-/** Partner mode: plan a piece of writing in conversation, then have the
-    partner draft it. A draft in chat is applied with an explicit click; on a
-    note that already has text, Apply runs a revision turn that writes the
-    note itself. Either way a version is snapshotted first. */
+/** The text of a reply as it streams, without the note body it is writing:
+    that goes into the note, not the chat. */
+function withoutDraft(text: string): string {
+  const at = text.search(/^ {0,3}`{3,}draft\b/im);
+  return at === -1 ? text : text.slice(0, at);
+}
+
+/** Partner mode: plan a piece of writing in conversation. Send talks; Write
+    (Revise once the note has text) sends what was typed with the instruction
+    to write the note, and the partner's text goes straight into the note
+    after a version snapshot. */
 export default function PartnerPanel({
   noteId,
   noteBody,
@@ -55,7 +72,8 @@ export default function PartnerPanel({
   const [context, setContext] = useState<AskContext | null>(null);
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
   const [resetting, setResetting] = useState(false);
-  const [pendingDraft, setPendingDraft] = useState<string | null>(null);
+  const [settings, setSettings] = useState<PartnerSettings>(DEFAULT_SETTINGS);
+  const providers = useConfigStore((s) => s.config?.providers ?? []);
 
   const streaming = usePartnerStore((s) => s.streaming[noteId] ?? '');
   const busy = usePartnerStore((s) => s.busy[noteId] ?? null);
@@ -105,9 +123,36 @@ export default function PartnerPanel({
   useEffect(() => {
     if (doneSeq === 0) return;
     void loadHistory(noteId, false);
-    // A revision turn may have rewritten the note and re-anchored its threads.
+    // A Write / Revise turn may have rewritten the note and re-anchored its threads.
     void onChangedRef.current().catch(() => {});
   }, [noteId, doneSeq, loadHistory]);
+
+  // This chat's own model and effort (the app default until chosen).
+  useEffect(() => {
+    let cancelled = false;
+    setSettings(DEFAULT_SETTINGS);
+    void ipc
+      .partnerSettings(noteId)
+      .then((s) => {
+        if (!cancelled) setSettings(s);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [noteId]);
+
+  const choose = async (next: PartnerSettings) => {
+    const target = noteId;
+    const before = settings;
+    setSettings(next);
+    try {
+      await ipc.setPartnerSettings(target, next.provider_id, next.effort);
+    } catch (e) {
+      if (noteRef.current === target) setSettings(before);
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -164,42 +209,29 @@ export default function PartnerPanel({
     }
   };
 
-  const revise = async () => {
+  /** Write / Revise: what was typed (if anything) plus the instruction to
+      write the note. */
+  const write = async () => {
     const target = noteId;
     if (busy || degraded) return;
+    const message = input.trim();
     setError(target, null);
-    setBusy(target, 'revision');
+    setBusy(target, 'write');
+    setInput(target, '');
+    const shown = message || (hasText ? 'Revise the note now.' : 'Write the note now.');
+    const optimistic: HistoryMessage = { role: 'user', text: shown, citations: [] };
+    setMessages((prev) => [...prev, optimistic]);
     try {
       await onBeforeSend?.();
-      await ipc.reviseWithPartner(target);
+      await ipc.writeWithPartner(target, message || null);
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
-    }
-  };
-
-  const doApply = async (text: string) => {
-    const target = noteId;
-    setPendingDraft(null);
-    try {
-      await onBeforeSend?.();
-      const note = await ipc.applyPartnerDraft(target, text);
-      if (useNotesStore.getState().currentNote?.id === target) {
-        useNotesStore.setState({ currentNote: note, dirty: false });
-        await onChanged();
+      if (message && !usePartnerStore.getState().input[target]) setInput(target, message);
+      if (noteRef.current === target) {
+        setMessages((prev) => (prev[prev.length - 1] === optimistic ? prev.slice(0, -1) : prev));
       }
-      useToastStore.getState().show('Draft applied. The previous text is in History.', 'info');
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
     }
-  };
-
-  const applyDraft = (text: string) => {
-    if (noteBody.trim().length > 0 && text !== noteBody) {
-      setPendingDraft(text);
-      return;
-    }
-    void doApply(text);
   };
 
   const reset = async () => {
@@ -210,6 +242,8 @@ export default function PartnerPanel({
       clearNote(target);
       setInput(target, '');
       if (noteRef.current === target) {
+        // A new chat starts on the app's default model and effort.
+        setSettings(DEFAULT_SETTINGS);
         setMessages([]);
         inputRef.current?.focus();
       }
@@ -229,24 +263,9 @@ export default function PartnerPanel({
             onCite={(c) => void openCitation(c)}
           />
         ) : (
-          <div key={j} className="card partner-draft">
-            <div className="card-sub">Draft</div>
-            <CollapsibleReply
-              contentKey={seg.text}
-              initiallyExpanded={i === messages.length - 1 && !hasText}
-            >
-              <AnswerText text={seg.text} citations={[]} onCite={() => {}} />
-            </CollapsibleReply>
-            <div className="form-actions" style={{ marginTop: '0.4rem' }}>
-              <button
-                className="primary-btn"
-                disabled={busy !== null || seg.text === noteBody}
-                onClick={() => applyDraft(seg.text)}
-              >
-                Apply to note
-              </button>
-            </div>
-          </div>
+          <p key={j} className="hint partner-written">
+            Written into the note. The previous text is in History.
+          </p>
         )
       )}
     </div>
@@ -255,14 +274,44 @@ export default function PartnerPanel({
   return (
     <div className="partner-panel">
       <div className="partner-meta">
-        {context?.provider_name && !degraded && (
-          <span
-            className="badge"
-            title="Your messages, the note and the retrieved passages are sent to this provider"
+        {providers.length > 0 && (
+          <select
+            className="partner-select"
+            aria-label="Model for this chat"
+            title="The model for this chat; your messages, the note and the retrieved passages are sent to it. A new chat goes back to the default."
+            value={settings.provider_id ?? ''}
+            disabled={busy !== null}
+            onChange={(e) =>
+              void choose({
+                ...settings,
+                provider_id: e.target.value === '' ? null : e.target.value,
+              })
+            }
           >
-            {context.provider_name}
-          </span>
+            <option value="">Default ({providers[0].name})</option>
+            {providers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         )}
+        <select
+          className="partner-select"
+          aria-label="Reasoning effort for this chat"
+          title="How hard the model thinks. Models without an effort setting use their own. A new chat goes back to the default."
+          value={settings.effort ?? ''}
+          disabled={busy !== null}
+          onChange={(e) =>
+            void choose({ ...settings, effort: e.target.value === '' ? null : e.target.value })
+          }
+        >
+          {EFFORTS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
         <span style={{ flex: 1 }} />
         {messages.length > 0 && (
           <button
@@ -304,15 +353,17 @@ export default function PartnerPanel({
             </div>
           )
         )}
-        {streaming && (
+        {streaming && withoutDraft(streaming).trim() !== '' && (
           <div className="thread-msg assistant">
-            <AnswerText text={streaming} citations={[]} onCite={() => {}} />▍
+            <AnswerText text={withoutDraft(streaming)} citations={[]} onCite={() => {}} />▍
           </div>
         )}
-        {busy && !streaming && (
+        {busy && (busy === 'write' || !streaming) && (
           <div className="thread-msg assistant hint">
-            {busy === 'revision'
-              ? 'Writing the revision into your note…'
+            {busy === 'write'
+              ? hasText
+                ? 'Revising your note…'
+                : 'Writing your note…'
               : 'Thinking with your note and library…'}
           </div>
         )}
@@ -348,36 +399,29 @@ export default function PartnerPanel({
           >
             Send
           </button>
-          {hasText && (
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={busy !== null || degraded || messages.length === 0}
-              onClick={() => void revise()}
-              title="The partner writes the changes you agreed into the note; the current text is kept in History"
-            >
-              Apply changes to the note
-            </button>
-          )}
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={busy !== null || degraded || (messages.length === 0 && !input.trim())}
+            onClick={() => void write()}
+            title={
+              hasText
+                ? 'Send this and have the partner revise the note itself; the current text is kept in History'
+                : 'Send this and have the partner write the note'
+            }
+          >
+            {hasText ? 'Revise' : 'Write'}
+          </button>
         </div>
       </form>
       {resetting && (
         <ConfirmDialog
-          title="Start a new partner conversation?"
+          title="Start a new partner chat?"
           message="The plan and its conversation are deleted. The note's text is not changed. This cannot be undone."
-          confirmLabel="New conversation"
+          confirmLabel="New chat"
           danger
           onConfirm={() => void reset()}
           onClose={() => setResetting(false)}
-        />
-      )}
-      {pendingDraft !== null && (
-        <ConfirmDialog
-          title="Replace the note's text?"
-          message="The draft replaces the note's current text. The current text is kept in History."
-          confirmLabel="Replace"
-          onConfirm={() => void doApply(pendingDraft)}
-          onClose={() => setPendingDraft(null)}
         />
       )}
     </div>

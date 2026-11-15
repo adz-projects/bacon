@@ -29,6 +29,7 @@ import type {
   Note,
   NoteSummary,
   PartnerDone,
+  PartnerSettings,
   ProviderProfile,
   ProviderView,
   SearchResponse,
@@ -190,11 +191,15 @@ export const ipc = {
   sendPartner: (noteId: string, message: string) =>
     invoke<void>('send_partner', { noteId, message }),
   /** Apply on a note with text: a revision turn writes the note itself. */
-  reviseWithPartner: (noteId: string) => invoke<void>('revise_with_partner', { noteId }),
-  /** Apply a draft the partner produced in chat. */
-  applyPartnerDraft: (noteId: string, body: string) =>
-    invoke<Note>('apply_partner_draft', { noteId, body }),
+  /** Write (empty note) or Revise: what was typed plus the instruction to
+      write the note; the partner's text goes into the note. */
+  writeWithPartner: (noteId: string, message: string | null) =>
+    invoke<void>('write_with_partner', { noteId, message }),
   resetPartner: (noteId: string) => invoke<void>('reset_partner', { noteId }),
+  /** This partner chat's model (provider card) and effort; null = the default. */
+  partnerSettings: (noteId: string) => invoke<PartnerSettings>('partner_settings', { noteId }),
+  setPartnerSettings: (noteId: string, providerId: string | null, effort: string | null) =>
+    invoke<void>('set_partner_settings', { noteId, providerId, effort }),
 
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>

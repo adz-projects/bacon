@@ -388,7 +388,13 @@ export default function ThreadPanel({
       ref={rootRef}
       className={`thread-panel thread-margin${tab === 'partner' ? ' partner-mode' : ''}`}
       aria-label="Comments and writing partner"
-      style={tab === 'comments' ? { minHeight: layout.height } : undefined}
+      style={
+        tab === 'comments'
+          ? {
+              minHeight: `max(calc(${layout.height}px + var(--ribbon-clear, 0px)), var(--pane-h, 0px))`,
+            }
+          : undefined
+      }
     >
       <div className={tab === 'partner' ? 'partner-sticky' : undefined}>
         {/* Pinned to the top of the margin: the two tabs, and while there are

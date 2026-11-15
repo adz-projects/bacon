@@ -200,10 +200,11 @@ filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
   planning a piece of writing, then drafting on the user's behalf. The prompt
   follows the Calibrated Reliance principles (an honest advisor, nudges said
   once, the claims only the user can supply stay theirs) with the writing done
-  for the user when asked. A draft for an empty note is proposed in chat in a
-  fenced `draft` block and applied by the user's click; for a note with text,
-  Apply runs a revision turn that writes the revised body directly. Both
-  snapshot a version first and re-find comment anchors. Retrieval and
+  for the user when asked. The note is written when the user presses
+  **Write** (or **Revise** once the note has text) beside Send: whatever they
+  typed goes with the instruction, and the reply's fenced `draft` block goes
+  straight into the note. It snapshots a version first and re-finds comment
+  anchors. Retrieval and
   citations are the shared comment/ask path; the vault is excluded.
 - **Folder chat and compile.** One session per chat, scoped to a folder and
   its subfolders. Compile writes a **new** note in that folder, marked

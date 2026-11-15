@@ -15,6 +15,9 @@ export default function McpServersPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [toolsEnabled, setToolsEnabled] = useState(true);
   const [webEnabled, setWebEnabled] = useState(true);
+  const [braveSet, setBraveSet] = useState(false);
+  const [braveKey, setBraveKey] = useState('');
+  const [braveSaving, setBraveSaving] = useState(false);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -31,6 +34,7 @@ export default function McpServersPanel() {
       setServers(list);
       setToolsEnabled(enabled);
       setWebEnabled(web);
+      setBraveSet(await ipc.getBraveKeySet().catch(() => false));
     } catch {
       setServers([]);
     }
@@ -63,6 +67,20 @@ export default function McpServersPanel() {
       await refresh();
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  const saveBraveKey = async (key: string) => {
+    setError(null);
+    setBraveSaving(true);
+    try {
+      await ipc.setBraveKey(key);
+      setBraveKey('');
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBraveSaving(false);
     }
   };
 
@@ -152,6 +170,45 @@ export default function McpServersPanel() {
             </button>
           )}
         </div>
+        <form
+          className="card-row"
+          style={{ marginTop: '0.5rem' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (braveKey.trim()) void saveBraveKey(braveKey.trim());
+          }}
+        >
+          <label className="grow" style={{ fontSize: '0.85rem' }}>
+            <span className="card-sub">
+              Brave Search API key (optional) —{' '}
+              {braveSet
+                ? 'set; searches prefer Brave.'
+                : 'not set; searches use DuckDuckGo and Bing.'}
+            </span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={braveKey}
+              onChange={(e) => setBraveKey(e.target.value)}
+              placeholder={braveSet ? 'Enter a new key to replace it' : 'Paste a Brave API key'}
+              aria-label="Brave Search API key"
+              style={{ width: '100%' }}
+            />
+          </label>
+          <button type="submit" className="ghost-btn" disabled={braveSaving || !braveKey.trim()}>
+            Save key
+          </button>
+          {braveSet && (
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={braveSaving}
+              onClick={() => void saveBraveKey('')}
+            >
+              Remove key
+            </button>
+          )}
+        </form>
       </div>
 
       <h3>Remote servers</h3>

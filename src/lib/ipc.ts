@@ -75,6 +75,9 @@ export const ipc = {
   setKittyToolsEnabled: (enabled: boolean) => invoke<void>('set_kitty_tools_enabled', { enabled }),
   getWebToolsEnabled: () => invoke<boolean>('get_web_tools_enabled'),
   setWebToolsEnabled: (enabled: boolean) => invoke<void>('set_web_tools_enabled', { enabled }),
+  getBraveKeySet: () => invoke<boolean>('get_brave_key_set'),
+  /** A key stores it; '' clears it. The key is never read back. */
+  setBraveKey: (apiKey: string) => invoke<void>('set_brave_key', { apiKey }),
 
   getStackStatus: () => invoke<StackStatus>('get_stack_status'),
   getStartupPhase: () => invoke<StartupPhase>('get_startup_phase'),

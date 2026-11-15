@@ -21,6 +21,8 @@ use crate::state::AppState;
 
 pub const KITTY_TOOLS: &str = "kitty-tools";
 pub const KITTY_WEB: &str = "kitty-web";
+/// Secret-store id of the optional Brave Search API key kitty-web prefers.
+pub const BRAVE_KEY: &str = "brave-search";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServer {
@@ -87,6 +89,14 @@ pub async fn list_servers(client: &BigTinyClient) -> Result<Vec<McpServer>, Stri
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// A row as the webview may see it: env and header values (API keys, bearer
+/// tokens) blanked, their names kept.
+pub fn redact(mut row: McpServer) -> McpServer {
+    row.env.values_mut().for_each(String::clear);
+    row.headers.values_mut().for_each(String::clear);
+    row
 }
 
 pub async fn create_server(client: &BigTinyClient, spec: &Value) -> Result<String, String> {
@@ -190,10 +200,17 @@ pub async fn ensure_builtin_servers(app: &AppHandle) -> Result<(), String> {
         (cfg.kitty_tools_enabled, cfg.web_tools_enabled)
     };
     let mut first_err = None;
-    for (name, spec, enabled) in [
-        (KITTY_TOOLS, kitty_tools_spec(), tools_enabled),
-        (KITTY_WEB, kitty_web_spec(), web_enabled),
-    ] {
+    let mut wanted = vec![(KITTY_TOOLS, kitty_tools_spec(), tools_enabled)];
+    // A secret store that cannot be read right now is not "no key": skip the
+    // kitty-web row this pass rather than patch the key out of its env.
+    match crate::config::providers::get_secret_checked(BRAVE_KEY).await {
+        Ok(brave) => wanted.push((KITTY_WEB, kitty_web_spec(brave.as_deref()), web_enabled)),
+        Err(e) => {
+            tracing::warn!("could not read the Brave key; kitty-web not synced this pass: {e}");
+            first_err = Some("Could not read the secret store.".to_string());
+        }
+    }
+    for (name, spec, enabled) in wanted {
         if let Err(e) = sync_row(&client, &rows, name, &spec, enabled).await {
             tracing::warn!("could not sync the {name} MCP row: {e}");
             first_err.get_or_insert(e);
@@ -279,9 +296,13 @@ fn kitty_tools_spec() -> Value {
 /// The kitty-web row. Its plugin home is Bacon's data dir like kitty-tools'
 /// so a document it downloads (`lean_web_scrape` on a PDF) lands where the
 /// read-only gate lets kitty-tools read it, and Bacon's caches stay apart
-/// from Kitty's. No Brave key: DuckDuckGo and Bing, key-free.
-fn kitty_web_spec() -> Value {
+/// from Kitty's. With a Brave key, `lean_web_search` prefers Brave; without
+/// one it uses DuckDuckGo and Bing, key-free.
+fn kitty_web_spec(brave_key: Option<&str>) -> Value {
     let mut env = HashMap::new();
+    if let Some(key) = brave_key.map(str::trim).filter(|k| !k.is_empty()) {
+        env.insert("BRAVE_API_KEY".to_string(), key.to_string());
+    }
     if let Ok(dir) = crate::config::config_dir() {
         env.insert(
             "KITTY_PLUGIN_HOME".to_string(),
@@ -437,5 +458,28 @@ mod tests {
         assert!(parsed.args.is_empty());
         assert!(parsed.env.is_empty());
         assert!(parsed.headers.is_empty());
+    }
+
+    #[test]
+    fn the_brave_key_goes_into_kitty_webs_env_only_when_set() {
+        assert_eq!(
+            kitty_web_spec(Some(" bk ")).pointer("/env/BRAVE_API_KEY"),
+            Some(&json!("bk"))
+        );
+        assert!(kitty_web_spec(None).pointer("/env/BRAVE_API_KEY").is_none());
+        assert!(kitty_web_spec(Some("  "))
+            .pointer("/env/BRAVE_API_KEY")
+            .is_none());
+    }
+
+    #[test]
+    fn listed_rows_never_carry_secret_values() {
+        let mut row = row("connected", true);
+        row.env.insert("BRAVE_API_KEY".into(), "secret".into());
+        row.headers
+            .insert("Authorization".into(), "Bearer secret".into());
+        let redacted = redact(row);
+        assert_eq!(redacted.env["BRAVE_API_KEY"], "");
+        assert_eq!(redacted.headers["Authorization"], "");
     }
 }

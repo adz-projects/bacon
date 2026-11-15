@@ -7,12 +7,18 @@ use tauri::{AppHandle, Manager};
 use crate::bigtiny::client::ensure_client;
 use crate::bigtiny::mcp::{self, McpServer};
 use crate::config;
+use crate::config::providers::{delete_secret_async, get_secret_checked, set_secret_async};
 use crate::state::AppState;
 
 #[tauri::command]
 pub async fn list_mcp_servers(app: AppHandle) -> Result<Vec<McpServer>, String> {
     let client = ensure_client(&app)?;
-    mcp::list_servers(&client).await
+    // Env and headers hold keys and tokens; the webview never sees them.
+    Ok(mcp::list_servers(&client)
+        .await?
+        .into_iter()
+        .map(mcp::redact)
+        .collect())
 }
 
 #[tauri::command]
@@ -89,6 +95,35 @@ pub async fn set_web_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), 
         let mut cfg = state.config.lock().unwrap();
         cfg.web_tools_enabled = enabled;
         config::save(&cfg)?;
+    }
+    mcp::ensure_builtin_servers(&app).await
+}
+
+/// Whether a Brave Search key is stored (never the key itself).
+#[tauri::command]
+pub async fn get_brave_key_set() -> Result<bool, String> {
+    get_secret_checked(mcp::BRAVE_KEY)
+        .await
+        .map(|k| k.is_some())
+        .map_err(|e| {
+            tracing::warn!("could not read the Brave key: {e}");
+            "Could not read the secret store.".to_string()
+        })
+}
+
+/// `Some(key)` stores it, `Some("")` clears it; then kitty-web's row is
+/// re-synced so the next search uses (or stops using) Brave.
+#[tauri::command]
+pub async fn set_brave_key(app: AppHandle, api_key: Option<String>) -> Result<(), String> {
+    match api_key {
+        Some(k) if !k.trim().is_empty() => set_secret_async(mcp::BRAVE_KEY, k.trim())
+            .await
+            .map_err(|e| {
+                tracing::warn!("could not store the Brave key: {e}");
+                "Could not store the key securely.".to_string()
+            })?,
+        Some(_) => delete_secret_async(mcp::BRAVE_KEY).await,
+        None => return Ok(()),
     }
     mcp::ensure_builtin_servers(&app).await
 }

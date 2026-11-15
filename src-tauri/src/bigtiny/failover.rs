@@ -268,14 +268,21 @@ pub async fn send_turn(
 /// brought under it too. Fails closed: a turn whose scope could not be set
 /// is not sent.
 pub async fn pin_tools(
+    app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     tools: ToolScope,
 ) -> Result<(), String> {
+    // The user's own servers join the comment / partner scope only.
+    let extra = if tools == ToolScope::LibraryAndWeb {
+        crate::bigtiny::mcp::partner_tool_names(app, client).await
+    } else {
+        Vec::new()
+    };
     client
         .patch_json(
             &format!("/api/chat/{session_id}/config"),
-            &json!({ "tool_allow": crate::approvals::tool_allow(tools) }),
+            &json!({ "tool_allow": crate::approvals::tool_allow(tools, &extra) }),
         )
         .await
         .map(|_| ())
@@ -327,7 +334,7 @@ pub async fn send_turn_preferring(
     preferred: Option<&str>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
-    pin_tools(client, session_id, tools).await?;
+    pin_tools(app, client, session_id, tools).await?;
     let effort = effort.as_deref();
     let timeout = app
         .state::<AppState>()

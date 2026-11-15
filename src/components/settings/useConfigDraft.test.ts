@@ -20,6 +20,7 @@ const base: Config = {
   setup_completed: false,
   kitty_tools_enabled: true,
   web_tools_enabled: true,
+  partner_mcp_servers: [],
   grant_mentioned_paths: true,
   filing: { confidence_threshold: 0.7, max_new_tags: 3 },
 };

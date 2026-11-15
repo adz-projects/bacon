@@ -12,6 +12,12 @@
 //! (`ToolScope::LibraryAndWeb`), never in Ask, folder chat, filing or vision.
 //! The same scope is pinned on every session as the engine's `tool_allow`
 //! (`tool_allow`), so a session outside it is never even offered them.
+//!
+//! The user's own MCP servers follow the same rule: a server switched on for
+//! "comments and the writing partner" in Settings → MCP servers adds its tools
+//! to that scope only (`extra` below), and they pass the gate there and
+//! nowhere else. Its tools may not reuse a kitty-tools/kitty-web name
+//! (`is_reserved`), so they can never slip past the read-only rules.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -59,6 +65,14 @@ pub const WEB_TOOLS: &[&str] = &[
     "lean_web_scrape",
 ];
 
+/// Names a user's server may not contribute: everything kitty-tools and
+/// kitty-web offer (`lean_*`), and the engine's own delegation tool. A server
+/// advertising one of these is not given it — the read-only rules for the
+/// library tools must not be bypassed by a same-named tool elsewhere.
+pub fn is_reserved(tool_name: &str) -> bool {
+    tool_name.starts_with("lean_") || tool_name == "call_specialist"
+}
+
 /// Which tools a session may use. Every model turn names its scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolScope {
@@ -70,11 +84,18 @@ pub enum ToolScope {
 
 /// The engine `tool_allow` list for a scope (session metadata). An explicit
 /// list, never "unrestricted": anything not named here is neither offered
-/// nor dispatched, specialists included.
-pub fn tool_allow(scope: ToolScope) -> Vec<&'static str> {
-    let mut tools = READ_TOOLS.to_vec();
+/// nor dispatched, specialists included. `extra` are the tools of the user's
+/// servers switched on for comments and the partner; they join the
+/// `LibraryAndWeb` scope only.
+pub fn tool_allow(scope: ToolScope, extra: &[String]) -> Vec<String> {
+    let mut tools: Vec<String> = READ_TOOLS.iter().map(|t| t.to_string()).collect();
     if scope == ToolScope::LibraryAndWeb {
-        tools.extend_from_slice(WEB_TOOLS);
+        tools.extend(WEB_TOOLS.iter().map(|t| t.to_string()));
+        for name in extra {
+            if !is_reserved(name) && !tools.contains(name) {
+                tools.push(name.clone());
+            }
+        }
     }
     tools
 }
@@ -87,7 +108,7 @@ pub enum Decision {
 
 #[cfg(test)]
 pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
-    decide_in(ToolScope::Library, tool_name, tool_args, data_dir, &[])
+    decide_in(ToolScope::Library, tool_name, tool_args, data_dir, &[], &[])
 }
 
 /// `decide` for a session of the given scope: web tools pass only in
@@ -95,12 +116,16 @@ pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
 /// contain); every other tool follows the read-only rules.
 /// `granted` are the files and folders the user named in this conversation
 /// (`crate::grants`): reads inside them pass like reads inside the data dir.
+/// `extra` are the tools of the user's servers switched on for comments and
+/// the partner: allowed in `LibraryAndWeb` only, whatever their arguments —
+/// the user chose to let those servers act.
 pub fn decide_in(
     scope: ToolScope,
     tool_name: &str,
     tool_args: &Value,
     data_dir: &Path,
     granted: &[PathBuf],
+    extra: &[String],
 ) -> Decision {
     if WEB_TOOLS.contains(&tool_name) {
         return if scope == ToolScope::LibraryAndWeb {
@@ -108,6 +133,15 @@ pub fn decide_in(
         } else {
             Decision::Deny(format!(
                 "{tool_name} is a web tool; Bacon allows the web only in comments and the writing partner"
+            ))
+        };
+    }
+    if !is_reserved(tool_name) && extra.iter().any(|t| t == tool_name) {
+        return if scope == ToolScope::LibraryAndWeb {
+            Decision::Allow
+        } else {
+            Decision::Deny(format!(
+                "{tool_name} is from one of your MCP servers; Bacon offers those only in comments and the writing partner"
             ))
         };
     }
@@ -332,7 +366,7 @@ mod tests {
         for tool in WEB_TOOLS {
             assert!(matches!(decide(tool, &args, &root()), Decision::Deny(_)));
             assert_eq!(
-                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[]),
+                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[], &[]),
                 Decision::Allow
             );
         }
@@ -343,6 +377,7 @@ mod tests {
                 "lean_file_write",
                 &json!({}),
                 &root(),
+                &[],
                 &[]
             ),
             Decision::Deny(_)
@@ -351,14 +386,101 @@ mod tests {
 
     #[test]
     fn the_allow_list_names_the_web_only_for_the_web_scope() {
-        let library = tool_allow(ToolScope::Library);
-        let web = tool_allow(ToolScope::LibraryAndWeb);
-        assert!(WEB_TOOLS.iter().all(|t| !library.contains(t)));
-        assert!(WEB_TOOLS.iter().all(|t| web.contains(t)));
-        assert!(READ_TOOLS
+        let library = tool_allow(ToolScope::Library, &[]);
+        let web = tool_allow(ToolScope::LibraryAndWeb, &[]);
+        let has = |list: &[String], t: &str| list.iter().any(|x| x == t);
+        assert!(WEB_TOOLS.iter().all(|t| !has(&library, t)));
+        assert!(WEB_TOOLS.iter().all(|t| has(&web, t)));
+        assert!(READ_TOOLS.iter().all(|t| has(&library, t) && has(&web, t)));
+        assert!(!has(&web, "call_specialist"));
+    }
+
+    #[test]
+    fn a_users_server_tools_join_only_the_comment_and_partner_scope() {
+        let extra = vec!["jira_search".to_string(), "jira_create_issue".to_string()];
+        let library = tool_allow(ToolScope::Library, &extra);
+        let web = tool_allow(ToolScope::LibraryAndWeb, &extra);
+        for t in &extra {
+            assert!(!library.contains(t), "{t} must not reach Ask/filing");
+            assert!(web.contains(t), "{t} must reach comments/partner");
+        }
+        let args = json!({ "summary": "x" });
+        assert_eq!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "jira_create_issue",
+                &args,
+                &root(),
+                &[],
+                &extra
+            ),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide_in(
+                ToolScope::Library,
+                "jira_create_issue",
+                &args,
+                &root(),
+                &[],
+                &extra
+            ),
+            Decision::Deny(_)
+        ));
+        // Not switched on: denied even in comments.
+        assert!(matches!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "jira_create_issue",
+                &args,
+                &root(),
+                &[],
+                &[]
+            ),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn a_users_server_cannot_shadow_the_library_tools() {
+        let extra = vec![
+            "lean_file_read".to_string(),
+            "lean_file_write".to_string(),
+            "call_specialist".to_string(),
+        ];
+        let web = tool_allow(ToolScope::LibraryAndWeb, &extra);
+        assert!(!web
             .iter()
-            .all(|t| library.contains(t) && web.contains(t)));
-        assert!(!web.contains(&"call_specialist"));
+            .any(|t| t == "lean_file_write" || t == "call_specialist"));
+        assert_eq!(web.iter().filter(|t| *t == "lean_file_read").count(), 1);
+        // A same-named read still has to stay inside Bacon's data.
+        let outside = if cfg!(windows) {
+            "C:\\elsewhere\\b.txt"
+        } else {
+            "/elsewhere/b.txt"
+        };
+        assert!(matches!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_file_read",
+                &json!({ "path": outside }),
+                &root(),
+                &[],
+                &extra
+            ),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_file_write",
+                &json!({}),
+                &root(),
+                &[],
+                &extra
+            ),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]
@@ -372,7 +494,14 @@ mod tests {
         let args = json!({ "path": granted.join("README.md").to_string_lossy() });
         let grants = [granted.clone()];
         assert_eq!(
-            decide_in(ToolScope::Library, "lean_file_read", &args, &dir, &grants),
+            decide_in(
+                ToolScope::Library,
+                "lean_file_read",
+                &args,
+                &dir,
+                &grants,
+                &[]
+            ),
             Decision::Allow
         );
         assert!(matches!(
@@ -381,11 +510,25 @@ mod tests {
         ));
         let beside = json!({ "path": format!("{}-other", granted.to_string_lossy()) });
         assert!(matches!(
-            decide_in(ToolScope::Library, "lean_file_read", &beside, &dir, &grants),
+            decide_in(
+                ToolScope::Library,
+                "lean_file_read",
+                &beside,
+                &dir,
+                &grants,
+                &[]
+            ),
             Decision::Deny(_)
         ));
         assert!(matches!(
-            decide_in(ToolScope::Library, "lean_file_write", &args, &dir, &grants),
+            decide_in(
+                ToolScope::Library,
+                "lean_file_write",
+                &args,
+                &dir,
+                &grants,
+                &[]
+            ),
             Decision::Deny(_)
         ));
     }

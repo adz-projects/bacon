@@ -147,6 +147,8 @@ pub fn run() {
             commands::mcp_servers::set_kitty_tools_enabled,
             commands::mcp_servers::get_web_tools_enabled,
             commands::mcp_servers::set_web_tools_enabled,
+            commands::mcp_servers::get_partner_mcp_servers,
+            commands::mcp_servers::set_mcp_server_partner,
             commands::mcp_servers::get_brave_key_set,
             commands::mcp_servers::set_brave_key,
             commands::stack::get_stack_status,

@@ -4,6 +4,8 @@
 //! `kitty-web` (web search and page reading), which only comment threads and
 //! partner mode may use: every turn pins the session's `tool_allow` to its
 //! `crate::approvals::ToolScope`, and the gate checks the scope again.
+//! The user's own servers are offered to comment threads and partner mode
+//! only, and only those switched on there (`partner_tool_names`).
 //! Desktop: the bundled stdio executable. Android: `in_process`, because
 //! Android 10+ will not exec() from app-writable storage.
 //!
@@ -97,6 +99,69 @@ pub fn redact(mut row: McpServer) -> McpServer {
     row.env.values_mut().for_each(String::clear);
     row.headers.values_mut().for_each(String::clear);
     row
+}
+
+/// The tool names in a `GET /api/mcp/servers/{id}/tools` answer, minus any
+/// a user's server may not contribute (`approvals::is_reserved`).
+fn tool_names(listing: &Value) -> Vec<String> {
+    listing
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str))
+                .filter(|name| !crate::approvals::is_reserved(name))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tools of the user's servers switched on for comments and the writing
+/// partner (`config.partner_mcp_servers`) that are enabled now. Builtin rows
+/// never count. Anything that cannot be read is left out — the scope only
+/// ever narrows on an error.
+pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<String> {
+    let chosen = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .partner_mcp_servers
+        .clone();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    let servers = match list_servers(client).await {
+        Ok(servers) => servers,
+        Err(e) => {
+            tracing::warn!("could not list MCP servers for the partner scope: {e}");
+            return Vec::new();
+        }
+    };
+    let mut names = Vec::new();
+    for server in servers.iter().filter(|s| {
+        s.enabled && chosen.contains(&s.id) && s.name != KITTY_TOOLS && s.name != KITTY_WEB
+    }) {
+        match client
+            .get_json(&format!("/api/mcp/servers/{}/tools", server.id))
+            .await
+        {
+            Ok(listing) => {
+                for name in tool_names(&listing) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(
+                "could not list the tools of MCP server {}: {e}",
+                server.name
+            ),
+        }
+    }
+    names
 }
 
 pub async fn create_server(client: &BigTinyClient, spec: &Value) -> Result<String, String> {
@@ -351,6 +416,18 @@ async fn list_servers_with_retry(client: &BigTinyClient) -> Result<Vec<McpServer
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_users_server_contributes_its_tools_but_no_reserved_names() {
+        let listing = json!({ "tools": [
+            { "name": "jira_search", "server_id": "s9" },
+            { "name": "lean_file_write", "server_id": "s9" },
+            { "name": "call_specialist", "server_id": "s9" },
+            { "server_id": "s9" }
+        ]});
+        assert_eq!(tool_names(&listing), vec!["jira_search".to_string()]);
+        assert!(tool_names(&json!({})).is_empty());
+    }
 
     fn row(status: &str, enabled: bool) -> McpServer {
         McpServer {

@@ -15,6 +15,7 @@ export default function McpServersPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [toolsEnabled, setToolsEnabled] = useState(true);
   const [webEnabled, setWebEnabled] = useState(true);
+  const [partnerIds, setPartnerIds] = useState<string[]>([]);
   const [braveSet, setBraveSet] = useState(false);
   const [braveKey, setBraveKey] = useState('');
   const [braveSaving, setBraveSaving] = useState(false);
@@ -26,14 +27,16 @@ export default function McpServersPanel() {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, enabled, web] = await Promise.all([
+      const [list, enabled, web, partner] = await Promise.all([
         ipc.listMcpServers(),
         ipc.getKittyToolsEnabled(),
         ipc.getWebToolsEnabled(),
+        ipc.getPartnerMcpServers(),
       ]);
       setServers(list);
       setToolsEnabled(enabled);
       setWebEnabled(web);
+      setPartnerIds(partner);
       setBraveSet(await ipc.getBraveKeySet().catch(() => false));
     } catch {
       setServers([]);
@@ -64,6 +67,16 @@ export default function McpServersPanel() {
     setError(null);
     try {
       await ipc.setWebToolsEnabled(enabled);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const togglePartner = async (id: string, on: boolean) => {
+    setError(null);
+    try {
+      await ipc.setMcpServerPartner(id, on);
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -110,9 +123,10 @@ export default function McpServersPanel() {
     <>
       <h2>MCP servers</h2>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
-        Bacon offers its sessions read-only file tools, scoped to its own data directory, and — in
-        comments and the writing partner only — web search. Anything else is denied automatically
-        and shown as a notice.
+        Bacon offers its sessions read-only file tools, scoped to its own data directory. Web search
+        and the servers you add below are used only in comments and the writing partner — never in
+        Ask, folder chat, auto-filing or image reading. Anything else is denied automatically and
+        shown as a notice.
       </p>
       {error && <p className="form-error">{error}</p>}
       <div className="card">
@@ -211,11 +225,15 @@ export default function McpServersPanel() {
         </form>
       </div>
 
-      <h3>Remote servers</h3>
+      <h3>Your servers</h3>
+      <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
+        Switch on <strong>Use in comments and partner</strong> for a server to let comment threads
+        and the writing partner call its tools. Only those two features ever use them, and they run
+        without asking each time — so only switch it on for servers you trust with what the model
+        reads in your notes.
+      </p>
       {remote.length === 0 && (
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-          No remote servers registered.
-        </p>
+        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>No servers added yet.</p>
       )}
       {remote.map((s) => (
         <div className="card" key={s.id}>
@@ -225,6 +243,14 @@ export default function McpServersPanel() {
               <div className="card-sub">{s.url ?? s.command ?? s.transport}</div>
             </div>
             {statusBadge(s)}
+            <label className="field-row" style={{ fontSize: '0.85rem' }}>
+              <input
+                type="checkbox"
+                checked={partnerIds.includes(s.id)}
+                onChange={(e) => void togglePartner(s.id, e.target.checked)}
+              />
+              Use in comments and partner
+            </label>
             <button
               className="ghost-btn"
               onClick={() =>

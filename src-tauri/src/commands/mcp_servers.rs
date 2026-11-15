@@ -43,7 +43,40 @@ pub async fn update_mcp_server(app: AppHandle, id: String, patch: Value) -> Resu
 #[tauri::command]
 pub async fn delete_mcp_server(app: AppHandle, id: String) -> Result<(), String> {
     let client = ensure_client(&app)?;
-    mcp::delete_server(&client, &id).await
+    mcp::delete_server(&client, &id).await?;
+    let state = app.state::<AppState>();
+    let mut cfg = state.config.lock().unwrap();
+    if cfg.partner_mcp_servers.contains(&id) {
+        cfg.partner_mcp_servers.retain(|s| s != &id);
+        config::save(&cfg)?;
+    }
+    Ok(())
+}
+
+/// Ids of the user's servers that comment threads and the writing partner
+/// may use (nothing else ever may).
+#[tauri::command]
+pub async fn get_partner_mcp_servers(app: AppHandle) -> Result<Vec<String>, String> {
+    Ok(app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .partner_mcp_servers
+        .clone())
+}
+
+/// Switch one of the user's servers on or off for comments and the partner.
+/// Takes effect on the next turn: every turn re-pins the session's tools.
+#[tauri::command]
+pub async fn set_mcp_server_partner(app: AppHandle, id: String, on: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut cfg = state.config.lock().unwrap();
+    cfg.partner_mcp_servers.retain(|s| s != &id);
+    if on {
+        cfg.partner_mcp_servers.push(id);
+    }
+    config::save(&cfg)
 }
 
 #[tauri::command]

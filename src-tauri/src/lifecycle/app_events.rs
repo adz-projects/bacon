@@ -178,7 +178,14 @@ async fn on_pause(
         }
         Err(_) => (approvals::ToolScope::Library, Vec::new()),
     };
-    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir, &granted);
+    // The user's servers switched on for comments and the partner.
+    let extra = match (scope, crate::bigtiny::client::ensure_client(app)) {
+        (approvals::ToolScope::LibraryAndWeb, Ok(client)) => {
+            crate::bigtiny::mcp::partner_tool_names(app, &client).await
+        }
+        _ => Vec::new(),
+    };
+    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir, &granted, &extra);
     let (wire, reason) = match &decision {
         Decision::Allow => ("allow", None),
         Decision::Deny(reason) => ("reject", Some(reason.clone())),

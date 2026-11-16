@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
+import { useToastStore } from '@/stores/toastStore';
 import type { FolderExportPreview } from '@/lib/types';
 
 interface ExportFolderDialogProps {
@@ -51,7 +52,8 @@ export default function ExportFolderDialog({
     setMessage(null);
     try {
       await ipc.exportFolderDocx(folderId, dest, includeSubfolders, order);
-      setMessage({ ok: true, text: `Saved ${dest}` });
+      useToastStore.getState().show(`Saved ${dest}`);
+      onClose();
     } catch (e) {
       setMessage({ ok: false, text: String(e) });
     } finally {

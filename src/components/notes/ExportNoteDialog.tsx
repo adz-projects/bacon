@@ -4,6 +4,7 @@ import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
 import type { ExportCheck } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
+import { useToastStore } from '@/stores/toastStore';
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -83,8 +84,9 @@ export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     try {
       await ipc.exportNoteDocx(note.id, dest);
-      setMessage({ ok: true, text: `Exported to ${dest}` });
-      setChecks(null);
+      // Done: close the dialog and say where the file went.
+      useToastStore.getState().show(`Exported to ${dest}`);
+      onClose();
     } catch (e) {
       setMessage({ ok: false, text: String(e) });
     } finally {
@@ -99,7 +101,8 @@ export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
     setMessage(null);
     try {
       const paths = await ipc.exportNoteCsv(note.id, dir);
-      setMessage({ ok: true, text: `Exported ${paths.length} table(s) to ${dir}` });
+      useToastStore.getState().show(`Exported ${paths.length} table(s) to ${dir}`);
+      onClose();
     } catch (e) {
       setMessage({ ok: false, text: String(e) });
     } finally {

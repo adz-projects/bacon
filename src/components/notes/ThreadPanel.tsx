@@ -227,19 +227,34 @@ export default function ThreadPanel({
   useEffect(() => () => onMarginHeight?.(0), [onMarginHeight]);
 
   // Bring the focused thread's card into view when its text is clicked, by
-  // scrolling the note (the cards move with it).
+  // scrolling the note (the cards move with it). Only once the card has been
+  // placed beside its passage: a card just created (or a panel just opened)
+  // first renders at the top of the column, and scrolling to it there threw
+  // the note back to its start.
+  const revealPending = useRef<string | null>(null);
   useEffect(() => {
-    if (!activeThreadId) return;
-    const card = cardRefs.current[activeThreadId];
+    revealPending.current = activeThreadId;
+  }, [activeThreadId]);
+  useEffect(() => {
+    const id = revealPending.current;
+    if (!id || id !== activeThreadId) return;
+    const thread = threads.find((t) => t.id === id);
+    if (!thread) return;
+    // An open comment waits for its highlight (the editor draws it after the
+    // thread list arrives) and then for its place in the margin.
+    if (thread.status === 'open' && (!anchorTops.has(id) || layout.tops[id] === undefined)) return;
+    const card = cardRefs.current[id];
     const viewport = viewportRef.current;
     const scroll = noteScrollRef?.current;
     if (!card || !viewport || !scroll) return;
+    revealPending.current = null;
     const c = card.getBoundingClientRect();
     const v = viewport.getBoundingClientRect();
     if (c.top < v.top) scroll.scrollTop -= v.top - c.top + 8;
     else if (c.bottom > v.bottom)
       scroll.scrollTop += Math.min(c.bottom - v.bottom + 8, c.top - v.top);
-  }, [activeThreadId, noteScrollRef]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeThreadId, layout, threads, noteScrollRef]);
 
   // Scrolling over the comment column scrolls the note, as it always did.
   const forwardWheel = (e: ReactWheelEvent<HTMLDivElement>) => {

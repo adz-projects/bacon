@@ -6,6 +6,7 @@ import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
 import ChatTranscript from '@/components/chat/ChatTranscript';
+import GrowingTextarea from '@/components/shared/GrowingTextarea';
 
 interface AskBoxProps {
   onClose: () => void;
@@ -32,7 +33,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const convRef = useRef<string | null>(null);
   // The latest degraded-mode search; older answers are dropped.
   const searchSeq = useRef(0);
@@ -272,13 +273,14 @@ export default function AskBox({ onClose }: AskBoxProps) {
             void submit();
           }}
         >
-          <input
+          <GrowingTextarea
             ref={inputRef}
             value={question}
-            onChange={(e) => {
-              setQuestion(e.target.value);
-              if (degraded) searchSoon(e.target.value);
+            onValueChange={(v) => {
+              setQuestion(v);
+              if (degraded) searchSoon(v);
             }}
+            onSubmit={() => void submit()}
             placeholder={messages.length > 0 ? 'Ask a follow-up…' : 'Ask over the whole library…'}
             aria-label="Question"
             style={{ flex: 1, fontSize: '1rem' }}

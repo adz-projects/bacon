@@ -9,23 +9,7 @@ import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
-
-/** Size a textarea to its content, at most `maxLines` lines tall. */
-function fitToLines(el: HTMLTextAreaElement, maxLines: number) {
-  const style = getComputedStyle(el);
-  const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4;
-  const extra =
-    parseFloat(style.paddingTop) +
-    parseFloat(style.paddingBottom) +
-    parseFloat(style.borderTopWidth) +
-    parseFloat(style.borderBottomWidth);
-  el.style.height = 'auto';
-  const max = line * maxLines + extra;
-  const wanted =
-    el.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-  el.style.height = `${Math.min(wanted, max)}px`;
-  el.style.overflowY = wanted > max ? 'auto' : 'hidden';
-}
+import { fitToLines } from '@/components/shared/GrowingTextarea';
 
 const DEFAULT_SETTINGS: PartnerSettings = { provider_id: null, effort: null };
 

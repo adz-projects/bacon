@@ -6,6 +6,7 @@ import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import Dialog from '@/components/shared/Dialog';
 import ChatTranscript from './ChatTranscript';
+import GrowingTextarea from '@/components/shared/GrowingTextarea';
 
 export default function FolderChatView() {
   const folderId = useRouteStore((s) => s.chatFolderId);
@@ -150,9 +151,10 @@ export default function FolderChatView() {
           void send();
         }}
       >
-        <input
+        <GrowingTextarea
           value={question}
-          onChange={(e) => setQuestion(e.target.value)}
+          onValueChange={setQuestion}
+          onSubmit={() => void send()}
           placeholder={`Ask about ${folder.name} and its subfolders…`}
           aria-label="Folder chat question"
           style={{ flex: 1 }}

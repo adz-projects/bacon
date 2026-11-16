@@ -360,6 +360,24 @@ mod tests {
         ));
     }
 
+    /// kitty-web saves a scraped document under its plugin home, which is
+    /// Bacon's data dir (`mcp::kitty_web_spec`): the reader it names must be
+    /// allowed to open that `cached_path`.
+    #[test]
+    fn a_document_downloaded_by_a_scrape_can_be_read() {
+        let cached = root()
+            .join(".cache")
+            .join("lean-goose-mcp")
+            .join("1a2b3c-report.pdf");
+        let args = json!({ "path": cached.to_string_lossy() });
+        for tool in ["lean_pdf_read_text", "lean_pdf_read_outline"] {
+            assert_eq!(
+                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[], &[]),
+                Decision::Allow
+            );
+        }
+    }
+
     #[test]
     fn web_tools_pass_only_in_comment_and_partner_sessions() {
         let args = json!({ "query": "rust lifetimes" });

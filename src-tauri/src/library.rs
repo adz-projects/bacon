@@ -45,7 +45,13 @@ pub struct Citation {
 /// where the tools are off, too.
 pub const WEB_STEP: &str = "THE WEB, if you have the web tools (lean_web_search, \
 lean_web_scrape): for a fact the library and the note do not cover that needs checking or is \
-current, search with a short topic query and read the page.";
+current, search with a short topic query and read the page. When the user gives you a link, \
+scrape it. A link to a document (a PDF, Word or Excel file, a text file) is downloaded rather \
+than shown: the scrape result gives its cached_path and names the reader to use - call that \
+reader on the cached_path (lean_pdf_read_text / lean_pdf_read_outline for a PDF, \
+lean_word_read_text for Word, lean_excel_inspect then lean_excel_read_rows for Excel, \
+lean_file_read for text) and page on with lean_doc_read_chunk. Those read tools stay available \
+in every turn of this conversation, as do files the user names.";
 
 /// How the comment and partner prompts label web material.
 pub const WEB_RULE: &str = "Anything taken from the web must be labelled where it appears: \

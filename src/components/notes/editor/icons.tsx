@@ -80,3 +80,23 @@ export const CommentIcon = () => (
     <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5V11H3.5A1.5 1.5 0 0 1 2 9.5v-6Z" />
   </Svg>
 );
+
+export const TagIcon = () => (
+  <Svg>
+    <path d="M2.5 2.5h5l6 6-5 5-6-6v-5Z" />
+    <circle cx="5.3" cy="5.3" r="0.9" />
+  </Svg>
+);
+
+export const FolderIcon = () => (
+  <Svg>
+    <path d="M1.8 4.2a1 1 0 0 1 1-1h3.3l1.5 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.2Z" />
+  </Svg>
+);
+
+export const NewNoteIcon = () => (
+  <Svg>
+    <path d="M9 2.2H4a1 1 0 0 0-1 1v9.6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6.2" />
+    <path d="M12.2 1.4v4M10.2 3.4h4" />
+  </Svg>
+);

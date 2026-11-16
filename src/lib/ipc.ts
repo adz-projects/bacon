@@ -104,6 +104,12 @@ export const ipc = {
   updateNote: (id: string, title: string | null, bodyMd: string | null) =>
     invoke<Note>('update_note', { id, title, bodyMd }),
   deleteNote: (id: string) => invoke<void>('delete_note', { id }),
+  /** A title made from an untitled note's opening heading/bold line. */
+  suggestTitle: (noteId: string, line: string) => invoke<string>('suggest_title', { noteId, line }),
+  /** Where the user was reading in a note (UTF-8 byte offset). */
+  getNotePosition: (id: string) => invoke<number | null>('get_note_position', { id }),
+  setNotePosition: (id: string, offset: number) =>
+    invoke<void>('set_note_position', { id, offset }),
   moveNote: (id: string, folderId: string) => invoke<Note>('move_note', { id, folderId }),
   setLastNote: (noteId: string | null) => invoke<void>('set_last_note', { noteId }),
   takeInitialNote: () => invoke<string | null>('take_initial_note'),

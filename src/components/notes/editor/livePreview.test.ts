@@ -119,3 +119,31 @@ describe('live preview: paragraph spacing', () => {
     expect(lines.flat()).not.toContain('cm-para-gap');
   });
 });
+
+describe('live preview: lists and hidden markup', () => {
+  it('* and - lists both get the bullet, on an indented, hanging line', () => {
+    for (const doc of ['- item', '* item']) {
+      const seen = decorations(doc, doc.length);
+      // The marker and its space are one replaced range (the bullet widget).
+      expect(seen.some((s) => s.text === doc.slice(0, 2) && s.className === undefined)).toBe(true);
+      expect(seen.find((s) => s.className?.includes('cm-list-line'))).toBeTruthy();
+      expect(seen.find((s) => s.className?.includes('cm-list-end'))).toBeTruthy();
+    }
+  });
+
+  it('an empty bullet started under a paragraph shows as a bullet, not a heading underline', () => {
+    const doc = 'Some text\n- ';
+    const seen = decorations(doc, doc.length);
+    expect(seen.some((s) => s.className?.includes('cm-list-line'))).toBe(true);
+    expect(seen.some((s) => s.className?.includes('cm-heading'))).toBe(false);
+  });
+
+  it('code fences never show, even with the caret on them', () => {
+    const doc = '```js\ncode\n```';
+    const hidden = decorations(doc, 2)
+      .filter((s) => s.className === undefined)
+      .map((s) => s.text);
+    expect(hidden).toContain('```');
+    expect(hidden).toContain('js');
+  });
+});

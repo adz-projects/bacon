@@ -140,8 +140,14 @@ export function applyStyleToLine(line: string, style: BlockStyle): string {
   }
 }
 
+/** Turn lines into a list, or back into plain lines when they all already are
+    one. Blank lines in a run are left alone — except when every line is
+    blank (a list started on an empty line), which then gets its marker. */
 export function toggleListPrefix(lines: string[], ordered: boolean): string[] {
   const re = ordered ? ORDERED_RE : BULLET_RE;
+  if (lines.every((l) => l.trim() === '')) {
+    return lines.map((_, i) => (ordered ? `${i + 1}. ` : '- '));
+  }
   const allOn = lines.every((l) => re.test(l) || l.trim() === '');
   let n = 0;
   return lines.map((l) => {
@@ -151,6 +157,35 @@ export function toggleListPrefix(lines: string[], ordered: boolean): string[] {
     n += 1;
     return ordered ? `${n}. ${bare}` : `- ${bare}`;
   });
+}
+
+/** Where the cursor goes after a line's block prefix changed from `before`
+    to `after`: the same distance from the end of the line (it stays on the
+    same word), and never inside the new prefix — so on an empty line it
+    lands after `# ` / `- `, where the typing belongs. */
+export function cursorAfterRestyle(before: string, after: string, column: number): number {
+  const fromEnd = Math.max(0, before.length - column);
+  const prefix = after.length - after.trimStart().length + blockPrefixLength(after.trimStart());
+  return Math.max(prefix, after.length - fromEnd);
+}
+
+function blockPrefixLength(line: string): number {
+  const m =
+    line.match(HEADING_RE) ??
+    line.match(QUOTE_RE) ??
+    line.match(BULLET_RE) ??
+    line.match(ORDERED_RE) ??
+    line.match(/^#{1,6}$|^[-*+>]$|^\d+\.$/);
+  return m ? m[0].length : 0;
+}
+
+/** `* ` or `+ ` typed at the start of a line becomes `- `, so every bulleted
+    list is written the same way the toolbar writes one. Returns the line's
+    new start, or null when `beforeCursor` (the line up to the cursor, the
+    space just typed not yet in it) is not a bare marker. */
+export function normalizeTypedBullet(beforeCursor: string): string | null {
+  const m = /^(\s*)[*+]$/.exec(beforeCursor);
+  return m ? `${m[1]}- ` : null;
 }
 
 export function toggleQuotePrefix(lines: string[]): string[] {

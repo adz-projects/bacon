@@ -819,10 +819,42 @@ button.tree-toggle:hover {
   cursor: text;
 }
 
-.cm-quote {
+.cm-editor .cm-line.cm-quote {
   border-left: 2px solid var(--border);
+  margin-left: 12px;
   padding-left: 0.9em;
   color: var(--text-muted);
+}
+
+/* List lines: indented 12px (plus a step per nesting level). The marker box
+   hangs in the padding, so wrapped lines line up with the text, not the
+   bullet. The decoration sets --list-depth and --marker-w per line. */
+.cm-editor .cm-line.cm-list-line {
+  padding-left: calc(12px + var(--list-depth, 0) * 1.5em + var(--marker-w, 1.25em));
+  text-indent: calc(-1 * var(--marker-w, 1.25em));
+}
+
+/* Room after a list's last line, before what follows it. */
+.cm-editor .cm-line.cm-list-end {
+  padding-bottom: 6px;
+}
+
+.cm-list-number {
+  display: inline-block;
+  width: var(--marker-w, 1.25em);
+  text-indent: 0;
+  color: var(--text-muted);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.cm-task {
+  margin: 0 0.4em 0 0;
+  vertical-align: middle;
+  text-indent: 0;
+}
+
+.cm-image-label {
+  font-style: italic;
 }
 
 .cm-hr {
@@ -836,8 +868,9 @@ button.tree-toggle:hover {
 .cm-bullet {
   color: var(--text-muted);
   display: inline-block;
-  width: 1em;
-  text-align: center;
+  width: var(--marker-w, 1.25em);
+  text-indent: 0;
+  text-align: left;
 }
 
 .cm-table-line {
@@ -2471,4 +2504,81 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Ask / folder chat question box: one line to start, growing as the question
+   wraps (GrowingTextarea), with the send button kept level with its last line. */
+.growing-textarea {
+  resize: none;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.ask-input,
+.chat-input {
+  align-items: flex-end;
+}
+
+/* The note header stays on one line: the title shrinks (ending in "…" is the
+   input's own scrolling), tags and folder are icons with hover text. */
+.editor-view > .note-header {
+  flex-wrap: nowrap;
+}
+
+.editor-view > .note-header .note-title-input {
+  min-width: 6rem;
+  text-overflow: ellipsis;
+}
+
+.editor-view > .note-header > * {
+  flex-shrink: 0;
+}
+
+.editor-view > .note-header > .note-title-input {
+  flex-shrink: 1;
+}
+
+.header-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.3rem 0.35rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.header-icon:hover,
+.header-icon:focus-within {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.header-icon.has-value {
+  color: var(--text);
+}
+
+.header-icon-count {
+  font-variant-numeric: lining-nums;
+}
+
+/* The folder select covers its icon, invisible: a click opens the list, and
+   it takes keyboard focus like any select. */
+.note-header .header-folder select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  padding: 0;
+}
+
+.header-folder:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }

@@ -15,6 +15,8 @@ import {
   insertBelow,
   replaceRange,
   toggleQuote,
+  wordProcessorTyping,
+  lineBreakPoint,
 } from './formatting';
 
 /** A real editor over `doc` with the selection `[from, to]`, parsed as the app parses it. */
@@ -23,7 +25,7 @@ function makeView(doc: string, from: number, to = from) {
     state: EditorState.create({
       doc,
       selection: { anchor: from, head: to },
-      extensions: [markdown({ base: markdownLanguage }), autolink],
+      extensions: [markdown({ base: markdownLanguage }), autolink, wordProcessorTyping],
     }),
     parent: document.body,
   });
@@ -200,6 +202,68 @@ describe('citing the selection', () => {
     expect(view.state.doc.toString()).toBe(
       `Smith, J. (2020). The Study of Things\n${entry}\nnext line`
     );
+    view.destroy();
+  });
+});
+
+describe('word-processor typing', () => {
+  /** Press Enter the way the keymap would: our handler, then a plain newline. */
+  function enter(view: EditorView) {
+    const sel = view.state.selection.main;
+    const end = lineBreakPoint(view.state, sel.head);
+    if (end !== null) view.dispatch({ selection: { anchor: end } });
+    const at = view.state.selection.main.head;
+    view.dispatch({ changes: { from: at, insert: '\n' }, selection: { anchor: at + 1 } });
+  }
+
+  it('Enter at the end of a bold line breaks after the closing **', () => {
+    const view = makeView('some **bold**', 11);
+    enter(view);
+    expect(view.state.doc.toString()).toBe('some **bold**\n');
+    view.destroy();
+  });
+
+  it('Enter at the end of a link label keeps the link whole', () => {
+    const view = makeView('[docs](https://x.com)', 5);
+    expect(lineBreakPoint(view.state, 5)).toBe(21);
+    view.destroy();
+  });
+
+  it('Ctrl+B with nothing selected bolds what is typed next, with no visible ****', () => {
+    const view = makeView('abc ', 4);
+    toggleMark(view, 'bold');
+    expect(view.state.doc.toString()).toBe('abc ');
+    expect(activeMarks(view.state).bold).toBe(true);
+    type(view, 'x');
+    type(view, 'y');
+    expect(view.state.doc.toString()).toBe('abc **xy**');
+    view.destroy();
+  });
+
+  it('Ctrl+B at the end of a bold run switches bold off for what follows', () => {
+    const view = makeView('**bold**', 6);
+    toggleMark(view, 'bold');
+    expect(activeMarks(view.state).bold).toBe(false);
+    type(view, 'x');
+    expect(view.state.doc.toString()).toBe('**bold**x');
+    view.destroy();
+  });
+
+  it('a space at the end of a bold run keeps it bold and unbroken', () => {
+    const view = makeView('**bold**', 6);
+    type(view, ' ');
+    expect(view.state.doc.toString()).toBe('**bold** ');
+    type(view, 't');
+    expect(view.state.doc.toString()).toBe('**bold t**');
+    type(view, 'o');
+    expect(view.state.doc.toString()).toBe('**bold to**');
+    view.destroy();
+  });
+
+  it('* then space at the start of a line becomes the same - bullet the toolbar makes', () => {
+    const view = makeView('*', 1);
+    type(view, ' ');
+    expect(view.state.doc.toString()).toBe('- ');
     view.destroy();
   });
 });

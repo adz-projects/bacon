@@ -255,3 +255,14 @@ pub async fn list_filing_log(
 pub async fn undo_filing(app: AppHandle, entry_id: String) -> Result<(), String> {
     filing::undo(&pool(&app)?, &entry_id).await
 }
+
+/// Where the user was reading in a note (UTF-8 byte offset), so it reopens there.
+#[tauri::command]
+pub async fn get_note_position(app: AppHandle, id: String) -> Result<Option<i64>, String> {
+    notes::get_position(&pool(&app)?, &id).await
+}
+
+#[tauri::command]
+pub async fn set_note_position(app: AppHandle, id: String, offset: i64) -> Result<(), String> {
+    notes::set_position(&pool(&app)?, &id, offset).await
+}

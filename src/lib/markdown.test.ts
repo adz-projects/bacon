@@ -4,6 +4,8 @@ import {
   stripBlockPrefix,
   styleAtLine,
   toggleListPrefix,
+  cursorAfterRestyle,
+  normalizeTypedBullet,
   wordCount,
 } from './markdown';
 
@@ -75,5 +77,27 @@ describe('wordCount', () => {
 
   it('ignores fenced code blocks', () => {
     expect(wordCount('one two\n```\nthree four five\n```\nsix')).toBe(3);
+  });
+});
+
+describe('starting a style on an empty line', () => {
+  it('a list on an empty line gets its marker', () => {
+    expect(toggleListPrefix([''], false)).toEqual(['- ']);
+    expect(toggleListPrefix([''], true)).toEqual(['1. ']);
+  });
+
+  it('puts the cursor after the new prefix, where the typing belongs', () => {
+    expect(cursorAfterRestyle('', '# ', 0)).toBe(2);
+    expect(cursorAfterRestyle('', '- ', 0)).toBe(2);
+    // On a line with text it stays on the same word.
+    expect(cursorAfterRestyle('hello', '## hello', 2)).toBe(5);
+    expect(cursorAfterRestyle('# hello', 'hello', 7)).toBe(5);
+  });
+
+  it('writes a typed * or + bullet as -', () => {
+    expect(normalizeTypedBullet('*')).toBe('- ');
+    expect(normalizeTypedBullet('  +')).toBe('  - ');
+    expect(normalizeTypedBullet('a *')).toBeNull();
+    expect(normalizeTypedBullet('**')).toBeNull();
   });
 });

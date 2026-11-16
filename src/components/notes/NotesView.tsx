@@ -2,11 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { extractHeadings, headingIndexAt, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
+import { openingTitleLine } from '@/lib/autoTitle';
+import { fromByteOffset, toByteOffset } from '@/lib/offsets';
 import { resolveBindings } from '@/lib/hotkeys';
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
-import type { ThreadView, Version } from '@/lib/types';
+import type { Folder, ThreadView, Version } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
@@ -14,6 +16,7 @@ import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
 import Toolbar from './editor/Toolbar';
+import { FolderIcon, NewNoteIcon, TagIcon } from './editor/icons';
 import { NO_MARKS, type CiteContext, type LinkContext, type MarkState } from './editor/formatting';
 import CiteDialog from './CiteDialog';
 import LinkDialog from './LinkDialog';
@@ -27,6 +30,19 @@ import NoteList from './NoteList';
 import DragGhost from './DragGhost';
 import SourceViewer from './SourceViewer';
 import ExportNoteDialog from './ExportNoteDialog';
+
+/** A folder's full path, for the folder icon's hover text. */
+function folderPath(folders: Folder[], id: string): string {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (let f = folders.find((x) => x.id === id); f && !seen.has(f.id);) {
+    seen.add(f.id);
+    names.unshift(f.name);
+    const parent = f.parent_id;
+    f = parent ? folders.find((x) => x.id === parent) : undefined;
+  }
+  return names.join(' / ') || 'Unknown';
+}
 
 const SAVE_DELAY_MS = 600;
 const IDLE_SNAPSHOT_MS = 30_000;
@@ -160,6 +176,7 @@ function NoteEditorView() {
   const moveCurrent = useNotesStore((s) => s.moveCurrent);
   const deleteCurrent = useNotesStore((s) => s.deleteCurrent);
   const openSource = useNotesStore((s) => s.openSource);
+  const createNote = useNotesStore((s) => s.createNote);
   const pendingInsert = useNotesStore((s) => s.pendingInsert);
   const pendingReveal = useNotesStore((s) => s.pendingReveal);
 
@@ -374,6 +391,64 @@ function NoteEditorView() {
     return () => clearTimeout(timer);
   }, [title, body, snapshotIfDirty, note.id]);
 
+  // An untitled note that opens with a heading or a bold line takes it as its
+  // title once the writer moves past it (a long one is shortened by the
+  // model). Asked once per opening; a title the user typed always stands.
+  const titleAsked = useRef(false);
+  useEffect(() => {
+    if (titleAsked.current || title.trim() !== '') return;
+    const opening = openingTitleLine(body);
+    if (!opening?.complete) return;
+    titleAsked.current = true;
+    void ipc
+      .suggestTitle(note.id, opening.line)
+      .then((suggested) => {
+        if (latest.current.title.trim() === '' && suggested.trim()) setTitle(suggested.trim());
+      })
+      .catch(() => {
+        titleAsked.current = false;
+      });
+  }, [title, body, note.id]);
+
+  // Reopen a note where the user left off: at the start of the section they
+  // were reading (or the exact place, in a note without headings). Not when
+  // the note was opened to show a citation — that scrolls to the cited text.
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .getNotePosition(note.id)
+      .then((byte) => {
+        if (cancelled || byte === null || byte <= 0) return;
+        if (useNotesStore.getState().pendingReveal?.noteId === note.id) return;
+        const text = latest.current.body;
+        const pos = fromByteOffset(text, byte);
+        const hs = extractHeadings(text);
+        const index = headingIndexAt(hs, pos);
+        const target = hs.length === 0 ? pos : index >= 0 ? hs[index].from : 0;
+        if (target > 0) requestAnimationFrame(() => controllerRef.current?.scrollToPos(target));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [note.id]);
+
+  // Remember where the user is reading, a moment after the scrolling stops.
+  const restoredTop = useRef(true);
+  useEffect(() => {
+    if (restoredTop.current) {
+      restoredTop.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const text = latest.current.body;
+      void ipc
+        .setNotePosition(note.id, toByteOffset(text, Math.min(topPos, text.length)))
+        .catch(() => {});
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [topPos, note.id]);
+
   useEffect(() => {
     if (!useNotesStore.getState().dirty) {
       setTitle(note.title);
@@ -420,6 +495,18 @@ function NoteEditorView() {
     if (ctx) setCiteContext(ctx);
   };
 
+  // A new note from inside this one: this note is saved and closed, the new
+  // one opens in the same folder, carrying the selected text if there is any.
+  const startNewNote = async () => {
+    const carried = controllerRef.current?.getSelection()?.text ?? '';
+    const folder = note.folder_id === TO_BE_FILED ? null : note.folder_id;
+    try {
+      await createNote(folder, carried);
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
   const startComment = async () => {
     if (note.folder_id === VAULT) {
       useToastStore
@@ -457,31 +544,59 @@ function NoteEditorView() {
           placeholder="Untitled"
           aria-label="Note title"
         />
-        {currentTags.map((tag) => (
-          <span key={tag.id} className="tag-chip">
-            {tag.name}
-          </span>
-        ))}
+        {/* Tags and folder are small icons; hovering says what they are.
+            The folder icon is the folder <select> itself (transparent over
+            the icon), so moving the note stays one keyboard-operable control. */}
         {note.folder_id !== VAULT && (
-          <button className="icon-btn" onClick={() => setTagsOpen(true)}>
-            Tags
+          <button
+            className={`header-icon${currentTags.length > 0 ? ' has-value' : ''}`}
+            onClick={() => setTagsOpen(true)}
+            title={
+              currentTags.length > 0
+                ? `Tags: ${currentTags.map((t) => t.name).join(', ')}`
+                : 'No tags — click to add'
+            }
+            aria-label={
+              currentTags.length > 0
+                ? `Tags: ${currentTags.map((t) => t.name).join(', ')}. Edit tags`
+                : 'Add tags'
+            }
+          >
+            <TagIcon />
+            {currentTags.length > 0 && (
+              <span className="header-icon-count">{currentTags.length}</span>
+            )}
           </button>
         )}
-        <select
-          value={note.folder_id}
-          onChange={(e) =>
-            void moveCurrent(e.target.value).catch((err) =>
-              useToastStore.getState().show(String(err), 'warn')
-            )
-          }
-          aria-label="Move note to folder"
+        <span
+          className="header-icon header-folder"
+          title={`Folder: ${folderPath(folders, note.folder_id)}`}
         >
-          {folders.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}
-            </option>
-          ))}
-        </select>
+          <FolderIcon />
+          <select
+            value={note.folder_id}
+            onChange={(e) =>
+              void moveCurrent(e.target.value).catch((err) =>
+                useToastStore.getState().show(String(err), 'warn')
+              )
+            }
+            aria-label={`Folder: ${folderPath(folders, note.folder_id)}. Move note to folder`}
+          >
+            {folders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </span>
+        <button
+          className="header-icon"
+          onClick={() => void startNewNote()}
+          title="New note (selected text is copied into it)"
+          aria-label="New note"
+        >
+          <NewNoteIcon />
+        </button>
         {note.folder_id !== VAULT && (
           // Opens the panel — comments and the writing partner — including
           // when every comment is resolved (there is no highlight left to

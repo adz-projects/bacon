@@ -8,6 +8,8 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import type { Range } from '@codemirror/state';
+
+type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>;
 import { hrefFor } from '@/lib/linkify';
 
 interface Pending {
@@ -47,6 +49,77 @@ class BulletWidget extends WidgetType {
   }
 }
 
+/// An ordered list's number, as a fixed-width box so every item's text
+/// starts at the same place (and wrapped lines line up under it).
+class NumberWidget extends WidgetType {
+  constructor(readonly label: string) {
+    super();
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-list-number';
+    span.textContent = this.label;
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  eq(other: NumberWidget): boolean {
+    return other.label === this.label;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/// A GFM task box (`[ ]` / `[x]`): a real checkbox, toggled by a click.
+class TaskWidget extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly at: number
+  ) {
+    super();
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'cm-task';
+    box.checked = this.checked;
+    box.disabled = !view.state.facet(EditorView.editable);
+    box.addEventListener('mousedown', (e) => e.preventDefault());
+    box.addEventListener('click', (e) => {
+      e.preventDefault();
+      view.dispatch({
+        changes: { from: this.at + 1, to: this.at + 2, insert: this.checked ? ' ' : 'x' },
+        userEvent: 'input.format',
+      });
+    });
+    return box;
+  }
+
+  eq(other: TaskWidget): boolean {
+    return other.checked === this.checked && other.at === this.at;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+/** Widths (em) of the list marker boxes: the text's hanging indent. */
+const BULLET_WIDTH = 1.25;
+function numberWidth(label: string): number {
+  return Math.max(BULLET_WIDTH, 0.55 * label.length + 0.5);
+}
+
+/** A line made only of a list marker (`- `) that the parser did not take as
+    a list: an empty item right under a paragraph (a `-` there underlines the
+    paragraph as a heading, a `*` continues it). It is shown as the bullet it
+    is about to be. */
+const LONE_BULLET = /^(\s*)([-*+])(\s+)$/;
+
 /** The hover hint for a link: where it goes, and how to follow it. */
 function linkTitle(href: string): string {
   return href.startsWith('bacon-source:') ? 'Open source' : `${href} (Ctrl+click to open)`;
@@ -56,12 +129,19 @@ function build(view: EditorView): DecorationSet {
   const { state } = view;
   const doc = state.doc;
   const head = state.selection.main.head;
-  const cursorLine = doc.lineAt(head).number;
   // In a read-only viewer there is no editing cursor, so every marker is
   // hidden and the content reads as formatted text.
   const readOnly = !view.state.facet(EditorView.editable);
   const ranges: Pending[] = [];
   const lineClasses = new Map<number, Set<string>>();
+
+  // Lines inside a list: their nesting depth and the width of their item's
+  // marker, so wrapped text hangs under the text and not under the bullet.
+  const listLines = new Map<number, { depth: number; marker: number }>();
+  const setListLine = (n: number, depth: number, marker: number) => {
+    const cur = listLines.get(n);
+    if (!cur || cur.depth <= depth) listLines.set(n, { depth, marker });
+  };
 
   const addLineClass = (from: number, to: number, cls: string) => {
     const first = doc.lineAt(from).number;
@@ -79,14 +159,6 @@ function build(view: EditorView): DecorationSet {
   // inside the marker itself (e.g. after deleting the space that follows it).
   const hide = (from: number, to: number) => {
     if (to > from && (readOnly || !(head > from && head < to))) {
-      ranges.push({ from, to, deco: Decoration.replace({}) });
-    }
-  };
-
-  // A code fence is a whole line of its own; it shows while the caret is on
-  // it so its language can be edited (nothing else on the line moves).
-  const hideUnlessOnLine = (from: number, to: number) => {
-    if (to > from && (readOnly || doc.lineAt(from).number !== cursorLine)) {
       ranges.push({ from, to, deco: Decoration.replace({}) });
     }
   };
@@ -109,6 +181,15 @@ function build(view: EditorView): DecorationSet {
           const level = Number(name.slice(-1));
           addLineClass(node.from, node.to, `cm-heading cm-heading${level}`);
         } else if (name === 'HeaderMark') {
+          // A single `-` under a paragraph is a list being started, not a
+          // heading underline: it is drawn as a bullet below, never hidden.
+          const parent = node.node.parent?.name ?? '';
+          if (
+            parent.startsWith('SetextHeading') &&
+            /^\s*[-*+]\s*$/.test(doc.lineAt(node.from).text)
+          ) {
+            return;
+          }
           // The # and the space after it, so the heading text does not start
           // indented.
           const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
@@ -134,8 +215,21 @@ function build(view: EditorView): DecorationSet {
             deco: Decoration.mark({ class: 'cm-inline-code' }),
           });
         } else if (name === 'CodeMark') {
-          if (node.node.parent?.name === 'FencedCode') hideUnlessOnLine(node.from, node.to);
-          else hideAlways(node.from, node.to);
+          // Inline backticks and code fences alike: the code styling is the
+          // signal, the markup never shows.
+          hideAlways(node.from, node.to);
+        } else if (name === 'CodeInfo') {
+          hideAlways(node.from, node.to);
+        } else if (name === 'Escape') {
+          // `\*`: the backslash that keeps a character literal.
+          hideAlways(node.from, node.from + 1);
+        } else if (name === 'TaskMarker') {
+          const checked = /x/i.test(doc.sliceString(node.from, node.to));
+          ranges.push({
+            from: node.from,
+            to: node.to,
+            deco: Decoration.replace({ widget: new TaskWidget(checked, node.from) }),
+          });
         } else if (name === 'Paragraph' && node.node.parent?.name === 'Document') {
           // Lines split by a single line break (no blank line between) get
           // paragraph spacing, so text typed with one Enter reads as separate
@@ -152,22 +246,49 @@ function build(view: EditorView): DecorationSet {
           addLineClass(node.from, node.to, 'cm-quote');
         } else if (name === 'QuoteMark') {
           hide(node.from, node.to);
-        } else if (name === 'ListMark') {
-          const parent = node.node.parent;
-          const isBullet = parent?.name === 'BulletList';
-          if (isBullet) {
-            ranges.push({
-              from: node.from,
-              to: node.to,
-              deco: Decoration.replace({ widget: new BulletWidget() }),
-            });
-          } else {
-            ranges.push({
-              from: node.from,
-              to: node.to,
-              deco: Decoration.mark({ class: 'cm-list-marker' }),
-            });
+        } else if (name === 'BulletList' || name === 'OrderedList') {
+          // Room after a list's last line, before whatever follows it.
+          if (node.node.parent?.name !== 'ListItem') {
+            const last = doc.lineAt(Math.max(node.from, node.to - 1));
+            addLineClass(last.from, last.to, 'cm-list-end');
           }
+        } else if (name === 'ListItem') {
+          const item = node.node;
+          const mark = item.firstChild;
+          if (!mark || mark.name !== 'ListMark') return;
+          let depth = 0;
+          for (let p = item.parent; p; p = p.parent) {
+            if (p.name === 'BulletList' || p.name === 'OrderedList') depth += 1;
+          }
+          const ordered = item.parent?.name === 'OrderedList';
+          // Every number in a list gets the box of its widest one, so the
+          // items' text lines up.
+          let width = BULLET_WIDTH;
+          if (ordered && item.parent) {
+            for (let c = item.parent.firstChild; c; c = c.nextSibling) {
+              const m = c.firstChild;
+              if (m?.name === 'ListMark') {
+                width = Math.max(width, numberWidth(doc.sliceString(m.from, m.to)));
+              }
+            }
+          }
+          const markLine = doc.lineAt(mark.from);
+          const lastLine = doc.lineAt(Math.max(mark.from, item.to - 1));
+          for (let n = markLine.number; n <= lastLine.number; n++) {
+            const line = doc.line(n);
+            setListLine(n, depth, width);
+            // Indentation in the text is replaced by the line's own padding.
+            const lead = line.text.length - line.text.trimStart().length;
+            const leadEnd =
+              n === markLine.number ? Math.min(line.from + lead, mark.from) : line.from + lead;
+            if (leadEnd > line.from) hideAlways(line.from, leadEnd);
+          }
+          // The marker and the space after it become one fixed-width box.
+          const end = doc.sliceString(mark.to, mark.to + 1) === ' ' ? mark.to + 1 : mark.to;
+          const widget = ordered
+            ? new NumberWidget(doc.sliceString(mark.from, mark.to))
+            : new BulletWidget();
+          ranges.push({ from: mark.from, to: end, deco: Decoration.replace({ widget }) });
         } else if (name === 'HorizontalRule') {
           addLineClass(node.from, node.to, 'cm-hr');
           hide(node.from, node.to);
@@ -179,7 +300,7 @@ function build(view: EditorView): DecorationSet {
           });
         } else if (name === 'StrikethroughMark') {
           hideAlways(node.from, node.to);
-        } else if (name === 'Link') {
+        } else if (name === 'Link' || name === 'Image') {
           // [label](target): the label shows as a link and the brackets and
           // target stay hidden, even with the caret in the label (showing them
           // made the line jump). The link dialog edits the target.
@@ -198,13 +319,16 @@ function build(view: EditorView): DecorationSet {
               from: open.to,
               to: close.from,
               deco: Decoration.mark({
-                class: 'cm-link-label',
+                class: name === 'Image' ? 'cm-link-label cm-image-label' : 'cm-link-label',
                 attributes: { 'data-href': target, title: linkTitle(target) },
               }),
             });
             hideAlways(open.from, open.to);
             hideAlways(close.from, node.to);
           }
+        } else if (name === 'LinkMark' && node.node.parent?.name === 'Autolink') {
+          // The < > around an autolink.
+          hideAlways(node.from, node.to);
         } else if (name === 'URL') {
           // A bare address or email, or the target of an <autolink>: a link too.
           const parent = node.node.parent?.name;
@@ -229,12 +353,56 @@ function build(view: EditorView): DecorationSet {
     });
   }
 
+  // `- ` alone on a line the parser did not make a list (see LONE_BULLET).
+  for (const { from, to } of view.visibleRanges) {
+    const last = doc.lineAt(to).number;
+    for (let n = doc.lineAt(from).number; n <= last; n++) {
+      const line = doc.line(n);
+      const m = LONE_BULLET.exec(line.text);
+      if (!m || listLines.has(n)) continue;
+      let inCode = false;
+      for (
+        let p: SyntaxNode | null = syntaxTree(state).resolveInner(line.from + m[1].length, 1);
+        p;
+        p = p.parent
+      ) {
+        if (p.name === 'FencedCode' || p.name === 'CodeBlock' || p.name === 'Table') inCode = true;
+      }
+      if (inCode) continue;
+      setListLine(n, 1, BULLET_WIDTH);
+      addLineClass(line.from, line.to, 'cm-list-end');
+      if (m[1].length > 0) hideAlways(line.from, line.from + m[1].length);
+      const start = line.from + m[1].length;
+      ranges.push({
+        from: start,
+        to: start + 2,
+        deco: Decoration.replace({ widget: new BulletWidget() }),
+      });
+    }
+  }
+
+  for (const lineNumber of listLines.keys()) {
+    const classes = lineClasses.get(lineNumber) ?? new Set<string>();
+    classes.add('cm-list-line');
+    lineClasses.set(lineNumber, classes);
+  }
+
   for (const [lineNumber, classes] of lineClasses) {
     const line = doc.line(lineNumber);
+    const list = listLines.get(lineNumber);
     ranges.push({
       from: line.from,
       to: line.from,
-      deco: Decoration.line({ class: [...classes].join(' ') }),
+      deco: Decoration.line({
+        class: [...classes].join(' '),
+        ...(list
+          ? {
+              attributes: {
+                style: `--list-depth: ${list.depth - 1}; --marker-w: ${list.marker}em`,
+              },
+            }
+          : {}),
+      }),
     });
   }
 

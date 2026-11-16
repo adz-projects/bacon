@@ -359,9 +359,42 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM app_state WHERE key = ?")
+        .bind(position_key(id))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     // Deleting a note can orphan its tags; tags exist only to label notes.
     super::tags::prune_orphans(pool).await?;
     Ok(())
+}
+
+/// Where the user was reading in a note (a UTF-8 byte offset of the text at
+/// the top of the page), so it opens there again. UI state only.
+fn position_key(note_id: &str) -> String {
+    format!("note_pos:{note_id}")
+}
+
+pub async fn set_position(pool: &SqlitePool, note_id: &str, offset: i64) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO app_state (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(position_key(note_id))
+    .bind(offset.max(0).to_string())
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn get_position(pool: &SqlitePool, note_id: &str) -> Result<Option<i64>, String> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM app_state WHERE key = ?")
+        .bind(position_key(note_id))
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(value.and_then(|v| v.parse().ok()))
 }
 
 const LAST_NOTE_KEY: &str = "last_note_id";
@@ -407,6 +440,18 @@ pub async fn get_last_note_id(pool: &SqlitePool) -> Result<Option<String>, Strin
 mod tests {
     use super::*;
     use crate::db::{folders, test_pool, versions};
+
+    #[tokio::test]
+    async fn a_reading_position_is_kept_and_goes_with_the_note() {
+        let pool = test_pool().await;
+        let note = create_note(&pool, None, "Long").await.unwrap();
+        assert_eq!(get_position(&pool, &note.id).await.unwrap(), None);
+        set_position(&pool, &note.id, 120).await.unwrap();
+        set_position(&pool, &note.id, 340).await.unwrap();
+        assert_eq!(get_position(&pool, &note.id).await.unwrap(), Some(340));
+        delete(&pool, &note.id).await.unwrap();
+        assert_eq!(get_position(&pool, &note.id).await.unwrap(), None);
+    }
 
     #[tokio::test]
     async fn a_new_note_defaults_to_to_be_filed() {

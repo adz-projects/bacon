@@ -16,7 +16,12 @@ import {
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { ipc } from '@/lib/ipc';
-import { toggleInline, type InlineMark } from '@/lib/markdown';
+import {
+  INLINE_MARKERS,
+  normalizeTypedBullet,
+  toggleInline,
+  type InlineMark,
+} from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
 import type { HotkeyId } from '@/lib/hotkeys';
@@ -58,10 +63,10 @@ function ancestorNames(state: EditorState, pos: number, side: -1 | 1): Set<strin
   return names;
 }
 
-/** Which formats the selection (or the cursor) is inside. A format counts
-    only if both ends are inside it, so typing at its very edge reads as
-    outside, matching where the text would land. */
-export function activeMarks(state: EditorState): MarkState {
+/** Which formats the selection (or the cursor) is inside, as written in the
+    text. A format counts only if both ends are inside it, so typing at its
+    very edge reads as outside, matching where the text would land. */
+function writtenMarks(state: EditorState): MarkState {
   const { from, to, empty, head } = state.selection.main;
   const a = ancestorNames(state, empty ? head : from, 1);
   const b = ancestorNames(state, empty ? head : to, -1);
@@ -72,7 +77,246 @@ export function activeMarks(state: EditorState): MarkState {
   return out;
 }
 
+/** The formats in effect at the cursor: what the text says, overridden by a
+    format switched on or off for the next thing typed (see `pendingField`). */
+export function activeMarks(state: EditorState): MarkState {
+  const out = writtenMarks(state);
+  const pending = state.field(pendingField, false) ?? {};
+  for (const mark of Object.keys(pending) as InlineMark[]) {
+    out[mark] = pending[mark]!;
+  }
+  return out;
+}
+
+// ------------------------------------------------- word-processor typing
+//
+// Formatting behaves as in a word processor, never by showing markup:
+// Ctrl+B with nothing selected switches bold on (or off) for what is typed
+// next; Enter at the end of a bold line puts the line break after the
+// closing `**`; a space typed at the end of a bold run stays bold without
+// breaking it.
+
+type PendingMarks = Partial<Record<InlineMark, boolean>>;
+
+const setPending = StateEffect.define<PendingMarks>();
+
+/** Formats switched on (true) or off (false) for the next text typed at the
+    cursor. Forgotten as soon as the cursor moves or the text changes some
+    other way. */
+const pendingField = StateField.define<PendingMarks>({
+  create: () => ({}),
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setPending)) return effect.value;
+    return tr.docChanged || tr.selection ? {} : value;
+  },
+});
+
+const WORD = /[\p{L}\p{N}_]/u;
+
+/** The `mark` node around `pos` (strictly containing it or touching its
+    content), if any. */
+function markNodeAt(state: EditorState, pos: number, mark: InlineMark): SyntaxNode | null {
+  for (const side of [-1, 1] as const) {
+    for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); n; n = n.parent) {
+      if (n.name === NODE_FOR_MARK[mark] && n.from < pos && n.to > pos) return n;
+    }
+  }
+  return null;
+}
+
+const EMPHASIS_MARKS: InlineMark[] = ['bold', 'italic', 'strike'];
+
+/** Syntax that is never shown, at the end of a line: closing emphasis
+    markers, a link's `](target)`. */
+const HIDDEN_TAIL = new Set([
+  'EmphasisMark',
+  'StrikethroughMark',
+  'CodeMark',
+  'LinkMark',
+  'URL',
+  'LinkTitle',
+]);
+
+/** Where Enter should really break the line when the cursor is at `pos`:
+    past any hidden markup that ends the line (so `**bold|**` breaks after
+    the `**`), or null to break at `pos` itself. */
+export function lineBreakPoint(state: EditorState, pos: number): number | null {
+  const line = state.doc.lineAt(pos);
+  if (pos >= line.to) return null;
+  ensureSyntaxTree(state, line.to, 50);
+  let p = pos;
+  while (p < line.to) {
+    const node = syntaxTree(state).resolveInner(p, 1);
+    if (!HIDDEN_TAIL.has(node.name) || node.from > p || node.to <= p) return null;
+    p = node.to;
+  }
+  return line.to;
+}
+
+function insertPending(view: EditorView, from: number, text: string, pending: PendingMarks) {
+  const state = view.state;
+  const ons = EMPHASIS_MARKS.concat('code').filter((m) => pending[m] === true);
+  const off = (Object.keys(pending) as InlineMark[]).find((m) => pending[m] === false);
+
+  // Spaces cannot open or close a format: type them plainly and keep waiting.
+  if (/^\s+$/.test(text)) {
+    view.dispatch({
+      changes: { from, insert: text },
+      selection: EditorSelection.cursor(from + text.length),
+      effects: setPending.of(pending),
+      userEvent: 'input.type',
+    });
+    return;
+  }
+
+  let at = from;
+  let before = '';
+  let after = '';
+  if (off) {
+    const node = markNodeAt(state, from, off);
+    const m = INLINE_MARKERS[off];
+    if (node && from >= node.to - m.length) at = node.to;
+    else if (node && from <= node.from + m.length) at = node.from;
+    else if (node) {
+      // In the middle of the run: close it here, reopen it after.
+      before = m;
+      after = m;
+    }
+  }
+
+  const changes: { from: number; to?: number; insert: string }[] = [];
+
+  // Typing on after a space at the end of a run (`**bold** |`): carry the run
+  // on over the space instead of starting a new one.
+  if (ons.length === 1 && !before) {
+    const m = INLINE_MARKERS[ons[0]];
+    const ws = /\s+$/.exec(state.sliceDoc(state.doc.lineAt(at).from, at))?.[0] ?? '';
+    const close = at - ws.length - m.length;
+    const node = ws && close >= 0 ? markNodeAt(state, close + 1, ons[0]) : null;
+    if (node && node.to === at - ws.length) {
+      changes.push({ from: close, to: close + m.length, insert: '' });
+      changes.push({ from: at, insert: text + m });
+      view.dispatch({
+        changes,
+        selection: EditorSelection.cursor(at - m.length + text.length),
+        userEvent: 'input.type',
+      });
+      return;
+    }
+  }
+  const opens = ons.map((m) => INLINE_MARKERS[m]).join('');
+  const closes = [...ons]
+    .reverse()
+    .map((m) => INLINE_MARKERS[m])
+    .join('');
+  const insert = before + opens + text + closes + after;
+  const cursorShift = before.length + opens.length + text.length;
+  view.dispatch({
+    changes: { from: at, insert },
+    selection: EditorSelection.cursor(at + cursorShift),
+    userEvent: 'input.type',
+  });
+}
+
+export const wordProcessorTyping: Extension = [
+  pendingField,
+  EditorView.inputHandler.of((view, from, to, text) => {
+    if (from !== to) return false;
+    const state = view.state;
+    const pending = state.field(pendingField, false) ?? {};
+    if (Object.keys(pending).length > 0) {
+      insertPending(view, from, text, pending);
+      return true;
+    }
+    if (text === ' ') {
+      // `* ` / `+ ` at the start of a line: the same `- ` bullet the toolbar makes.
+      const line = state.doc.lineAt(from);
+      const bullet = normalizeTypedBullet(state.sliceDoc(line.from, from));
+      if (bullet && isPlainText(state, line.from)) {
+        view.dispatch({
+          changes: { from: line.from, to: from, insert: bullet },
+          selection: EditorSelection.cursor(line.from + bullet.length),
+          userEvent: 'input.type',
+        });
+        return true;
+      }
+    }
+    if (/^\s+$/.test(text)) {
+      // A space at the end of a bold (italic, struck) run would break it:
+      // put it after the closing marker and keep the format on for the next
+      // word, which then joins the run (see insertPending).
+      for (const mark of EMPHASIS_MARKS) {
+        const node = markNodeAt(state, from, mark);
+        const m = INLINE_MARKERS[mark];
+        if (node && from === node.to - m.length && state.sliceDoc(from, node.to) === m) {
+          view.dispatch({
+            changes: { from: node.to, insert: text },
+            selection: EditorSelection.cursor(node.to + text.length),
+            effects: setPending.of({ [mark]: true }),
+            userEvent: 'input.type',
+          });
+          return true;
+        }
+      }
+    }
+    return false;
+  }),
+  Prec.highest(
+    keymap.of([
+      {
+        key: 'Enter',
+        run: (view) => {
+          const sel = view.state.selection.main;
+          if (!sel.empty) return false;
+          const end = lineBreakPoint(view.state, sel.head);
+          if (end !== null) {
+            view.dispatch({ selection: EditorSelection.cursor(end) });
+            return false;
+          }
+          // Inside a bold (etc.) run: close it before the break and reopen it
+          // after, so both halves stay formatted and no markup shows.
+          let closes = '';
+          let opens = '';
+          for (const mark of EMPHASIS_MARKS) {
+            const node = markNodeAt(view.state, sel.head, mark);
+            const m = INLINE_MARKERS[mark];
+            if (node && sel.head > node.from + m.length && sel.head < node.to - m.length) {
+              closes = closes + m;
+              opens = m + opens;
+            }
+          }
+          if (closes) {
+            view.dispatch({
+              changes: { from: sel.head, insert: closes + opens },
+              selection: EditorSelection.cursor(sel.head + closes.length),
+              userEvent: 'input.type',
+            });
+          }
+          return false;
+        },
+      },
+    ])
+  ),
+];
+
 export function toggleMark(view: EditorView, mark: InlineMark): void {
+  const sel = view.state.selection.main;
+  if (sel.empty) {
+    const h = sel.head;
+    const inWord =
+      WORD.test(view.state.sliceDoc(h - 1, h)) && WORD.test(view.state.sliceDoc(h, h + 1));
+    if (!inWord) {
+      // Nothing to format yet: the format is switched for what comes next.
+      const pending = { ...(view.state.field(pendingField, false) ?? {}) };
+      const written = writtenMarks(view.state)[mark];
+      const next = !(pending[mark] ?? written);
+      if (next === written) delete pending[mark];
+      else pending[mark] = next;
+      view.dispatch({ effects: setPending.of(pending) });
+      view.focus();
+      return;
+    }
+  }
   const { from, to } = view.state.selection.main;
   const edit = toggleInline(view.state.doc.toString(), from, to, mark);
   const changes = view.state.changes(edit.changes);
@@ -91,6 +335,18 @@ export function toggleQuote(view: EditorView): void {
   const last = doc.lineAt(to).number;
   const lines: string[] = [];
   for (let n = first; n <= last; n++) lines.push(doc.line(n).text);
+  if (lines.every((l) => l.trim() === '')) {
+    // Starting a quote on an empty line: the typing goes after the marker.
+    const start = doc.line(first).from;
+    const insert = lines.map(() => '> ').join('\n');
+    view.dispatch({
+      changes: { from: start, to: doc.line(last).to, insert },
+      selection: EditorSelection.cursor(start + 2),
+      userEvent: 'input.format',
+    });
+    view.focus();
+    return;
+  }
   const allQuoted = lines.every((l) => /^>\s?/.test(l) || l.trim() === '');
   const out = lines.map((l) => {
     if (l.trim() === '') return l;

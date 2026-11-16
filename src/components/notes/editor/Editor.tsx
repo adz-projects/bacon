@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
-import { Compartment, EditorState, type Text } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, type Text } from '@codemirror/state';
 import { EditorView, keymap, drawSelection, dropCursor } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   applyStyleToLine,
+  cursorAfterRestyle,
   fenceBlockAt,
   styleAtLineOf,
   unfenceChanges,
@@ -38,6 +39,7 @@ import {
   toggleQuote,
   type LinkContext,
   type MarkState,
+  wordProcessorTyping,
 } from './formatting';
 import {
   commentAnchors,
@@ -68,6 +70,8 @@ export interface EditorController {
   threadTop: (id: string) => number | null;
   /** Scroll to a position and put the cursor there (jumping to a section). */
   jumpTo: (offset: number) => void;
+  /** Scroll a position to the top of the page, leaving the cursor alone. */
+  scrollToPos: (offset: number) => void;
   /** Inline formats: bold, italic, strikethrough, code. */
   toggleMark: (mark: InlineMark) => void;
   toggleQuote: () => void;
@@ -108,6 +112,32 @@ interface EditorProps {
   onThreadClick?: (threadId: string) => void;
   /** Previous revision body to compare against in Diff mode (null = off). */
   diffAgainst?: string | null;
+}
+
+/** Replace lines `first`..`last` (1-based) with `next`. A plain cursor stays
+    on the same word of its line, and on an empty line it lands after the new
+    `# ` / `- ` so what is typed next gets the style. A selection keeps
+    covering the restyled lines. */
+function restyleLines(view: EditorView, first: number, last: number, next: string[]): void {
+  const doc = view.state.doc;
+  const from = doc.line(first).from;
+  const to = doc.line(last).to;
+  const insert = next.join('\n');
+  const sel = view.state.selection.main;
+  if (sel.empty) {
+    const line = doc.lineAt(sel.head);
+    const index = line.number - first;
+    let start = from;
+    for (let i = 0; i < index; i++) start += next[i].length + 1;
+    const column = cursorAfterRestyle(line.text, next[index], sel.head - line.from);
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.cursor(start + column),
+      userEvent: 'input.format',
+    });
+  } else {
+    view.dispatch({ changes: { from, to, insert }, userEvent: 'input.format' });
+  }
 }
 
 /** The block style at a 0-based line, reading only the lines up to it. */
@@ -245,6 +275,7 @@ export default function Editor({
           livePreview,
           tableCompartment.current.of(diffAgainst !== null ? [] : tableEditing),
           autolink,
+          wordProcessorTyping,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           selectionBubble(
             {
@@ -265,7 +296,7 @@ export default function Editor({
             if (update.docChanged) {
               callbacks.current.onBodyChange(update.state.doc.toString());
             }
-            if (update.selectionSet || update.docChanged) {
+            if (update.selectionSet || update.docChanged || update.transactions.length > 0) {
               reportStyle(update.view);
               reportMarks(update.view);
             }
@@ -299,6 +330,10 @@ export default function Editor({
           effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 24 }),
         });
         view.focus();
+      },
+      scrollToPos: (offset: number) => {
+        const at = Math.min(offset, view.state.doc.length);
+        view.dispatch({ effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 24 }) });
       },
       toggleMark: (mark) => toggleMark(view, mark),
       toggleQuote: () => toggleQuote(view),
@@ -379,10 +414,12 @@ export default function Editor({
             });
           }
         } else {
-          const from = view.state.doc.line(first).from;
-          const to = view.state.doc.line(last).to;
-          const replaced = lines.map((l) => applyStyleToLine(l, style)).join('\n');
-          view.dispatch({ changes: { from, to, insert: replaced } });
+          restyleLines(
+            view,
+            first,
+            last,
+            lines.map((l) => applyStyleToLine(l, style))
+          );
         }
         view.focus();
       },
@@ -391,11 +428,7 @@ export default function Editor({
       },
       toggleList: (ordered) => {
         const { first, last, lines } = selectedLines(view);
-        const from = view.state.doc.line(first).from;
-        const to = view.state.doc.line(last).to;
-        view.dispatch({
-          changes: { from, to, insert: toggleListPrefix(lines, ordered).join('\n') },
-        });
+        restyleLines(view, first, last, toggleListPrefix(lines, ordered));
         view.focus();
       },
     };

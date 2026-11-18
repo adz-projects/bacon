@@ -97,6 +97,7 @@ describe('starting a style on an empty line', () => {
   it('writes a typed * or + bullet as -', () => {
     expect(normalizeTypedBullet('*')).toBe('- ');
     expect(normalizeTypedBullet('  +')).toBe('  - ');
+    expect(normalizeTypedBullet('-')).toBe('- ');
     expect(normalizeTypedBullet('a *')).toBeNull();
     expect(normalizeTypedBullet('**')).toBeNull();
   });

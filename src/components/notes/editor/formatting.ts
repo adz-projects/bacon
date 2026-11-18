@@ -15,6 +15,7 @@ import {
 } from '@codemirror/state';
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { isolateHistory } from '@codemirror/commands';
 import { ipc } from '@/lib/ipc';
 import {
   INLINE_MARKERS,
@@ -228,14 +229,40 @@ export const wordProcessorTyping: Extension = [
       insertPending(view, from, text, pending);
       return true;
     }
+    const line = state.doc.lineAt(from);
+    const before = state.sliceDoc(line.from, from);
     if (text === ' ') {
-      // `* ` / `+ ` at the start of a line: the same `- ` bullet the toolbar makes.
-      const line = state.doc.lineAt(from);
-      const bullet = normalizeTypedBullet(state.sliceDoc(line.from, from));
+      // `- `, `* ` or `+ ` at the start of a line becomes a bullet (the same
+      // `- ` the toolbar makes) — as an autoformat of its own in the undo
+      // history: Ctrl+Z right after it leaves the dash as typed, a plain
+      // character (escaped, so it never turns back into a list).
+      const bullet = normalizeTypedBullet(before);
       if (bullet && isPlainText(state, line.from)) {
+        const marker = before.trimStart();
+        const literal = `${before.slice(0, before.length - marker.length)}\\${marker} `;
         view.dispatch({
-          changes: { from: line.from, to: from, insert: bullet },
+          changes: { from: line.from, to: from, insert: literal },
+          selection: EditorSelection.cursor(line.from + literal.length),
+          userEvent: 'input.type',
+        });
+        view.dispatch({
+          changes: { from: line.from, to: line.from + literal.length, insert: bullet },
           selection: EditorSelection.cursor(line.from + bullet.length),
+          userEvent: 'input.autoformat',
+          annotations: isolateHistory.of('full'),
+        });
+        return true;
+      }
+    }
+    if ((text === '-' || text === '=') && from === line.to) {
+      // `--` or `==` alone on a line would underline the line above as a
+      // heading (and vanish): it is kept as the characters typed.
+      const run = /^(\s*)(--|==)$/.exec(before + text);
+      if (run && isPlainText(state, line.from)) {
+        const insert = `${run[1]}\\${run[2]}`;
+        view.dispatch({
+          changes: { from: line.from, to: from, insert },
+          selection: EditorSelection.cursor(line.from + insert.length),
           userEvent: 'input.type',
         });
         return true;
@@ -268,6 +295,15 @@ export const wordProcessorTyping: Extension = [
         run: (view) => {
           const sel = view.state.selection.main;
           if (!sel.empty) return false;
+          // A lone `-` or `=` would make the line above a heading (or the
+          // dash an empty list item): keep it the character typed.
+          const line = view.state.doc.lineAt(sel.head);
+          const lone = /^(\s*)([-=])$/.exec(line.text);
+          if (lone && sel.head === line.to && isPlainText(view.state, line.from)) {
+            const at = line.from + lone[1].length;
+            view.dispatch({ changes: { from: at, insert: '\\' }, userEvent: 'input.type' });
+            return false;
+          }
           const end = lineBreakPoint(view.state, sel.head);
           if (end !== null) {
             view.dispatch({ selection: EditorSelection.cursor(end) });
@@ -299,6 +335,61 @@ export const wordProcessorTyping: Extension = [
   ),
 ];
 
+/** The `mark` node whose text holds the selection, read off the syntax tree
+    (so a selection that takes in a hidden `**`, or stops short of one,
+    still counts as inside the bold run). */
+function markNodeHolding(
+  state: EditorState,
+  from: number,
+  to: number,
+  mark: InlineMark
+): SyntaxNode | null {
+  const n = INLINE_MARKERS[mark].length;
+  const probes = [from, to, Math.floor((from + to) / 2)];
+  for (const pos of probes) {
+    for (const side of [-1, 1] as const) {
+      for (
+        let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
+        node;
+        node = node.parent
+      ) {
+        if (node.name !== NODE_FOR_MARK[mark]) continue;
+        // The selection's text (without the markers) must lie inside this run.
+        if (Math.max(from, node.from + n) >= Math.min(to, node.to - n)) continue;
+        if (from >= node.from && to <= node.to) return node;
+      }
+    }
+  }
+  return null;
+}
+
+/** Take a format off the selected text, as a word processor does: the whole
+    run when all of it is selected, else just the selected part (the run is
+    closed before it and reopened after). False when the selection is not
+    inside a run of that format. */
+function unformatSelection(view: EditorView, mark: InlineMark): boolean {
+  const state = view.state;
+  const { from, to } = state.selection.main;
+  const node = markNodeHolding(state, from, to, mark);
+  if (!node) return false;
+  const m = INLINE_MARKERS[mark];
+  const start = node.from + m.length;
+  const end = node.to - m.length;
+  const a = Math.max(from, start);
+  const b = Math.min(to, end);
+  const changes = state.changes([
+    a <= start ? { from: node.from, to: start, insert: '' } : { from: a, insert: m },
+    b >= end ? { from: end, to: node.to, insert: '' } : { from: b, insert: m },
+  ]);
+  view.dispatch({
+    changes,
+    selection: EditorSelection.range(changes.mapPos(a, 1), changes.mapPos(b, -1)),
+    scrollIntoView: true,
+    userEvent: 'input.format',
+  });
+  return true;
+}
+
 export function toggleMark(view: EditorView, mark: InlineMark): void {
   const sel = view.state.selection.main;
   if (sel.empty) {
@@ -316,6 +407,10 @@ export function toggleMark(view: EditorView, mark: InlineMark): void {
       view.focus();
       return;
     }
+  }
+  if (!view.state.selection.main.empty && unformatSelection(view, mark)) {
+    view.focus();
+    return;
   }
   const { from, to } = view.state.selection.main;
   const edit = toggleInline(view.state.doc.toString(), from, to, mark);

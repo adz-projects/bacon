@@ -181,15 +181,10 @@ function build(view: EditorView): DecorationSet {
           const level = Number(name.slice(-1));
           addLineClass(node.from, node.to, `cm-heading cm-heading${level}`);
         } else if (name === 'HeaderMark') {
-          // A single `-` under a paragraph is a list being started, not a
-          // heading underline: it is drawn as a bullet below, never hidden.
-          const parent = node.node.parent?.name ?? '';
-          if (
-            parent.startsWith('SetextHeading') &&
-            /^\s*[-*+]\s*$/.test(doc.lineAt(node.from).text)
-          ) {
-            return;
-          }
+          // A line of `-` or `=` under a paragraph (a "setext" heading
+          // underline) is never hidden: it is what the user typed — a dash, or
+          // a list being started (drawn as a bullet below).
+          if ((node.node.parent?.name ?? '').startsWith('SetextHeading')) return;
           // The # and the space after it, so the heading text does not start
           // indented.
           const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;

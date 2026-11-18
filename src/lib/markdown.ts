@@ -179,12 +179,12 @@ function blockPrefixLength(line: string): number {
   return m ? m[0].length : 0;
 }
 
-/** `* ` or `+ ` typed at the start of a line becomes `- `, so every bulleted
-    list is written the same way the toolbar writes one. Returns the line's
+/** `- `, `* ` or `+ ` typed at the start of a line becomes `- `, so every
+    bulleted list is written the same way the toolbar writes one. Returns the line's
     new start, or null when `beforeCursor` (the line up to the cursor, the
     space just typed not yet in it) is not a bare marker. */
 export function normalizeTypedBullet(beforeCursor: string): string | null {
-  const m = /^(\s*)[*+]$/.exec(beforeCursor);
+  const m = /^(\s*)[-*+]$/.exec(beforeCursor);
   return m ? `${m[1]}- ` : null;
 }
 

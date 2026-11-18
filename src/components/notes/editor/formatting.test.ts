@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { history, undo } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
@@ -25,7 +26,7 @@ function makeView(doc: string, from: number, to = from) {
     state: EditorState.create({
       doc,
       selection: { anchor: from, head: to },
-      extensions: [markdown({ base: markdownLanguage }), autolink, wordProcessorTyping],
+      extensions: [markdown({ base: markdownLanguage }), autolink, wordProcessorTyping, history()],
     }),
     parent: document.body,
   });
@@ -264,6 +265,56 @@ describe('word-processor typing', () => {
     const view = makeView('*', 1);
     type(view, ' ');
     expect(view.state.doc.toString()).toBe('- ');
+    view.destroy();
+  });
+});
+
+describe('unformatting and dashes', () => {
+  it('re-selecting bold text and pressing Bold unbolds it, hidden ** included or not', () => {
+    for (const [from, to] of [
+      [2, 6],
+      [0, 8],
+      [2, 8],
+    ]) {
+      const view = makeView('**bold** after', from, to);
+      expect(activeMarks(view.state).bold).toBe(true);
+      toggleMark(view, 'bold');
+      expect(view.state.doc.toString()).toBe('bold after');
+      view.destroy();
+    }
+  });
+
+  it('unbolds just the selected part of a run', () => {
+    const view = makeView('**abcd**', 3, 5);
+    toggleMark(view, 'bold');
+    expect(view.state.doc.toString()).toBe('**a**bc**d**');
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      'bc'
+    );
+    view.destroy();
+  });
+
+  it('re-selecting italic text unitalicizes it', () => {
+    const view = makeView('an _idea_ here', 4, 8);
+    toggleMark(view, 'italic');
+    expect(view.state.doc.toString()).toBe('an idea here');
+    view.destroy();
+  });
+
+  it('- then space makes a bullet, and Ctrl+Z leaves a plain dash', () => {
+    const view = makeView('-', 1);
+    type(view, ' ');
+    expect(view.state.doc.toString()).toBe('- ');
+    undo(view);
+    // The dash is escaped so it stays a dash (the backslash is never shown).
+    expect(view.state.doc.toString()).toBe('\\- ');
+    view.destroy();
+  });
+
+  it('a -- line under a paragraph stays a double dash, not a heading underline', () => {
+    const view = makeView('Some text\n-', 11);
+    type(view, '-');
+    expect(view.state.doc.toString()).toBe('Some text\n\\--');
     view.destroy();
   });
 });

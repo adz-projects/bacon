@@ -18,6 +18,7 @@ import {
   toggleQuote,
   wordProcessorTyping,
   lineBreakPoint,
+  smartDash,
 } from './formatting';
 
 /** A real editor over `doc` with the selection `[from, to]`, parsed as the app parses it. */
@@ -266,6 +267,45 @@ describe('word-processor typing', () => {
     type(view, ' ');
     expect(view.state.doc.toString()).toBe('- ');
     view.destroy();
+  });
+});
+
+describe('smart dashes', () => {
+  it('-- inside a paragraph becomes an em dash; Ctrl+Z gives the two dashes back', () => {
+    const view = makeView('word', 4);
+    type(view, '-');
+    type(view, '-');
+    expect(view.state.doc.toString()).toBe('word—');
+    type(view, 'x');
+    expect(view.state.doc.toString()).toBe('word—x');
+    const back = makeView('word', 4);
+    type(back, '-');
+    type(back, '-');
+    undo(back);
+    expect(back.state.doc.toString()).toBe('word--');
+    view.destroy();
+    back.destroy();
+  });
+
+  it('a dash between numbers becomes an en dash, undoable', () => {
+    const view = makeView('pages 12', 8);
+    type(view, '-');
+    type(view, '3');
+    expect(view.state.doc.toString()).toBe('pages 12–3');
+    expect(view.state.selection.main.head).toBe(10);
+    undo(view);
+    expect(view.state.doc.toString()).toBe('pages 12-3');
+    view.destroy();
+  });
+
+  it('leaves line-start dashes, words and code alone', () => {
+    expect(smartDash('-', '-')).toBeNull(); // line start: markup rules apply
+    expect(smartDash('- item -', 'x')).toBeNull();
+    expect(smartDash('well-', 'k')).toBeNull(); // a hyphenated word
+    const code = makeView('use `a-` here', 7);
+    type(code, '-');
+    expect(code.state.doc.toString()).toBe('use `a--` here');
+    code.destroy();
   });
 });
 

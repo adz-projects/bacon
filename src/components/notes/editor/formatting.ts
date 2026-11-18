@@ -214,6 +214,33 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
   });
 }
 
+/** Typographic dashes, as a word processor makes them while you type:
+    `--` inside a paragraph becomes an em dash (the second `-` completes it),
+    and a `-` between two numbers becomes an en dash (when the digit after
+    it is typed). `before` is the line up to the cursor, `typed` the
+    character being typed. Returns how many characters before the cursor to
+    replace, and with what; null when nothing changes. Never at the start of
+    a line, where dashes are list and rule markup. */
+export function smartDash(
+  before: string,
+  typed: string
+): { back: number; withTyped: boolean; dash: string } | null {
+  if (typed === '-' && before.endsWith('-') && !before.endsWith('\\-')) {
+    const lead = before.slice(0, -1);
+    // Text before it on the line (not a line-start marker), and not already
+    // a run of dashes. The `-` before the cursor and the one typed both go.
+    if (lead.trim() !== '' && !lead.endsWith('-') && !/^\s*[-*+]\s*$/.test(lead)) {
+      return { back: 1, withTyped: true, dash: '—' };
+    }
+    return null;
+  }
+  if (/^\d$/.test(typed) && /\d-$/.test(before)) {
+    // Only the `-`; the digit typed stays.
+    return { back: 1, withTyped: false, dash: '–' };
+  }
+  return null;
+}
+
 /** Characters markdown lets a backslash escape. */
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 
@@ -277,6 +304,27 @@ export const wordProcessorTyping: Extension = [
         });
         return true;
       }
+    }
+    const smart = smartDash(before, text);
+    if (smart && !/^\s*\|/.test(line.text) && isPlainText(state, from)) {
+      // As typed first, then the dash as its own undo step: Ctrl+Z right
+      // after it gives back exactly what was typed.
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+        userEvent: 'input.type',
+      });
+      const at = from - smart.back;
+      const end = smart.withTyped ? from + text.length : from;
+      view.dispatch({
+        changes: { from: at, to: end, insert: smart.dash },
+        selection: EditorSelection.cursor(
+          at + smart.dash.length + (smart.withTyped ? 0 : text.length)
+        ),
+        userEvent: 'input.autoformat',
+        annotations: isolateHistory.of('full'),
+      });
+      return true;
     }
     if ((text === '-' || text === '=') && from === line.to) {
       // `--` or `==` alone on a line would underline the line above as a

@@ -292,6 +292,18 @@ export default function Editor({
           ),
           commentAnchors((id) => callbacks.current.onThreadClick?.(id)),
           diffView(diffAgainst),
+          // The floating ribbon covers the bottom of the page: whenever the
+          // caret is scrolled into view (typing, arrows, Enter), keep it above
+          // the ribbon rather than behind it.
+          EditorView.scrollMargins.of((v) => {
+            const page = v.dom.closest('.editor-view');
+            const bar = page?.querySelector<HTMLElement>('.toolbar:not(.toolbar-top)');
+            const scroller = v.dom.closest<HTMLElement>('.editor-scroll');
+            if (!bar || !scroller) return null;
+            const covered =
+              scroller.getBoundingClientRect().bottom - bar.getBoundingClientRect().top;
+            return covered > 0 ? { bottom: covered + 16 } : null;
+          }),
           EditorView.contentAttributes.of({
             spellcheck: 'true',
             'aria-label': 'Note body, markdown',

@@ -139,9 +139,15 @@ function build(view: EditorView): DecorationSet {
   // marker, so wrapped text hangs under the text and not under the bullet.
   const listLines = new Map<number, { depth: number; marker: number }>();
   const setListLine = (n: number, depth: number, marker: number) => {
+    if (lazyLines.has(n)) return;
     const cur = listLines.get(n);
     if (!cur || cur.depth <= depth) listLines.set(n, { depth, marker });
   };
+  // Lines markdown counts in a list item but that the reader sees as the
+  // paragraph after the list (see the ListItem case), and each top-level
+  // list's line span.
+  const lazyLines = new Set<number>();
+  const topLists: { first: number; last: number }[] = [];
 
   const addLineClass = (from: number, to: number, cls: string) => {
     const first = doc.lineAt(from).number;
@@ -238,16 +244,29 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'FencedCode') {
           addLineClass(node.from, node.to, 'cm-codeblock');
         } else if (name === 'Blockquote') {
-          addLineClass(node.from, node.to, 'cm-quote');
+          // Only the lines that carry a `>`: a line right under a quote with
+          // none is, to the reader, an ordinary paragraph (markdown reads it
+          // as "lazily" continuing the quote).
+          const last = doc.lineAt(Math.max(node.from, node.to - 1)).number;
+          for (let n = doc.lineAt(node.from).number; n <= last; n++) {
+            const line = doc.line(n);
+            if (/^\s{0,3}>/.test(line.text)) addLineClass(line.from, line.to, 'cm-quote');
+            else if (line.text.trim() !== '' && n < last) {
+              addLineClass(line.from, line.to, 'cm-para-gap');
+            }
+          }
         } else if (name === 'QuoteMark') {
           // The > and the space after it, so quoted text does not start indented.
           const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
           hide(node.from, end);
         } else if (name === 'BulletList' || name === 'OrderedList') {
-          // Room after a list's last line, before whatever follows it.
+          // Room after a list's last item line (placed once every item is
+          // known, below), before whatever follows it.
           if (node.node.parent?.name !== 'ListItem') {
-            const last = doc.lineAt(Math.max(node.from, node.to - 1));
-            addLineClass(last.from, last.to, 'cm-list-end');
+            topLists.push({
+              first: doc.lineAt(node.from).number,
+              last: doc.lineAt(Math.max(node.from, node.to - 1)).number,
+            });
           }
         } else if (name === 'ListItem') {
           const item = node.node;
@@ -271,8 +290,19 @@ function build(view: EditorView): DecorationSet {
           }
           const markLine = doc.lineAt(mark.from);
           const lastLine = doc.lineAt(Math.max(mark.from, item.to - 1));
+          // Where the item's text starts: lines indented less than that are
+          // "lazy" — markdown counts them in the item, but they were typed
+          // as the paragraph after the list and read as one.
+          const textColumn =
+            mark.to - markLine.from + (doc.sliceString(mark.to, mark.to + 1) === ' ' ? 1 : 0);
           for (let n = markLine.number; n <= lastLine.number; n++) {
             const line = doc.line(n);
+            const indent = line.text.length - line.text.trimStart().length;
+            if (n > markLine.number && line.text.trim() !== '' && indent < textColumn) {
+              lazyLines.add(n);
+              if (n < lastLine.number) addLineClass(line.from, line.to, 'cm-para-gap');
+              continue;
+            }
             setListLine(n, depth, width);
             // Indentation in the text is replaced by the line's own padding.
             const lead = line.text.length - line.text.trimStart().length;
@@ -348,6 +378,18 @@ function build(view: EditorView): DecorationSet {
         }
       },
     });
+  }
+
+  // Each list's closing space goes under its last item line, not under a
+  // lazy paragraph after it.
+  for (const list of topLists) {
+    for (let n = list.last; n >= list.first; n--) {
+      if (listLines.has(n)) {
+        const line = doc.line(n);
+        addLineClass(line.from, line.to, 'cm-list-end');
+        break;
+      }
+    }
   }
 
   // `- ` alone on a line the parser did not make a list (see LONE_BULLET).

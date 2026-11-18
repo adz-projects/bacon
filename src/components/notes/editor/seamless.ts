@@ -206,12 +206,115 @@ function enterLeaveBlock(view: EditorView): boolean {
     const next = view.state.doc.line(line.number + 1).text;
     if (next.trim() !== '') return false;
   }
+  // The marker goes and the typing continues on this line, no blank line in
+  // between: markdown will count what is typed here as "lazily" part of the
+  // list or quote, but it is shown — and Enter treats it — as the ordinary
+  // paragraph it is (`livePreview`, `enterOnLazyLine`), and the Word export
+  // reads it line by line as one.
   view.dispatch({
-    changes: { from: line.from, to: line.to, insert: '\n' },
-    selection: EditorSelection.cursor(line.from + 1),
+    changes: { from: line.from, to: line.to, insert: '' },
+    selection: EditorSelection.cursor(line.from),
     scrollIntoView: true,
     userEvent: 'input',
   });
+  return true;
+}
+
+/** Whether a line is a "lazy" one: inside a list item or quote by markdown's
+    reading, but written flush-left with no marker — the paragraph after the
+    list or quote, to the reader. */
+export function isLazyLine(state: EditorState, lineNo: number): boolean {
+  const line = state.doc.line(lineNo);
+  if (line.text.trim() === '' || /^\s{0,3}>/.test(line.text) || LIST_LINE.test(line.text)) {
+    return false;
+  }
+  ensureSyntaxTree(state, line.to, 100);
+  const indent = line.text.length - line.text.trimStart().length;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(line.to, -1); n; n = n.parent) {
+    if (n.name === 'Blockquote') return true;
+    if (n.name === 'ListItem') {
+      const mark = n.firstChild;
+      if (!mark || mark.name !== 'ListMark') return false;
+      const markLine = state.doc.lineAt(mark.from);
+      if (markLine.number === lineNo) return false;
+      const textColumn = mark.to - markLine.from + 1;
+      return indent < textColumn;
+    }
+  }
+  return false;
+}
+
+/** Enter on a lazy line (the paragraph after a list or quote) is a plain new
+    line — never a new bullet or `>`, which markdown's own Enter would add. */
+function enterOnLazyLine(view: EditorView): boolean {
+  const sel = view.state.selection.main;
+  if (!sel.empty) return false;
+  const line = view.state.doc.lineAt(sel.head);
+  if (!isLazyLine(view.state, line.number)) return false;
+  view.dispatch(view.state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' });
+  return true;
+}
+
+const LIST_LINE = /^(\s*)([-*+]|\d{1,9}[.)])([ \t]+|$)/;
+
+/** A list item's indentation and where its text starts (its content column). */
+function itemShape(text: string): { indent: number; content: number } | null {
+  const m = LIST_LINE.exec(text);
+  return m ? { indent: m[1].length, content: m[0].length } : null;
+}
+
+/** Indent (nest) or outdent the list items in the selection. Nesting lines
+    an item up under the text of the item above (3 spaces under `1. `, 2
+    under `- `), as markdown needs; outdenting goes back to the parent's
+    level, and from the top level out of the list altogether (the bullet
+    goes, the text stays). False when no selected line is a list item. */
+export function shiftListItems(view: EditorView, more: boolean): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  const first = state.doc.lineAt(sel.from).number;
+  const last = state.doc.lineAt(sel.to).number;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (let n = first; n <= last; n++) {
+    const line = state.doc.line(n);
+    const shape = itemShape(line.text);
+    if (!shape) continue;
+    // The nearest item above at a smaller indent (the parent), or the
+    // nearest at the same indent (the previous sibling).
+    let parent: { indent: number; content: number } | null = null;
+    let sibling: { indent: number; content: number } | null = null;
+    for (let k = n - 1; k >= 1; k--) {
+      const above = itemShape(state.doc.line(k).text);
+      if (!above) {
+        if (state.doc.line(k).text.trim() === '') break;
+        continue;
+      }
+      if (above.indent === shape.indent && !sibling) sibling = above;
+      if (above.indent < shape.indent) {
+        parent = above;
+        break;
+      }
+    }
+    if (more) {
+      if (!sibling) continue; // nothing above to nest under
+      changes.push({
+        from: line.from,
+        to: line.from + shape.indent,
+        insert: ' '.repeat(sibling.content),
+      });
+    } else if (shape.indent > 0) {
+      changes.push({
+        from: line.from,
+        to: line.from + shape.indent,
+        insert: ' '.repeat(parent ? parent.indent : 0),
+      });
+    } else {
+      // Top level: out of the list.
+      changes.push({ from: line.from, to: line.from + shape.content, insert: '' });
+    }
+  }
+  if (changes.length === 0)
+    return first === last ? itemShape(state.doc.line(first).text) !== null : false;
+  view.dispatch({ changes, scrollIntoView: true, userEvent: 'input.indent' });
   return true;
 }
 
@@ -408,8 +511,15 @@ export const seamlessEditing: Extension = [
     keymap.of([
       { key: 'ArrowRight', run: arrow(true, false), shift: arrow(true, true) },
       { key: 'ArrowLeft', run: arrow(false, false), shift: arrow(false, true) },
-      { key: 'Enter', run: (v) => enterLeaveBlock(v) || enterHeading(v) },
-      { key: 'Tab', run: tabOutsideLists },
+      { key: 'Enter', run: (v) => enterLeaveBlock(v) || enterOnLazyLine(v) || enterHeading(v) },
+      // Lists nest and un-nest with Tab / Shift+Tab, Ctrl+] / Ctrl+[ and
+      // Ctrl+} / Ctrl+{ (the last as in other editors).
+      { key: 'Tab', run: (v) => shiftListItems(v, true) || tabOutsideLists(v) },
+      { key: 'Shift-Tab', run: (v) => shiftListItems(v, false) },
+      { key: 'Mod-]', run: (v) => shiftListItems(v, true) },
+      { key: 'Mod-[', run: (v) => shiftListItems(v, false) },
+      { key: 'Mod-}', run: (v) => shiftListItems(v, true) },
+      { key: 'Mod-{', run: (v) => shiftListItems(v, false) },
       { key: 'Backspace', run: (v) => backspaceHeading(v) || skipThenDelete(false)(v) },
       { key: 'Mod-Backspace', run: skipThenDelete(false) },
       { key: 'Delete', run: (v) => deleteJoin(v) || skipThenDelete(true)(v) },

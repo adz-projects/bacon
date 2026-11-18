@@ -19,6 +19,9 @@ describe('styleAtLine', () => {
   it('detects quotes, lists and body', () => {
     expect(styleAtLine('> quoted', 0)).toEqual({ kind: 'quote' });
     expect(styleAtLine('- item', 0)).toEqual({ kind: 'list', ordered: false });
+    // A nested (indented) item is still a list item.
+    expect(styleAtLine('- one\n  - two', 1)).toEqual({ kind: 'list', ordered: false });
+    expect(styleAtLine('1. one\n   2. two', 1)).toEqual({ kind: 'list', ordered: true });
     expect(styleAtLine('2. item', 0)).toEqual({ kind: 'list', ordered: true });
     expect(styleAtLine('plain', 0)).toEqual({ kind: 'body' });
   });

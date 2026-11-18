@@ -154,15 +154,44 @@ describe('document structure', () => {
     expect(text(l)).toBe('paraitem');
   });
 
-  it('Enter on an empty item or quote line leaves the list or quote', () => {
+  it('Enter on an empty item or quote line leaves the list or quote, with no blank line', () => {
     const l = make('- one\n- ', 8);
     press(l, 'Enter');
     type(l, 'after');
-    expect(text(l)).toBe('- one\n\nafter');
+    expect(text(l)).toBe('- one\nafter');
     const q = make('> said\n> ', 9);
     press(q, 'Enter');
     type(q, 'after');
-    expect(text(q)).toBe('> said\n\nafter');
+    expect(text(q)).toBe('> said\nafter');
+  });
+
+  it('the paragraph after a list or quote reads and behaves as a paragraph', () => {
+    for (const doc of ['- one\nafter', '> said\nafter']) {
+      const v = make(doc, doc.length);
+      // Not drawn as part of the list or quote …
+      const line = v.dom.querySelectorAll('.cm-line')[1];
+      expect(line.className).not.toMatch(/cm-list-line|cm-quote/);
+      // … and Enter there starts a plain line, not a bullet or a `>`.
+      press(v, 'Enter');
+      type(v, 'next');
+      expect(text(v)).toBe(`${doc}\nnext`);
+    }
+  });
+
+  it('list items nest and un-nest, and the top level outdents out of the list', () => {
+    const v = make('- one\n- two', 11);
+    press(v, 'Ctrl-}');
+    expect(text(v)).toBe('- one\n  - two');
+    press(v, 'Ctrl-{');
+    expect(text(v)).toBe('- one\n- two');
+    press(v, 'Ctrl-{');
+    expect(text(v)).toBe('- one\ntwo');
+    // Numbered items nest under the parent's text (3 spaces under `1. `).
+    const o = make('1. one\n2. two', 13);
+    press(o, 'Tab');
+    expect(text(o)).toBe('1. one\n   2. two');
+    press(o, 'Shift-Tab');
+    expect(text(o)).toBe('1. one\n2. two');
   });
 
   it('typing before a heading’s hidden markup goes into the heading', () => {

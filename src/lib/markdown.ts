@@ -7,8 +7,10 @@ export type BlockStyle =
 
 const HEADING_RE = /^(#{1,6})\s+/;
 const QUOTE_RE = /^>\s?/;
-const BULLET_RE = /^[-*+]\s+/;
-const ORDERED_RE = /^\d+\.\s+/;
+// List markers may be indented: a nested item is still a list item (the
+// ribbon must say so, and the list button must see it as one).
+const BULLET_RE = /^\s*[-*+]\s+/;
+const ORDERED_RE = /^\s*\d+[.)]\s+/;
 const FENCE_RE = /^(```|~~~)/;
 
 export function styleAtLine(text: string, lineIndex: number): BlockStyle {

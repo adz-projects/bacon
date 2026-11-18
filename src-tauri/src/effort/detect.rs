@@ -166,7 +166,7 @@ pub fn refine_with_template(base: EffortCaps, template: Option<EffortCaps>) -> E
 /// A HuggingFace repo's chat template: `tokenizer_config.json`'s
 /// `chat_template`, else the `chat_template.jinja` file newer repos keep it
 /// in instead. `None` when neither is readable (a gated or missing repo).
-async fn hf_chat_template(repo: &str) -> Option<String> {
+pub async fn hf_chat_template(repo: &str) -> Option<String> {
     let client = crate::util::http_client();
     let timeout = std::time::Duration::from_secs(10);
     let config_url = format!("https://huggingface.co/{repo}/resolve/main/tokenizer_config.json");

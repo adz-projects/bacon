@@ -15,6 +15,7 @@
 //! re-resolved against that card's ladder ([`level_for`]).
 
 pub mod detect;
+mod hf_search;
 // Plain copies of Kitty's files: helpers Bacon does not use stay in.
 #[allow(dead_code)]
 pub mod ladder;
@@ -139,15 +140,15 @@ pub async fn detect_card(app: &AppHandle, card_id: &str) -> bool {
     let card = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        cfg.providers
-            .iter()
-            .find(|p| p.id == card_id)
-            .map(|p| CardSnapshot {
+        cfg.providers.iter().find(|p| p.id == card_id).map(|p| {
+            let base_url = with_scheme(&p.base_url);
+            CardSnapshot {
                 id: p.id.clone(),
-                provider_type: p.provider_type.clone(),
-                base_url: p.base_url.clone(),
+                provider_type: detection_type(&p.provider_type, &base_url),
+                base_url,
                 model: p.models.first().cloned().unwrap_or_default(),
-            })
+            }
+        })
     };
     let changed = match card {
         Some(card) => run_detection(app, &card).await,
@@ -174,7 +175,17 @@ async fn run_detection(app: &AppHandle, card: &CardSnapshot) -> bool {
             .unwrap_or_default()
     };
     let api_key = crate::config::providers::get_secret_async(&card.id).await;
-    let found = match detect::detect(card, &catalog, api_key.as_deref()).await {
+    let mut detection = detect::detect(card, &catalog, api_key.as_deref()).await;
+    if detection == Detection::Unknown
+        && matches!(card.provider_type.as_str(), "custom_openai" | "ollama")
+    {
+        // Bacon's addition: a model served under a local file name is looked
+        // up on HuggingFace by its name.
+        if let Some(c) = hf_search::detect_by_name(&card.model).await {
+            detection = Detection::Found(c);
+        }
+    }
+    let found = match detection {
         Detection::Found(c) => c,
         Detection::Unknown => {
             tracing::info!(
@@ -239,6 +250,29 @@ pub fn spawn_detect(app: &AppHandle, card_id: &str) {
     tauri::async_runtime::spawn(async move {
         detect_card(&app, &card_id).await;
     });
+}
+
+/// How a card is looked up. An `openai` card that does not point at OpenAI
+/// is a self-hosted OpenAI-compatible server (llama.cpp, vLLM…): its levels
+/// come from the server's chat template, as for `custom_openai` — the hosted
+/// path would only consult OpenAI's catalog and find nothing.
+fn detection_type(provider_type: &str, base_url: &str) -> String {
+    if provider_type == "openai" && !base_url.to_ascii_lowercase().contains("api.openai.com") {
+        "custom_openai".to_string()
+    } else {
+        provider_type.to_string()
+    }
+}
+
+/// Cards may be saved without a scheme (`host:8081/v1`); the engine assumes
+/// http, and so does detection.
+fn with_scheme(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
 }
 
 /// Detect every card (or only those without a ladder), one after another.
@@ -405,6 +439,26 @@ mod tests {
         assert_eq!(level_for(&cfg, "c1", "high"), "");
         let off_only = cfg_with(&["high", "xhigh"], false);
         assert_eq!(level_for(&off_only, "c1", "off"), "high");
+    }
+
+    #[test]
+    fn a_self_hosted_openai_card_is_looked_up_like_one() {
+        assert_eq!(
+            detection_type("openai", &with_scheme("100.82.113.84:8081/v1")),
+            "custom_openai"
+        );
+        assert_eq!(
+            with_scheme("100.82.113.84:8081/v1"),
+            "http://100.82.113.84:8081/v1"
+        );
+        assert_eq!(
+            detection_type("openai", "https://api.openai.com/v1"),
+            "openai"
+        );
+        assert_eq!(
+            detection_type("openrouter", "https://openrouter.ai/api/v1"),
+            "openrouter"
+        );
     }
 
     #[test]

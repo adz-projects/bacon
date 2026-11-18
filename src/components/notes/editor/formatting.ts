@@ -10,7 +10,7 @@ import {
   Prec,
   StateEffect,
   StateField,
-  type EditorState,
+  EditorState,
   type Extension,
 } from '@codemirror/state';
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view';
@@ -219,8 +219,35 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
   });
 }
 
+/** Characters markdown lets a backslash escape. */
+const ESCAPABLE = /[!-/:-@[-`{-~]/;
+
+/** Deleting a character that a hidden backslash escapes (a dash kept literal,
+    `\-`) takes the backslash with it — otherwise the stranded `\` escapes
+    nothing and shows. */
+const deleteEscapes = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('delete')) return tr;
+  const doc = tr.startState.doc;
+  const extra: { from: number; to: number }[] = [];
+  tr.changes.iterChanges((fromA, toA) => {
+    if (toA <= fromA || fromA < 1) return;
+    // One backslash right before the deleted character (two would be an
+    // escaped backslash, which is text).
+    const before = doc.sliceString(Math.max(0, fromA - 2), fromA);
+    const escaped = before.endsWith('\\') && before !== '\\\\';
+    if (escaped && ESCAPABLE.test(doc.sliceString(fromA, fromA + 1))) {
+      // Its place after this transaction (it sits before the deletion).
+      const at = tr.changes.mapPos(fromA - 1, -1);
+      extra.push({ from: at, to: at + 1 });
+    }
+  });
+  if (extra.length === 0) return tr;
+  return [tr, { changes: extra, sequential: true }];
+});
+
 export const wordProcessorTyping: Extension = [
   pendingField,
+  deleteEscapes,
   EditorView.inputHandler.of((view, from, to, text) => {
     if (from !== to) return false;
     const state = view.state;

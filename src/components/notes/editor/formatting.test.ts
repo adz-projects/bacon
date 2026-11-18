@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { history, undo } from '@codemirror/commands';
+import { deleteCharBackward, history, undo } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
@@ -308,6 +308,16 @@ describe('unformatting and dashes', () => {
     undo(view);
     // The dash is escaped so it stays a dash (the backslash is never shown).
     expect(view.state.doc.toString()).toBe('\\- ');
+    view.destroy();
+  });
+
+  it('deleting a dash kept literal takes its hidden backslash too', () => {
+    const view = makeView('-', 1);
+    type(view, ' ');
+    undo(view);
+    deleteCharBackward(view); // the space
+    deleteCharBackward(view); // the dash
+    expect(view.state.doc.toString()).toBe('');
     view.destroy();
   });
 

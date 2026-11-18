@@ -74,3 +74,6 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   says it works; Kitty's off-switch is client policy). Fallback already
   implemented: plain JSON turn with one retry.
 - CI mirroring Kitty's (desktop + AAB + lint + version checks).
+- Ask everything's library changes keep their Undo in memory only: after a
+  restart an earlier batch can no longer be undone (note titles are not in
+  version history). Persist batches if this turns out to matter.

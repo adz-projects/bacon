@@ -11,7 +11,11 @@ const base: Config = {
   theme: 'dark',
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',
-  comment_effort: 'low',
+  ai_defaults: {
+    comments: { provider_id: null, effort: 'low' },
+    partner: { provider_id: null, effort: null },
+    ask: { provider_id: null, effort: null },
+  },
   hotkeys: {},
   ribbon_position: 'bottom',
   decision_model: { enabled: false, dialect: 'systemone', url: '', model: null },

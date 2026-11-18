@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ipc, onAskDelta, onAskDone } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
-import type { AskContext, Conversation, HistoryMessage, SearchHit } from '@/lib/types';
+import type {
+  AppliedChanges,
+  AskContext,
+  Conversation,
+  HistoryMessage,
+  SearchHit,
+} from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -29,6 +35,10 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const [question, setQuestion] = useState('');
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
+  // Library changes made by answers in this conversation, by message index.
+  const [changeSets, setChangeSets] = useState<
+    Record<number, AppliedChanges & { undone: boolean }>
+  >({});
   const [streaming, setStreaming] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,9 +53,21 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const openSource = useNotesStore((s) => s.openSource);
   const goto = useRouteStore((s) => s.goto);
 
+  const undoChanges = async (index: number) => {
+    const set = changeSets[index];
+    if (!set?.batch_id) return;
+    try {
+      await ipc.undoChanges(set.batch_id);
+      setChangeSets((prev) => ({ ...prev, [index]: { ...set, undone: true } }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const adopt = useCallback(async (conv: Conversation) => {
     setConversation(conv);
     convRef.current = conv.id;
+    setChangeSets({});
     const history = await ipc.conversationHistory(conv.id).catch(() => []);
     // Only if it is still the conversation on screen.
     if (convRef.current === conv.id) setMessages(history);
@@ -80,7 +102,14 @@ export default function AskBox({ onClose }: AskBoxProps) {
       setStreaming('');
       if (p.error) setError(p.error);
       void ipc.conversationHistory(p.conversation_id).then((history) => {
-        if (convRef.current === p.conversation_id) setMessages(history);
+        if (convRef.current !== p.conversation_id) return;
+        setMessages(history);
+        // The library changes this answer made sit under it, with Undo.
+        const changes = p.changes;
+        if (changes && changes.lines.length > 0) {
+          const at = history.length - 1;
+          setChangeSets((prev) => ({ ...prev, [at]: { ...changes, undone: false } }));
+        }
       });
     });
     return () => {
@@ -246,6 +275,31 @@ export default function AskBox({ onClose }: AskBoxProps) {
             busy={busy}
             onCite={(c) => void cite(c)}
             onSave={(text, asked) => void saveAsNote(text, asked)}
+            afterAnswer={(i) => {
+              const set = changeSets[i];
+              if (!set) return null;
+              return (
+                <div className="ask-changes" role="group" aria-label="Changes made to your library">
+                  <ul>
+                    {set.lines.map((line, k) => (
+                      <li key={k} className={line.applied ? '' : 'refused'}>
+                        {line.applied ? (set.undone ? '↶ ' : '✓ ') : '✕ '}
+                        {line.text}
+                      </li>
+                    ))}
+                  </ul>
+                  {set.batch_id && (
+                    <button
+                      className="ghost-btn"
+                      disabled={set.undone}
+                      onClick={() => void undoChanges(i)}
+                    >
+                      {set.undone ? 'Undone' : 'Undo these changes'}
+                    </button>
+                  )}
+                </div>
+              );
+            }}
           />
         )}
 

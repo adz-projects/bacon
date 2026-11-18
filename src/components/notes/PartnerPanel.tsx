@@ -62,6 +62,8 @@ export default function PartnerPanel({
 
   const stackStatus = useStackStore((s) => s.status);
   const activeProviderId = useConfigStore((s) => s.config?.active_provider_id);
+  // Where a partner chat starts: Settings → AI models, else the first card.
+  const partnerDefaultId = useConfigStore((s) => s.config?.ai_defaults?.partner.provider_id);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -245,6 +247,11 @@ export default function PartnerPanel({
     </div>
   );
 
+  const defaultCardId =
+    partnerDefaultId && providers.some((p) => p.id === partnerDefaultId)
+      ? partnerDefaultId
+      : (providers[0]?.id ?? '');
+
   return (
     <div className="partner-panel">
       <div className="partner-meta">
@@ -264,14 +271,14 @@ export default function PartnerPanel({
             value={
               providers.some((p) => p.id === settings.provider_id)
                 ? (settings.provider_id as string)
-                : providers[0].id
+                : defaultCardId
             }
             disabled={busy !== null}
             onChange={(e) =>
-              // The app's default (the first card) is stored as "no choice".
+              // The partner default (Settings → AI models) is stored as "no choice".
               void choose({
                 ...settings,
-                provider_id: e.target.value === providers[0].id ? null : e.target.value,
+                provider_id: e.target.value === defaultCardId ? null : e.target.value,
               })
             }
           >

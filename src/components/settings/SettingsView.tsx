@@ -1,5 +1,6 @@
 import { useRouteStore, type SettingsSection } from '@/stores/routeStore';
 import ProvidersPanel from './ProvidersPanel';
+import AiModelsPanel from './AiModelsPanel';
 import McpServersPanel from './McpServersPanel';
 import SearchPanel from './SearchPanel';
 import FilingPanel from './FilingPanel';
@@ -11,6 +12,7 @@ import AdvancedPanel from './AdvancedPanel';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'providers', label: 'Providers' },
+  { id: 'models', label: 'AI models' },
   { id: 'helpers', label: 'Helper models' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'search', label: 'Search' },
@@ -41,6 +43,7 @@ export default function SettingsView() {
       </nav>
       <div className="settings-panel">
         {section === 'providers' && <ProvidersPanel />}
+        {section === 'models' && <AiModelsPanel />}
         {section === 'helpers' && <HelperModelsPanel />}
         {section === 'mcp' && <McpServersPanel />}
         {section === 'search' && <SearchPanel />}

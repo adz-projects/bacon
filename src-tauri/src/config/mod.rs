@@ -95,10 +95,15 @@ pub struct Config {
     pub decision_model: DecisionModelSettings,
     /// Bibliography style the Cite action formats in: `apa` | `mla` | `chicago`.
     pub citation_style: String,
-    /// How hard the model reasons when it answers a comment: `low` (default,
-    /// quick), `minimal`, `medium`, `high`, `off`, or `default` (the model's
-    /// own). A model that rejects effort settings gets its default instead.
-    pub comment_effort: String,
+    /// The model (card) and reasoning effort each interactive AI use starts
+    /// from (Settings → AI models). Auto-filing and the other background work
+    /// keep to the ranked cards.
+    pub ai_defaults: AiDefaults,
+    /// Detected reasoning ladders, by card + model (`crate::effort`).
+    pub effort_caps: std::collections::BTreeMap<String, crate::effort::EffortCaps>,
+    /// Before `ai_defaults`: the comment effort. Read once and moved over.
+    #[serde(skip_serializing)]
+    pub comment_effort: Option<String>,
     /// Engine launch override (Advanced settings). `None` = bundled binary,
     /// then the dev fallback.
     pub bigtiny_command: Option<String>,
@@ -133,7 +138,9 @@ impl Default for Config {
             ribbon_position: "bottom".to_string(),
             decision_model: DecisionModelSettings::default(),
             citation_style: "apa".to_string(),
-            comment_effort: "low".to_string(),
+            ai_defaults: AiDefaults::default(),
+            effort_caps: std::collections::BTreeMap::new(),
+            comment_effort: None,
             bigtiny_command: None,
             bigtiny_args: None,
             setup_completed: false,
@@ -148,7 +155,70 @@ impl Default for Config {
 
 pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u32 = 45;
 
+/// The card and effort one AI use starts from. `provider_id: None` = the
+/// first-ranked card; `effort: None` = the card's ladder default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UseDefault {
+    pub provider_id: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiDefaults {
+    pub comments: UseDefault,
+    pub partner: UseDefault,
+    /// Ask everything and folder chat.
+    pub ask: UseDefault,
+}
+
+impl Default for AiDefaults {
+    fn default() -> Self {
+        Self {
+            // Comments are quick exchanges: low effort unless changed.
+            comments: UseDefault {
+                provider_id: None,
+                effort: Some("low".to_string()),
+            },
+            partner: UseDefault::default(),
+            ask: UseDefault::default(),
+        }
+    }
+}
+
+impl UseDefault {
+    /// The effort to pin for a turn (`""` = the ladder's default).
+    pub fn effort_wanted(&self) -> String {
+        self.effort.clone().unwrap_or_default()
+    }
+}
+
 impl Config {
+    /// Settings saved before `ai_defaults` existed: the comment effort moves
+    /// over (`default` meant the model's own, now the ladder default).
+    pub fn migrate_legacy(&mut self) {
+        if let Some(old) = self.comment_effort.take() {
+            let old = old.trim().to_string();
+            self.ai_defaults.comments.effort = (!old.is_empty() && old != "default").then_some(old);
+        }
+        // A default card that was deleted falls back to the ranking.
+        let ids: Vec<String> = self.providers.iter().map(|p| p.id.clone()).collect();
+        for use_ in [
+            &mut self.ai_defaults.comments,
+            &mut self.ai_defaults.partner,
+            &mut self.ai_defaults.ask,
+        ] {
+            if use_
+                .provider_id
+                .as_ref()
+                .is_some_and(|id| !ids.contains(id))
+            {
+                use_.provider_id = None;
+            }
+        }
+    }
+
     /// Keep the ranking and the default in step: the default provider is the
     /// first-ranked one. A config from before ranking existed may have a
     /// default further down the list; it moves to the top, so nothing changes
@@ -210,6 +280,7 @@ pub fn load_with_recovery() -> (Config, bool) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
             Ok(mut cfg) => {
                 cfg.normalize_ranking();
+                cfg.migrate_legacy();
                 (cfg, false)
             }
             Err(e) => {

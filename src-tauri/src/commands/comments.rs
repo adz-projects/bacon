@@ -323,23 +323,25 @@ pub async fn run_comment(
     );
     let app3 = app.clone();
     let tid = thread_id.to_string();
-    // Comments are quick exchanges: they run at the effort chosen in
-    // Settings (low unless the user changes it).
-    let effort = crate::bigtiny::failover::effort_value(
-        &app.state::<crate::state::AppState>()
-            .config
-            .lock()
-            .unwrap()
-            .comment_effort,
-    );
-    let outcome = crate::bigtiny::failover::send_turn_with_effort(
+    // The model and effort chosen for comments in Settings → AI models (low
+    // effort unless changed); the ranked cards follow as fallbacks.
+    let defaults = app
+        .state::<crate::state::AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .ai_defaults
+        .comments
+        .clone();
+    let outcome = crate::bigtiny::failover::send_turn_preferring(
         app,
         &client,
         &session_id,
         serde_json::json!({ "message": prompt }),
         false,
         crate::approvals::ToolScope::LibraryAndWeb,
-        Some(effort),
+        Some(defaults.effort_wanted()),
+        defaults.provider_id.as_deref(),
         move |delta| {
             let _ = app3.emit(
                 "comment://delta",

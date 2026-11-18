@@ -3,6 +3,7 @@ import { create } from 'zustand';
 export type HubView = 'notes' | 'search' | 'chat' | 'settings' | 'wizard';
 export type SettingsSection =
   | 'providers'
+  | 'models'
   | 'helpers'
   | 'mcp'
   | 'search'

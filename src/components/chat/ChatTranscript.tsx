@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { stripActionsBlock } from '@/lib/organize';
 import type { Citation, HistoryMessage } from '@/lib/types';
 import AnswerText from '@/components/shared/AnswerText';
 
@@ -12,6 +13,8 @@ interface ChatTranscriptProps {
   onSave?: (answer: string, question: string) => void;
   saveLabel?: string;
   className?: string;
+  /** Shown under the answer at this index (Ask's library changes). */
+  afterAnswer?: (index: number) => ReactNode;
 }
 
 /** A chat transcript: what the user asked, and answers with clickable
@@ -25,6 +28,7 @@ export default function ChatTranscript({
   onSave,
   saveLabel = 'Save as note',
   className = 'chat-messages',
+  afterAnswer,
 }: ChatTranscriptProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   // Each message's preceding question, in one pass (not a scan per message
@@ -48,10 +52,18 @@ export default function ChatTranscript({
           <div key={i} className={`thread-msg ${m.role}`}>
             {m.role === 'assistant' ? (
               <>
-                <AnswerText text={m.text} citations={m.citations ?? []} onCite={onCite} />
+                <AnswerText
+                  text={stripActionsBlock(m.text)}
+                  citations={m.citations ?? []}
+                  onCite={onCite}
+                />
+                {afterAnswer?.(i)}
                 {onSave && !(busy && i === messages.length - 1) && (
                   <div className="form-actions" style={{ marginTop: '0.4rem' }}>
-                    <button className="ghost-btn" onClick={() => onSave(m.text, question)}>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => onSave(stripActionsBlock(m.text), question)}
+                    >
                       {saveLabel}
                     </button>
                   </div>
@@ -65,7 +77,7 @@ export default function ChatTranscript({
       })}
       {streaming && (
         <div className="thread-msg assistant">
-          <AnswerText text={streaming} citations={[]} onCite={onCite} />▍
+          <AnswerText text={stripActionsBlock(streaming)} citations={[]} onCite={onCite} />▍
         </div>
       )}
       {busy && !streaming && (

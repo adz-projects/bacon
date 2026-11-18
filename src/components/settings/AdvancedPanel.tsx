@@ -99,27 +99,6 @@ export default function AdvancedPanel() {
         />
       </div>
 
-      <h3>Comments</h3>
-      <div className="field" style={{ maxWidth: '360px' }}>
-        <label htmlFor="comment-effort">Reasoning effort for comment replies</label>
-        <select
-          id="comment-effort"
-          value={draft.comment_effort}
-          onChange={(e) => set('comment_effort', e.target.value)}
-        >
-          <option value="low">Low — quick replies (default)</option>
-          <option value="minimal">Minimal</option>
-          <option value="medium">Medium</option>
-          <option value="high">High — slower, more thorough</option>
-          <option value="off">Off</option>
-          <option value="default">The model&apos;s own default</option>
-        </select>
-        <p className="hint">
-          Models that have no effort setting simply use their default. Ask everything and folder
-          chat are not affected.
-        </p>
-      </div>
-
       <h3>File access in chats</h3>
       <label className="field-row" style={{ fontSize: '0.9rem' }}>
         <input

@@ -80,6 +80,9 @@ pub struct AppState {
     pub indexing: AtomicBool,
     pub downloads: Mutex<HashMap<String, ActiveDownload>>,
     pub db: std::sync::OnceLock<sqlx::SqlitePool>,
+    /// OpenRouter's model catalog (reasoning levels for `crate::effort`),
+    /// loaded from its disk cache and refreshed when stale.
+    pub openrouter_catalog: Mutex<Option<crate::openrouter::catalog::OpenRouterCatalog>>,
 }
 
 impl AppState {
@@ -99,6 +102,7 @@ impl AppState {
             indexing: AtomicBool::new(false),
             downloads: Mutex::new(HashMap::new()),
             db: std::sync::OnceLock::new(),
+            openrouter_catalog: Mutex::new(crate::openrouter::catalog::load_disk_cache()),
         }
     }
 

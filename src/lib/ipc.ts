@@ -6,6 +6,7 @@ import type {
   AltDraft,
   AskContext,
   AskDone,
+  CardEffort,
   Citation,
   CommentDone,
   Config,
@@ -104,6 +105,11 @@ export const ipc = {
   updateNote: (id: string, title: string | null, bodyMd: string | null) =>
     invoke<Note>('update_note', { id, title, bodyMd }),
   deleteNote: (id: string) => invoke<void>('delete_note', { id }),
+  /** The reasoning levels a card's model offers (detected first if need be). */
+  cardEffortOptions: (cardId: string) => invoke<CardEffort>('card_effort_options', { cardId }),
+  redetectEffort: (cardId: string) => invoke<CardEffort>('redetect_effort', { cardId }),
+  /** Put back the library changes Ask everything made from one answer. */
+  undoChanges: (batchId: string) => invoke<void>('undo_changes', { batchId }),
   /** A title made from an untitled note's opening heading/bold line. */
   suggestTitle: (noteId: string, line: string) => invoke<string>('suggest_title', { noteId, line }),
   /** Where the user was reading in a note (UTF-8 byte offset). */

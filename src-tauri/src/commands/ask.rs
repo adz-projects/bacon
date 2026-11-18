@@ -128,9 +128,12 @@ pub async fn ask_send(
         }
         Err(_) => Vec::new(),
     };
-    let prompt = crate::grants::annotate(ask_prompt(&map, &context, &question), &named);
+    // Ask everything may change the library when asked (crate::organize);
+    // folder chat stays read-only.
+    let can_act = conv.scope_folder_id.is_none();
+    let prompt = crate::grants::annotate(ask_prompt(&map, &context, &question, can_act), &named);
 
-    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed);
+    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed, can_act);
     Ok(())
 }
 
@@ -202,7 +205,7 @@ pub async fn compile_send(
     }
     let (context, allowed) = library::format_context(&pool, &hits).await?;
     let prompt = compile_prompt(&context, item_ids.len());
-    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed);
+    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed, false);
     Ok(())
 }
 
@@ -267,11 +270,16 @@ pub(crate) async fn previous_user_question(
         .filter(|t| t.chars().count() <= FOLLOW_UP_CUE_CHARS)
 }
 
-fn ask_prompt(map: &str, context: &str, question: &str) -> String {
+fn ask_prompt(map: &str, context: &str, question: &str, can_act: bool) -> String {
     let passages = if context.trim().is_empty() {
         "(no passage matched this question)\n"
     } else {
         context
+    };
+    let acting = if can_act {
+        format!("{}\n\n", crate::organize::ACTIONS_GUIDE)
+    } else {
+        String::new()
     };
     format!(
         "{guide}\n\n\
@@ -283,6 +291,7 @@ fn ask_prompt(map: &str, context: &str, question: &str) -> String {
          cite each claim [chunk:ID]. If the library does not cover the question, say so plainly \
          (\"Your library doesn't cover this\") and point to the closest documents in the map if \
          there are any - do not fill the gap from general knowledge, and do not guess.\n\n\
+         {acting}\
          <library_map>\n{map}</library_map>\n\n\
          <passages>\n{passages}</passages>\n\n\
          {message}",
@@ -313,18 +322,28 @@ fn spawn_answer_turn(
     conversation_id: String,
     prompt: String,
     allowed: HashSet<String>,
+    can_act: bool,
 ) {
     tauri::async_runtime::spawn(async move {
         let client = match crate::bigtiny::client::ensure_client(&app) {
             Ok(c) => c,
             Err(e) => {
-                emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new());
+                emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None);
                 return;
             }
         };
         let app2 = app.clone();
         let cid = conversation_id.clone();
-        let outcome = failover::send_turn(
+        // Ask and folder chat start from their Settings → AI models choice.
+        let defaults = app
+            .state::<AppState>()
+            .config
+            .lock()
+            .unwrap()
+            .ai_defaults
+            .ask
+            .clone();
+        let outcome = failover::send_turn_preferring(
             &app,
             &client,
             &session_id,
@@ -332,6 +351,8 @@ fn spawn_answer_turn(
             false,
             // Search and RAG never reach the web.
             crate::approvals::ToolScope::Library,
+            Some(defaults.effort_wanted()),
+            defaults.provider_id.as_deref(),
             move |delta| {
                 let _ = app2.emit(
                     "ask://delta",
@@ -352,15 +373,21 @@ fn spawn_answer_turn(
                 } else {
                     Vec::new()
                 };
+                let changes = if can_act && outcome.error.is_none() {
+                    crate::organize::apply_answer(&app, &outcome.text).await
+                } else {
+                    None
+                };
                 emit_answer_done(
                     &app,
                     &conversation_id,
                     &outcome.text,
                     outcome.error,
                     citations,
+                    changes,
                 );
             }
-            Err(e) => emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new()),
+            Err(e) => emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None),
         }
     });
 }
@@ -371,6 +398,7 @@ fn emit_answer_done(
     text: &str,
     error: Option<String>,
     citations: Vec<Citation>,
+    changes: Option<crate::organize::AppliedBatch>,
 ) {
     let _ = app.emit(
         "ask://done",
@@ -379,6 +407,7 @@ fn emit_answer_done(
             "text": text,
             "error": error,
             "citations": citations,
+            "changes": changes,
         }),
     );
 }
@@ -388,8 +417,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_ask_everything_is_told_it_can_change_the_library() {
+        assert!(ask_prompt("MAP", "CTX", "Q", true).contains("```bacon-actions"));
+        assert!(!ask_prompt("MAP", "CTX", "Q", false).contains("bacon-actions"));
+    }
+
+    #[test]
     fn the_ask_prompt_is_library_only_and_explains_the_structure() {
-        let prompt = ask_prompt("MAP", "CTX", "Q");
+        let prompt = ask_prompt("MAP", "CTX", "Q", false);
         assert!(prompt.contains("ONLY this library"));
         assert!(prompt.contains("say so plainly"));
         assert!(prompt.contains("do not fill the gap from general knowledge"));
@@ -403,12 +438,12 @@ mod tests {
 
     #[test]
     fn an_empty_retrieval_is_stated_not_left_blank() {
-        assert!(ask_prompt("MAP", "", "Q").contains("(no passage matched this question)"));
+        assert!(ask_prompt("MAP", "", "Q", false).contains("(no passage matched this question)"));
     }
 
     #[test]
     fn history_shows_the_question_not_the_prompt() {
-        let prompt = ask_prompt("MAP", "CTX", "what is X?");
+        let prompt = ask_prompt("MAP", "CTX", "what is X?", false);
         assert_eq!(chat::display_text("user", &prompt), "what is X?");
     }
 }

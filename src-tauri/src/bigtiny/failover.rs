@@ -58,15 +58,6 @@ pub fn forget_effort_rejections() {
     *EFFORT_REJECTED.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
-/// The engine's `thinking_effort` value for a setting: `default` (or empty)
-/// means the model's own, sent as `""`.
-pub fn effort_value(setting: &str) -> String {
-    match setting.trim() {
-        "" | "default" => String::new(),
-        level => level.to_string(),
-    }
-}
-
 fn cooled_now() -> HashSet<String> {
     let mut guard = COOLED.lock().unwrap_or_else(|p| p.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -219,17 +210,22 @@ async fn candidates(app: &AppHandle, need_vision: bool) -> Vec<Candidate> {
 /// provider it came from. With `effort`, the session's reasoning effort is set
 /// too (`""` = the model's default; always that for a card that refused one).
 async fn pin(
+    app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     candidate: &Candidate,
     effort: Option<&str>,
 ) -> Result<(), String> {
     let mut body = json!({ "provider": candidate.id, "model": Value::Null });
-    if let Some(level) = effort {
+    if let Some(wanted) = effort {
+        // Checked against this card's own detected ladder (crate::effort):
+        // a fallback card gets the nearest level it takes.
         let level = if effort_rejected(&candidate.id) {
-            ""
+            String::new()
         } else {
-            level
+            let state = app.state::<AppState>();
+            let cfg = state.config.lock().unwrap();
+            crate::effort::level_for(&cfg, &candidate.id, wanted)
         };
         body["thinking_effort"] = json!(level);
     }
@@ -354,7 +350,7 @@ pub async fn send_turn_preferring(
         &plan,
         |c| {
             let c = c.clone();
-            async move { pin(client, session_id, &c, effort).await }
+            async move { pin(app, client, session_id, &c, effort).await }
         },
         |c, is_last| {
             let body = body.clone();
@@ -376,7 +372,8 @@ pub async fn send_turn_preferring(
                     // The model takes no effort setting: ask again at its default.
                     tracing::info!("{} refused the reasoning effort; using its default", c.name);
                     mark_effort_rejected(&c.id);
-                    pin(client, session_id, &c, effort).await?;
+                    crate::effort::on_effort_rejected(app, &c.id);
+                    pin(app, client, session_id, &c, effort).await?;
                     outcome = send_when_free(client, session_id, body, limit, &mut forward).await?;
                 }
                 if outcome.failover {

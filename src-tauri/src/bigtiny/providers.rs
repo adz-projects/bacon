@@ -35,10 +35,18 @@ fn normalize_scheme(base_url: &str) -> String {
 }
 
 pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
-    let (profiles, default_id) = {
+    let (profiles, default_id, anthropic_thinking) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        (cfg.providers.clone(), cfg.active_provider_id.clone())
+        // Anthropic cards carry the detected thinking mode (adaptive / budget).
+        let modes: std::collections::HashMap<String, String> = cfg
+            .providers
+            .iter()
+            .filter_map(|p| {
+                crate::effort::anthropic_thinking_for(&cfg, p).map(|m| (p.id.clone(), m))
+            })
+            .collect();
+        (cfg.providers.clone(), cfg.active_provider_id.clone(), modes)
     };
     // Keys are read in parallel (each is a blocking Credential Manager
     // round-trip). A read that FAILED is not "no key": that card's PATCH
@@ -59,11 +67,15 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
         // The engine's own tie-breaker (when nothing pins a provider) follows
         // the ranking too: lower is preferred.
         card.priority = rank as i64 + 1;
+        card.config["anthropic_thinking"] = json!(anthropic_thinking.get(&profile.id));
         cards.push(card);
     }
     let client = ensure_client(app)?;
     super::failover::forget_effort_rejections();
-    sync_cards(&client, &cards, default_id.as_deref()).await
+    let result = sync_cards(&client, &cards, default_id.as_deref()).await;
+    // A new card, or a card's new model, gets its reasoning levels looked up.
+    crate::effort::spawn_detect_missing(app);
+    result
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -244,9 +244,21 @@ async fn partner_turn(
     );
     let app2 = app.clone();
     let nid = note_id.to_string();
-    // The chat's own model goes first (the ranked rest behind it); its effort
-    // is pinned every turn, so going back to "default" really clears it.
-    let effort = failover::effort_value(partner.effort.as_deref().unwrap_or("default"));
+    // The chat's own model goes first — else the partner default from
+    // Settings → AI models — with the ranked rest behind it. Its effort is
+    // pinned every turn (checked against the card's own ladder).
+    let defaults = tauri::Manager::state::<crate::state::AppState>(app)
+        .config
+        .lock()
+        .unwrap()
+        .ai_defaults
+        .partner
+        .clone();
+    let preferred = partner.provider_id.clone().or(defaults.provider_id.clone());
+    let effort = partner
+        .effort
+        .clone()
+        .unwrap_or_else(|| defaults.effort_wanted());
     let outcome = failover::send_turn_preferring(
         app,
         &client,
@@ -255,7 +267,7 @@ async fn partner_turn(
         false,
         crate::approvals::ToolScope::LibraryAndWeb,
         Some(effort),
-        partner.provider_id.as_deref(),
+        preferred.as_deref(),
         move |delta| {
             let _ = app2.emit("partner://delta", json!({ "note_id": nid, "text": delta }));
         },

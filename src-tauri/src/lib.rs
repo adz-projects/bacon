@@ -8,6 +8,7 @@ mod commands;
 mod config;
 mod db;
 mod decider;
+mod effort;
 mod export;
 mod filing;
 mod grants;
@@ -15,6 +16,8 @@ mod import;
 mod library;
 mod lifecycle;
 mod models;
+mod openrouter;
+mod organize;
 mod pending;
 mod reference;
 mod reset;
@@ -157,6 +160,9 @@ pub fn run() {
             commands::stack::restart_backend,
             commands::notes::list_folders,
             commands::titles::suggest_title,
+            organize::undo_changes,
+            effort::card_effort_options,
+            effort::redetect_effort,
             commands::notes::get_note_position,
             commands::notes::set_note_position,
             commands::notes::create_folder,

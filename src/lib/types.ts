@@ -21,8 +21,8 @@ export interface Config {
   ribbon_position: string;
   decision_model: DecisionModelSettings;
   citation_style: string;
-  /** Reasoning effort for comment replies: default | off | minimal | low | medium | high. */
-  comment_effort: string;
+  /** The model and reasoning effort each interactive AI use starts from. */
+  ai_defaults: AiDefaults;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
   setup_completed: boolean;
@@ -31,6 +31,29 @@ export interface Config {
   partner_mcp_servers: string[];
   grant_mentioned_paths: boolean;
   filing: FilingConfig;
+}
+
+/** One AI use's starting card and effort. `provider_id: null` = the
+    first-ranked card; `effort: null` = that model's default level. */
+export interface UseDefault {
+  provider_id: string | null;
+  effort: string | null;
+}
+
+export interface AiDefaults {
+  comments: UseDefault;
+  partner: UseDefault;
+  /** Ask everything and folder chat. */
+  ask: UseDefault;
+}
+
+/** A card's detected reasoning levels (`effort/mod.rs`, after Kitty). */
+export interface CardEffort {
+  /** Lowest first, Off (0 stars) first when offered; empty = no control. */
+  options: { value: string; name: string; stars: number }[];
+  default_value: string | null;
+  source_label: string | null;
+  detected: boolean;
 }
 
 export interface ProviderProfile {
@@ -301,11 +324,19 @@ export interface Citation {
   read_by: 'text' | 'vision';
 }
 
+/** Library changes Ask everything made from one answer (`organize.rs`). */
+export interface AppliedChanges {
+  /** For Undo; null when nothing was changed. */
+  batch_id: string | null;
+  lines: { text: string; applied: boolean }[];
+}
+
 export interface AskDone {
   conversation_id: string;
   text: string;
   error: string | null;
   citations: Citation[];
+  changes: AppliedChanges | null;
 }
 
 export interface CommentDone {

@@ -5,7 +5,8 @@ import {
   styleAtLine,
   toggleListPrefix,
   cursorAfterRestyle,
-  normalizeTypedBullet,
+  blockAutoformat,
+  blockPrefixEnd,
   wordCount,
 } from './markdown';
 
@@ -94,11 +95,23 @@ describe('starting a style on an empty line', () => {
     expect(cursorAfterRestyle('# hello', 'hello', 7)).toBe(5);
   });
 
-  it('writes a typed * or + bullet as -', () => {
-    expect(normalizeTypedBullet('*')).toBe('- ');
-    expect(normalizeTypedBullet('  +')).toBe('  - ');
-    expect(normalizeTypedBullet('-')).toBe('- ');
-    expect(normalizeTypedBullet('a *')).toBeNull();
-    expect(normalizeTypedBullet('**')).toBeNull();
+  it('formats a bare line-start marker, keeping a literal form for undo', () => {
+    expect(blockAutoformat('*')).toEqual({ literal: '\\* ', formatted: '- ' });
+    expect(blockAutoformat('  +')).toEqual({ literal: '  \\+ ', formatted: '  - ' });
+    expect(blockAutoformat('-')).toEqual({ literal: '\\- ', formatted: '- ' });
+    expect(blockAutoformat('##')).toEqual({ literal: '\\## ', formatted: '## ' });
+    expect(blockAutoformat('>')).toEqual({ literal: '\\> ', formatted: '> ' });
+    expect(blockAutoformat('3.')).toEqual({ literal: '3\\. ', formatted: '3. ' });
+    expect(blockAutoformat('a *')).toBeNull();
+    expect(blockAutoformat('**')).toBeNull();
+    expect(blockAutoformat('  #')).toBeNull();
+  });
+
+  it('measures a line’s block markup', () => {
+    expect(blockPrefixEnd('# Title')).toBe(2);
+    expect(blockPrefixEnd('> said')).toBe(2);
+    expect(blockPrefixEnd('  - item')).toBe(4);
+    expect(blockPrefixEnd('12. item')).toBe(4);
+    expect(blockPrefixEnd('plain')).toBe(0);
   });
 });

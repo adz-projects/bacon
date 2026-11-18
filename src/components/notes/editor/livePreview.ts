@@ -240,7 +240,9 @@ function build(view: EditorView): DecorationSet {
         } else if (name === 'Blockquote') {
           addLineClass(node.from, node.to, 'cm-quote');
         } else if (name === 'QuoteMark') {
-          hide(node.from, node.to);
+          // The > and the space after it, so quoted text does not start indented.
+          const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
+          hide(node.from, end);
         } else if (name === 'BulletList' || name === 'OrderedList') {
           // Room after a list's last line, before whatever follows it.
           if (node.node.parent?.name !== 'ListItem') {
@@ -452,5 +454,33 @@ export const livePreview = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations }
 );
+
+/** The ranges of text the preview hides or draws as a widget (markup the
+    reader never sees), overlapping `from`..`to`, in order. The editor's
+    cursor movement and deletion work in visible characters off this. */
+export function hiddenRanges(
+  view: EditorView,
+  from: number,
+  to: number
+): { from: number; to: number }[] {
+  const decos = view.plugin(livePreview)?.decorations;
+  const out: { from: number; to: number }[] = [];
+  decos?.between(from, to, (a, b, value) => {
+    const spec = value.spec as { class?: string; widget?: unknown };
+    // Marks carry a class; line decorations are points. What is left replaces text.
+    if (b > a && (spec.widget !== undefined || spec.class === undefined)) {
+      out.push({ from: a, to: b });
+    }
+  });
+  out.sort((x, y) => x.from - y.from);
+  // Adjacent hidden ranges (`**` then `](url)`) act as one.
+  const merged: { from: number; to: number }[] = [];
+  for (const r of out) {
+    const last = merged[merged.length - 1];
+    if (last && r.from <= last.to) last.to = Math.max(last.to, r.to);
+    else merged.push({ ...r });
+  }
+  return merged;
+}
 
 export type { Range };

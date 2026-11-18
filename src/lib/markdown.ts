@@ -179,13 +179,32 @@ function blockPrefixLength(line: string): number {
   return m ? m[0].length : 0;
 }
 
-/** `- `, `* ` or `+ ` typed at the start of a line becomes `- `, so every
-    bulleted list is written the same way the toolbar writes one. Returns the line's
-    new start, or null when `beforeCursor` (the line up to the cursor, the
-    space just typed not yet in it) is not a bare marker. */
-export function normalizeTypedBullet(beforeCursor: string): string | null {
-  const m = /^(\s*)[-*+]$/.exec(beforeCursor);
-  return m ? `${m[1]}- ` : null;
+/** A space typed after a bare marker at the start of a line formats the line
+    (`- ` bullet, `1. ` numbered item, `# ` heading, `> ` quote). Returns the
+    line's start as typed but kept literal (`literal`, the marker escaped — what
+    Ctrl+Z goes back to) and as formatted (`formatted`); null when
+    `beforeCursor` (the line up to the cursor, before the space) is not a bare
+    marker. `*`/`+` bullets are written `-`, as the toolbar writes them. */
+export function blockAutoformat(
+  beforeCursor: string
+): { literal: string; formatted: string } | null {
+  const m = /^(\s*)([-*+]|#{1,6}|>|\d{1,9}[.)])$/.exec(beforeCursor);
+  if (!m) return null;
+  const [, indent, marker] = m;
+  // Headings and quotes do not nest under list indentation.
+  if ((marker.startsWith('#') || marker === '>') && indent.length > 0) return null;
+  const literal = /^\d/.test(marker)
+    ? `${indent}${marker.slice(0, -1)}\\${marker.slice(-1)} `
+    : `${indent}\\${marker} `;
+  const formatted = /^[-*+]$/.test(marker) ? `${indent}- ` : `${indent}${marker} `;
+  return { literal, formatted };
+}
+
+/** The length of a line's block markup (`# `, `> `, `- `, `12. `, with any
+    indentation before a list marker); 0 for a plain line. */
+export function blockPrefixEnd(line: string): number {
+  const m = /^(#{1,6}[ \t]+|>[ \t]?|\s*[-*+][ \t]+|\s*\d{1,9}[.)][ \t]+)/.exec(line);
+  return m ? m[0].length : 0;
 }
 
 export function toggleQuotePrefix(lines: string[]): string[] {

@@ -138,15 +138,133 @@ pub fn preexport_checks(body: &str) -> Vec<ExportCheck> {
 /// Word export: same note, same file. The writer is pure and deterministic
 /// (fixed zip timestamps, no clock anywhere in the path).
 pub fn export_docx(title: &str, body: &str, dest: &Path) -> Result<(), String> {
+    let body = docx_dialect(body);
     kitty_doc::docx::write::write_document(
         dest,
-        Some(body),
+        Some(&body),
         kitty_doc::docx::write::WriteMode::Create,
         Some(title),
         "en-US",
     )
     .map(|_| ())
     .map_err(|e| format!("{e:?}"))
+}
+
+/// Zero-width space: put in front of a character that must not start a
+/// list, heading or quote in the Word writer. Invisible in the document.
+const ZWSP: char = '\u{200B}';
+
+/// A note's markdown in the dialect kitty-doc's Word writer reads. That
+/// writer is line-based and simpler than the editor's markdown:
+/// * it has no backslash escapes — the editor keeps a typed `-`, `#`, `>`,
+///   `1.` or `*` literal by escaping it (`\-`); here a line-start one gets a
+///   zero-width space in front instead (so it cannot start a list or heading),
+///   and an inline `\*` becomes `∗`, since the writer pairs any two asterisks;
+/// * it reads italics only as `*x*`, while Bacon writes `_x_`;
+/// * task boxes (`- [ ]`) become ☐ / ☑.
+///
+/// Fenced code is left as it is.
+pub fn docx_dialect(body: &str) -> String {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    for line in body.split('\n') {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+            out.push(line.to_string());
+            continue;
+        }
+        out.push(docx_line(line));
+    }
+    out.join("\n")
+}
+
+fn docx_line(line: &str) -> String {
+    let indent_len = line.len() - line.trim_start().len();
+    let (indent, rest) = line.split_at(indent_len);
+    let mut rest = rest.to_string();
+
+    // Task boxes.
+    for (from, to) in [("- [ ] ", "- ☐ "), ("- [x] ", "- ☑ "), ("- [X] ", "- ☑ ")] {
+        if let Some(tail) = rest.strip_prefix(from) {
+            rest = format!("{to}{tail}");
+        }
+    }
+    // A literal (escaped) block marker at the line start.
+    let mut head = String::new();
+    if let Some(after) = rest.strip_prefix('\\') {
+        if let Some(c) = after.chars().next().filter(|c| "-+*#>".contains(*c)) {
+            head = format!("{ZWSP}{c}");
+            rest = after[c.len_utf8()..].to_string();
+        }
+    } else if let Some(pos) = rest.find("\\.") {
+        if pos > 0 && rest[..pos].chars().all(|c| c.is_ascii_digit()) {
+            head = format!("{}.{ZWSP}", &rest[..pos]);
+            rest = rest[pos + 2..].to_string();
+        }
+    }
+    format!("{indent}{head}{}", docx_inline(&rest))
+}
+
+/// Inline: Bacon's `_italic_` as `*italic*`, escapes resolved; inline code
+/// spans untouched.
+fn docx_inline(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`' {
+            // Copy a code span through its closing backtick.
+            if let Some(end) = chars[i + 1..].iter().position(|&x| x == '`') {
+                out.extend(&chars[i..=i + 1 + end]);
+                i += end + 2;
+                continue;
+            }
+        }
+        if c == '\\' {
+            if let Some(&next) = chars.get(i + 1) {
+                if next.is_ascii_punctuation() {
+                    out.push(match next {
+                        '*' => '∗',
+                        other => other,
+                    });
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if c == '_' && !word(i.checked_sub(1).and_then(|p| chars.get(p))) {
+            // An opening `_` (not inside a word) followed by text and a closing
+            // `_` that is not inside a word either.
+            if chars.get(i + 1).is_some_and(|n| !n.is_whitespace()) {
+                let close = (i + 2..chars.len()).find(|&j| {
+                    chars[j] == '_'
+                        && !chars[j - 1].is_whitespace()
+                        && chars[j - 1] != '\\'
+                        && !word(chars.get(j + 1))
+                });
+                if let Some(j) = close {
+                    out.push('*');
+                    out.push_str(&docx_inline(&chars[i + 1..j].iter().collect::<String>()));
+                    out.push('*');
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// One piece of an assembled document, in reading order.
@@ -293,6 +411,25 @@ fn sanitize_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_reach_the_word_writer_in_its_own_dialect() {
+        // Italics as the writer reads them; snake_case left alone.
+        assert_eq!(
+            docx_dialect("an _idea_ in my_var_name"),
+            "an *idea* in my_var_name"
+        );
+        // Escaped (literal) line-start markers cannot start a list or heading.
+        assert_eq!(docx_dialect("\\- not a bullet"), "\u{200B}- not a bullet");
+        assert_eq!(docx_dialect("\\# of items"), "\u{200B}# of items");
+        assert_eq!(docx_dialect("3\\. done"), "3.\u{200B} done");
+        // Inline escapes resolve; a literal asterisk cannot pair up.
+        assert_eq!(docx_dialect("2*3\\*4"), "2*3∗4");
+        // Task boxes, and code left as it is.
+        assert_eq!(docx_dialect("- [ ] a\n- [x] b"), "- ☐ a\n- ☑ b");
+        assert_eq!(docx_dialect("```\n_x_ \\-\n```"), "```\n_x_ \\-\n```");
+        assert_eq!(docx_dialect("use `_x_` here"), "use `_x_` here");
+    }
 
     const BODY: &str = "# Title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nText\n\n| X |\n| --- |\n| 9 |\n";
 

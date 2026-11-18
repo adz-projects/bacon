@@ -17,12 +17,7 @@ import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view'
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { ipc } from '@/lib/ipc';
-import {
-  INLINE_MARKERS,
-  normalizeTypedBullet,
-  toggleInline,
-  type InlineMark,
-} from '@/lib/markdown';
+import { INLINE_MARKERS, blockAutoformat, toggleInline, type InlineMark } from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
 import type { HotkeyId } from '@/lib/hotkeys';
@@ -259,22 +254,24 @@ export const wordProcessorTyping: Extension = [
     const line = state.doc.lineAt(from);
     const before = state.sliceDoc(line.from, from);
     if (text === ' ') {
-      // `- `, `* ` or `+ ` at the start of a line becomes a bullet (the same
-      // `- ` the toolbar makes) — as an autoformat of its own in the undo
-      // history: Ctrl+Z right after it leaves the dash as typed, a plain
-      // character (escaped, so it never turns back into a list).
-      const bullet = normalizeTypedBullet(before);
-      if (bullet && isPlainText(state, line.from)) {
-        const marker = before.trimStart();
-        const literal = `${before.slice(0, before.length - marker.length)}\\${marker} `;
+      // A bare marker at the start of a line (`- `, `* `, `1. `, `# `, `> `)
+      // formats the line — as an autoformat of its own in the undo history:
+      // Ctrl+Z right after it leaves the characters as typed, kept literal
+      // (escaped, so they never turn back into markup).
+      const auto = blockAutoformat(before);
+      if (auto && isPlainText(state, line.from)) {
         view.dispatch({
-          changes: { from: line.from, to: from, insert: literal },
-          selection: EditorSelection.cursor(line.from + literal.length),
+          changes: { from: line.from, to: from, insert: auto.literal },
+          selection: EditorSelection.cursor(line.from + auto.literal.length),
           userEvent: 'input.type',
         });
         view.dispatch({
-          changes: { from: line.from, to: line.from + literal.length, insert: bullet },
-          selection: EditorSelection.cursor(line.from + bullet.length),
+          changes: {
+            from: line.from,
+            to: line.from + auto.literal.length,
+            insert: auto.formatted,
+          },
+          selection: EditorSelection.cursor(line.from + auto.formatted.length),
           userEvent: 'input.autoformat',
           annotations: isolateHistory.of('full'),
         });

@@ -74,7 +74,8 @@ describe('live preview: links and strikethrough', () => {
     const heading = decorations('# Title\nbody', 4);
     expect(heading.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['# ']);
     const quote = decorations('> said\nbody', 4);
-    expect(quote.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['>']);
+    // The > and its space, so quoted text does not start indented.
+    expect(quote.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['> ']);
     const code = decorations('use `x` here', 5);
     expect(code.filter((s) => s.className === undefined).map((s) => s.text)).toEqual(['`', '`']);
   });

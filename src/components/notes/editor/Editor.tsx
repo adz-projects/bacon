@@ -50,6 +50,8 @@ import {
   setCommentRanges,
 } from './commentAnchors';
 import { diffView, setDiffBase } from './diffView';
+import { seamlessEditing } from './seamless';
+import { richClipboard } from './clipboard';
 
 export interface EditorController {
   applyStyle: (style: BlockStyle) => void;
@@ -276,6 +278,8 @@ export default function Editor({
           tableCompartment.current.of(diffAgainst !== null ? [] : tableEditing),
           autolink,
           wordProcessorTyping,
+          seamlessEditing,
+          richClipboard,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           selectionBubble(
             {

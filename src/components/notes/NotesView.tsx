@@ -16,7 +16,15 @@ import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
 import Toolbar from './editor/Toolbar';
-import { FolderIcon, NewNoteIcon, TagIcon } from './editor/icons';
+import {
+  CommentsIcon,
+  DiffIcon,
+  FolderIcon,
+  HistoryIcon,
+  NewNoteIcon,
+  TagIcon,
+} from './editor/icons';
+import NoteMoreMenu from './NoteMoreMenu';
 import { NO_MARKS, type CiteContext, type LinkContext, type MarkState } from './editor/formatting';
 import CiteDialog from './CiteDialog';
 import LinkDialog from './LinkDialog';
@@ -152,7 +160,11 @@ export default function NotesView() {
       <DragGhost />
       {pendingVaultMove && (
         <ConfirmDialog
-          title={`Move “${pendingVaultMove.title || 'Untitled'}” to the vault?`}
+          title={
+            pendingVaultMove.ids.length > 1
+              ? `Move ${pendingVaultMove.title} to the vault?`
+              : `Move “${pendingVaultMove.title || 'Untitled'}” to the vault?`
+          }
           message="From then on the assistant never reads it: it is taken out of search, and its comments and tags are removed. If the vault is encrypted, its version history is removed too."
           confirmLabel="Move to vault"
           onConfirm={() =>
@@ -386,6 +398,11 @@ function NoteEditorView() {
         // Filing runs on close/idle, never while editing (rule 6). It files the
         // note on its own; nobody is asked.
         await ipc.maybeFileNote(note.id).catch(() => {});
+        // Filing also tags the note: show its tags as they now are.
+        await useNotesStore
+          .getState()
+          .refreshCurrentTags()
+          .catch(() => {});
       })();
     }, IDLE_SNAPSHOT_MS);
     return () => clearTimeout(timer);
@@ -544,12 +561,14 @@ function NoteEditorView() {
           placeholder="Untitled"
           aria-label="Note title"
         />
-        {/* Tags and folder are small icons; hovering says what they are.
-            The folder icon is the folder <select> itself (transparent over
-            the icon), so moving the note stays one keyboard-operable control. */}
+        {/* One button style throughout (option B): tags and folder are icons
+            whose names show on hover; the everyday actions are icon + word;
+            Export and Delete live in the ⋯ menu. The folder icon is the folder
+            <select> itself (transparent over the icon), so moving the note
+            stays one keyboard-operable control. */}
         {note.folder_id !== VAULT && (
           <button
-            className={`header-icon${currentTags.length > 0 ? ' has-value' : ''}`}
+            className={`header-btn${currentTags.length > 0 ? ' has-value' : ''}`}
             onClick={() => setTagsOpen(true)}
             title={
               currentTags.length > 0
@@ -563,13 +582,11 @@ function NoteEditorView() {
             }
           >
             <TagIcon />
-            {currentTags.length > 0 && (
-              <span className="header-icon-count">{currentTags.length}</span>
-            )}
+            {currentTags.length > 0 && <span className="header-count">{currentTags.length}</span>}
           </button>
         )}
         <span
-          className="header-icon header-folder"
+          className="header-btn header-folder"
           title={`Folder: ${folderPath(folders, note.folder_id)}`}
         >
           <FolderIcon />
@@ -589,48 +606,49 @@ function NoteEditorView() {
             ))}
           </select>
         </span>
+        <span className="header-sep" aria-hidden="true" />
         <button
-          className="header-icon"
+          className="header-btn"
           onClick={() => void startNewNote()}
-          title="New note (selected text is copied into it)"
-          aria-label="New note"
+          title="Start a new note (selected text is copied into it)"
         >
           <NewNoteIcon />
+          New
         </button>
         {note.folder_id !== VAULT && (
           // Opens the panel — comments and the writing partner — including
           // when every comment is resolved (there is no highlight left to
           // click) and when there are none yet.
           <button
-            className="icon-btn"
+            className={`header-btn${threadsOpen ? ' active' : ''}`}
             onClick={() => setThreadsOpen((o) => !o)}
             aria-expanded={threadsOpen}
             title="Show the comments on this note and the writing partner"
           >
-            Comments{threads.length > 0 ? ` (${threads.length})` : ''}
+            <CommentsIcon />
+            Comments
+            {threads.length > 0 && <span className="header-count">{threads.length}</span>}
           </button>
         )}
         <button
-          className="icon-btn"
+          className={`header-btn${historyOpen ? ' active' : ''}`}
           onClick={() => setHistoryOpen(!historyOpen)}
           aria-expanded={historyOpen}
+          title="Earlier versions of this note"
         >
+          <HistoryIcon />
           History
         </button>
         <button
-          className={`icon-btn${diffOpen ? ' active' : ''}`}
+          className={`header-btn${diffOpen ? ' active' : ''}`}
           onClick={toggleDiff}
           aria-pressed={diffOpen}
           title="Compare this note to a previous revision"
         >
+          <DiffIcon />
           Diff
         </button>
-        <button className="icon-btn" onClick={() => setExportOpen(true)}>
-          Export
-        </button>
-        <button className="icon-btn" onClick={() => setDeleting(true)} aria-label="Delete note">
-          Delete
-        </button>
+        <NoteMoreMenu onExport={() => setExportOpen(true)} onDelete={() => setDeleting(true)} />
       </div>
       {diffOpen && (
         <DiffBar

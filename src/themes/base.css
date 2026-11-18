@@ -576,6 +576,12 @@ button.tree-toggle:hover {
   background: var(--surface);
 }
 
+/* Selected (single click, Ctrl/Shift for several); a double click opens. */
+.note-row.selected,
+.note-row.selected:hover {
+  background: var(--selection);
+}
+
 .note-row .note-title {
   flex: 1;
   font-family: var(--font-serif);
@@ -2538,32 +2544,62 @@ kbd {
   flex-shrink: 1;
 }
 
-.header-icon {
+/* Every header control is the same borderless button: icon alone for tags and
+   folder (names on hover), icon + word for the actions. */
+.header-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.2rem;
-  padding: 0.3rem 0.35rem;
-  border: 1px solid transparent;
+  gap: 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border: none;
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.header-icon:hover,
-.header-icon:focus-within {
+.header-btn:hover,
+.header-btn:focus-within {
   color: var(--text);
   background: var(--surface-2);
 }
 
-.header-icon.has-value {
+.header-btn.has-value {
   color: var(--text);
 }
 
-.header-icon-count {
+.header-btn.active {
+  color: var(--accent);
+}
+
+.header-count {
+  font-size: 0.72rem;
   font-variant-numeric: lining-nums;
+}
+
+.header-sep {
+  width: 1px;
+  height: 1.1rem;
+  background: var(--border);
+  margin: 0 0.3rem;
+}
+
+.note-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.note-more-menu button svg {
+  color: var(--text-muted);
+}
+
+.note-more-menu .danger-item,
+.note-more-menu .danger-item svg {
+  color: var(--danger-text);
 }
 
 /* The folder select covers its icon, invisible: a click opens the list, and
@@ -2581,4 +2617,36 @@ kbd {
 .header-folder:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* Library changes Ask everything made from an answer, with Undo. */
+.ask-changes {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: var(--font-family);
+  font-size: 0.82rem;
+}
+
+.ask-changes ul {
+  margin: 0 0 0.4rem;
+  padding: 0;
+  list-style: none;
+}
+
+.ask-changes li.refused {
+  color: var(--text-muted);
+}
+
+/* Settings → AI models: one card per use, model and effort side by side. */
+.ai-use .ai-use-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.ai-use .ai-use-fields .field {
+  flex: 1 1 240px;
+  min-width: 0;
 }

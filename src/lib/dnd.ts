@@ -27,6 +27,13 @@ export interface DragItem {
   label: string;
   /** Where it lives now: a note/source's folder, or a folder's parent (null = top level). */
   fromId: string | null;
+  /** Several selected notes/sources dragged together (this item among them). */
+  group?: DragItem[];
+}
+
+/** Everything a drag carries: the group, or the one item. */
+export function dragMembers(item: DragItem): DragItem[] {
+  return item.group && item.group.length > 0 ? item.group : [item];
 }
 
 interface DndState {
@@ -66,6 +73,16 @@ export function isInside(folders: Folder[], candidate: string, ancestor: string)
 
 /** The rules for what may be dropped where. The backend re-checks them. */
 export function canDrop(item: DragItem, targetId: string, folders: Folder[]): boolean {
+  if (item.group && item.group.length > 1) {
+    // A group lands only where every member may go, and somewhere at least
+    // one of them is not already.
+    const members = item.group.map((m) => ({ ...m, group: undefined }));
+    return (
+      members.every(
+        (m) => m.kind !== 'folder' && (m.fromId === targetId || canDrop(m, targetId, folders))
+      ) && members.some((m) => m.fromId !== targetId)
+    );
+  }
   if (targetId === ROOT_DROP) return item.kind === 'folder' && item.fromId !== null;
   if (!folders.some((f) => f.id === targetId)) return false;
   // The vault holds notes and nothing else.
@@ -110,6 +127,30 @@ export function folderIdAtPhysicalPoint(x: number, y: number): string | null {
 
 async function performDrop(item: DragItem, targetId: string): Promise<void> {
   const store = useNotesStore.getState();
+  if (item.group && item.group.length > 1) {
+    try {
+      const moving = item.group.filter((m) => m.fromId !== targetId);
+      const notes = moving.filter((m) => m.kind === 'note');
+      if (targetId === VAULT) {
+        // One question for the whole group (only notes can go there).
+        useNotesStore.setState({
+          pendingVaultMove: {
+            ids: notes.map((n) => n.id),
+            title: notes.length === 1 ? notes[0].label : `${notes.length} notes`,
+          },
+        });
+        return;
+      }
+      for (const m of moving) {
+        if (m.kind === 'note') await store.moveNoteTo(m.id, targetId);
+        else if (m.kind === 'source') await store.moveSourceTo(m.id, targetId);
+      }
+      useDndStore.setState({ revealFolderId: targetId });
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+    return;
+  }
   try {
     if (item.kind === 'note')
       await store.requestMoveNote(item.id, item.label, item.fromId ?? '', targetId);

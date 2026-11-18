@@ -100,3 +100,47 @@ export const NewNoteIcon = () => (
     <path d="M12.2 1.4v4M10.2 3.4h4" />
   </Svg>
 );
+
+export const CommentsIcon = () => (
+  <Svg>
+    <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H6l-3 2.5V11H3.5A1.5 1.5 0 0 1 2 9.5v-6Z" />
+  </Svg>
+);
+
+export const HistoryIcon = () => (
+  <Svg>
+    <path d="M2.4 8a5.6 5.6 0 1 0 1.7-4" />
+    <path d="M2.2 2.2v2.6h2.6" />
+    <path d="M8 5v3.2l2.1 1.3" />
+  </Svg>
+);
+
+export const DiffIcon = () => (
+  <Svg>
+    <path d="M4.5 2v8M2.5 4h4" />
+    <path d="M9.5 14h4" />
+    <path d="M11.5 2.5v6.5a2 2 0 0 1-2 2H7" />
+    <path d="m8.5 9.5-1.5 1.5 1.5 1.5" />
+  </Svg>
+);
+
+export const ExportIcon = () => (
+  <Svg>
+    <path d="M9 2.2H4a1 1 0 0 0-1 1v9.6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9" />
+    <path d="M9.5 2h4v4M13.5 2 8 7.5" />
+  </Svg>
+);
+
+export const TrashIcon = () => (
+  <Svg>
+    <path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4" />
+  </Svg>
+);
+
+export const MoreIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+    <circle cx="3.5" cy="8" r="1.2" />
+    <circle cx="8" cy="8" r="1.2" />
+    <circle cx="12.5" cy="8" r="1.2" />
+  </svg>
+);

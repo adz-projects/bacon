@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { ipc } from '@/lib/ipc';
-import { beginPointerDrag } from '@/lib/dnd';
+import { beginPointerDrag, type DragItem } from '@/lib/dnd';
+import {
+  clickSelect,
+  EMPTY_SELECTION,
+  pruneSelection,
+  type ListSelection,
+} from '@/lib/listSelection';
 import LockIcon from '@/components/shared/LockIcon';
 import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
@@ -53,6 +59,67 @@ export default function NoteList() {
   const vault = useVaultStore((s) => s.status);
   const lockVault = useVaultStore((s) => s.lock);
   const vaultLocked = inVault && isLocked(vault);
+
+  // One list of rows (notes, then sources) for selection, opening and dragging.
+  interface Row {
+    key: string;
+    kind: 'note' | 'source';
+    id: string;
+    title: string;
+    folderId: string;
+    time: string;
+    badge?: string;
+  }
+  const rows: Row[] = useMemo(
+    () => [
+      ...notes.map((n) => ({
+        key: `note:${n.id}`,
+        kind: 'note' as const,
+        id: n.id,
+        title: n.title,
+        folderId: n.folder_id,
+        time: n.updated_at,
+      })),
+      ...sources.map((src) => ({
+        key: `source:${src.id}`,
+        kind: 'source' as const,
+        id: src.id,
+        title: src.title,
+        folderId: src.folder_id,
+        time: src.imported_at,
+        badge: src.kind,
+      })),
+    ],
+    [notes, sources]
+  );
+  const order = useMemo(() => rows.map((r) => r.key), [rows]);
+  const [selection, setSelection] = useState<ListSelection>(EMPTY_SELECTION);
+  useEffect(() => setSelection((cur) => pruneSelection(order, cur)), [order]);
+
+  const openRow = (row: Row) => {
+    if (row.kind === 'note') void openNote(row.id);
+    else void openSource(row.id);
+  };
+
+  // Keyboard: arrows move between rows (Shift extends the selection), Enter
+  // opens the focused row, Ctrl+A selects everything.
+  const onListKey = (e: ReactKeyboardEvent<HTMLUListElement>) => {
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.rowKey;
+    const at = focused ? order.indexOf(focused) : -1;
+    if (e.key === 'Enter' && at >= 0) {
+      e.preventDefault();
+      openRow(rows[at]);
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && order.length > 0) {
+      e.preventDefault();
+      const next = Math.min(order.length - 1, Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)));
+      const key = order[next];
+      e.currentTarget.querySelector<HTMLElement>(`[data-row-key="${key}"]`)?.focus();
+      setSelection((cur) => clickSelect(order, cur, key, { shift: e.shiftKey, toggle: false }));
+    } else if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      setSelection({ selected: new Set(order), anchor: order[0] ?? null });
+    }
+  };
 
   const exportFolderList = async () => {
     if (!selectedFolderId) return;
@@ -145,47 +212,67 @@ export default function NoteList() {
           </p>
         </div>
       ) : (
-        <ul className="note-list">
-          {notes.map((note) => (
-            <li key={note.id}>
-              <button
-                className="note-row"
-                onClick={() => void openNote(note.id)}
-                onPointerDown={(e) =>
-                  beginPointerDrag(e, {
-                    kind: 'note',
-                    id: note.id,
-                    label: note.title,
-                    fromId: note.folder_id,
-                  })
-                }
-              >
-                <span className="note-title">{note.title || 'Untitled'}</span>
-                <span className="note-time">{relativeTime(note.updated_at)}</span>
-              </button>
-            </li>
-          ))}
-          {sources.map((source) => (
-            <li key={source.id}>
-              <button
-                className="note-row"
-                onClick={() => void openSource(source.id)}
-                onPointerDown={(e) =>
-                  beginPointerDrag(e, {
-                    kind: 'source',
-                    id: source.id,
-                    label: source.title,
-                    fromId: source.folder_id,
-                  })
-                }
-              >
-                <span className="note-title">
-                  {source.title} <span className="badge">{source.kind}</span>
-                </span>
-                <span className="note-time">{relativeTime(source.imported_at)}</span>
-              </button>
-            </li>
-          ))}
+        <ul
+          className="note-list"
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label="Notes and sources. Enter or double-click opens; Shift and Ctrl select several."
+          onKeyDown={onListKey}
+        >
+          {rows.map((row) => {
+            const isSelected = selection.selected.has(row.key);
+            return (
+              <li key={row.key}>
+                <button
+                  className={`note-row${isSelected ? ' selected' : ''}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  data-row-key={row.key}
+                  onClick={(e) =>
+                    setSelection((cur) =>
+                      clickSelect(order, cur, row.key, {
+                        shift: e.shiftKey,
+                        toggle: e.ctrlKey || e.metaKey,
+                      })
+                    )
+                  }
+                  onDoubleClick={() => openRow(row)}
+                  onPointerDown={(e) => {
+                    const self: DragItem = {
+                      kind: row.kind,
+                      id: row.id,
+                      label: row.title,
+                      fromId: row.folderId,
+                    };
+                    // Dragging a selected row takes the whole selection along.
+                    const group =
+                      isSelected && selection.selected.size > 1
+                        ? rows
+                            .filter((r) => selection.selected.has(r.key))
+                            .map((r) => ({
+                              kind: r.kind,
+                              id: r.id,
+                              label: r.title,
+                              fromId: r.folderId,
+                            }))
+                        : undefined;
+                    beginPointerDrag(e, { ...self, group });
+                  }}
+                >
+                  <span className="note-title">
+                    {row.kind === 'note' ? row.title || 'Untitled' : row.title}
+                    {row.badge && (
+                      <>
+                        {' '}
+                        <span className="badge">{row.badge}</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="note-time">{relativeTime(row.time)}</span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {exportingWord && selectedFolderId && (

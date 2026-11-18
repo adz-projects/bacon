@@ -35,7 +35,9 @@ interface NotesState {
   /// dropped onto the note imports a source and references it).
   pendingInsert: { noteId: string; text: string } | null;
   /// A note waiting for the user to confirm moving it into the vault.
-  pendingVaultMove: { id: string; title: string } | null;
+  /** Notes waiting for the user to confirm a move into the vault. `title`
+      names them in the question (a note's title, or "3 notes"). */
+  pendingVaultMove: { ids: string[]; title: string } | null;
 
   init: (restoreLastNote?: boolean) => Promise<void>;
   refreshLists: () => Promise<void>;
@@ -78,6 +80,9 @@ interface NotesState {
   moveSourceTo: (id: string, folderId: string) => Promise<void>;
   moveCurrentSource: (folderId: string) => Promise<void>;
   refreshCurrentTags: () => Promise<void>;
+  /** Re-read the lists, the open note and its tags after a change made
+      outside the editor (another process, or Ask everything's changes). */
+  syncFromDb: () => void;
   setCurrentTags: (tagIds: string[]) => Promise<void>;
 
   createFolder: (name: string, parentId: string | null) => Promise<void>;
@@ -121,17 +126,21 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       }
     }
     await get().refreshLists();
-    await onDbChanged(() => {
-      const s = get();
-      void s.refreshLists();
-      if (s.currentNote && !s.dirty) {
-        void ipc.getNote(s.currentNote.id).then((note) => {
-          if (get().currentNote?.id === note.id && !get().dirty) {
-            set({ currentNote: note });
-          }
-        });
-      }
-    });
+    await onDbChanged(() => get().syncFromDb());
+  },
+
+  syncFromDb: () => {
+    const s = get();
+    void s.refreshLists();
+    // Tags can change from outside the editor (auto-tagging, bacon-mcp).
+    void s.refreshCurrentTags().catch(() => {});
+    if (s.currentNote && !s.dirty) {
+      void ipc.getNote(s.currentNote.id).then((note) => {
+        if (get().currentNote?.id === note.id && !get().dirty) {
+          set({ currentNote: note });
+        }
+      });
+    }
   },
 
   refreshLists: async () => {
@@ -274,7 +283,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   requestMoveNote: async (id, title, fromFolderId, folderId) => {
     if (folderId === VAULT && fromFolderId !== VAULT) {
-      set({ pendingVaultMove: { id, title } });
+      set({ pendingVaultMove: { ids: [id], title } });
       return;
     }
     await get().moveNoteTo(id, folderId);
@@ -283,7 +292,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   confirmVaultMove: async () => {
     const pending = get().pendingVaultMove;
     set({ pendingVaultMove: null });
-    if (pending) await get().moveNoteTo(pending.id, VAULT);
+    for (const id of pending?.ids ?? []) await get().moveNoteTo(id, VAULT);
   },
 
   cancelVaultMove: () => set({ pendingVaultMove: null }),

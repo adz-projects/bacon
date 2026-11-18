@@ -24,7 +24,11 @@ export default function DragGhost() {
       style={{ left: x + 14, top: y + 14 }}
       role="presentation"
     >
-      <span className="drag-ghost-label">{item.label || 'Untitled'}</span>
+      <span className="drag-ghost-label">
+        {item.group && item.group.length > 1
+          ? `${item.group.length} items`
+          : item.label || 'Untitled'}
+      </span>
       {target && <span className="drag-ghost-target">→ {target}</span>}
     </div>
   );

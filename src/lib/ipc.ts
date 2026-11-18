@@ -208,8 +208,10 @@ export const ipc = {
   /** Apply on a note with text: a revision turn writes the note itself. */
   /** Write (empty note) or Revise: what was typed plus the instruction to
       write the note; the partner's text goes into the note. */
-  writeWithPartner: (noteId: string, message: string | null) =>
-    invoke<void>('write_with_partner', { noteId, message }),
+  /** Write / Revise the note — or, with `asNewNote`, write the piece as a
+      separate new note and leave this one as it is. */
+  writeWithPartner: (noteId: string, message: string | null, asNewNote = false) =>
+    invoke<void>('write_with_partner', { noteId, message, asNewNote }),
   resetPartner: (noteId: string) => invoke<void>('reset_partner', { noteId }),
   /** This partner chat's model (provider card) and effort; null = the default. */
   partnerSettings: (noteId: string) => invoke<PartnerSettings>('partner_settings', { noteId }),

@@ -63,6 +63,11 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
             .getState()
             .show('Revision applied. The previous text is in History.', 'info');
         }
+      } else if (p.new_note) {
+        // The new note sits beside this one; the lists show it at once.
+        void useNotesStore.getState().refreshLists();
+        const title = p.new_note.title || 'Untitled';
+        useToastStore.getState().show(`Saved as a new note: “${title}”`, 'info');
       } else if (p.error && !visible) {
         useToastStore.getState().show(p.error, 'warn');
       }

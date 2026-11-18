@@ -28,7 +28,7 @@ interface PartnerPanelProps {
 /** The text of a reply as it streams, without the note body it is writing:
     that goes into the note, not the chat. */
 function withoutDraft(text: string): string {
-  const at = text.search(/^ {0,3}`{3,}draft\b/im);
+  const at = text.search(/^ {0,3}`{3,}(draft|newnote)\b/im);
   return at === -1 ? text : text.slice(0, at);
 }
 
@@ -187,19 +187,25 @@ export default function PartnerPanel({
 
   /** Write / Revise: what was typed (if anything) plus the instruction to
       write the note. */
-  const write = async () => {
+  const write = async (asNewNote = false) => {
     const target = noteId;
     if (busy || degraded) return;
     const message = input.trim();
     setError(target, null);
     setBusy(target, 'write');
     setInput(target, '');
-    const shown = message || (hasText ? 'Revise the note now.' : 'Write the note now.');
+    const shown =
+      message ||
+      (asNewNote
+        ? 'Write this up as a new note.'
+        : hasText
+          ? 'Revise the note now.'
+          : 'Write the note now.');
     const optimistic: HistoryMessage = { role: 'user', text: shown, citations: [] };
     setMessages((prev) => [...prev, optimistic]);
     try {
       await onBeforeSend?.();
-      await ipc.writeWithPartner(target, message || null);
+      await ipc.writeWithPartner(target, message || null, asNewNote);
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
@@ -240,7 +246,9 @@ export default function PartnerPanel({
           />
         ) : (
           <p key={j} className="hint partner-written">
-            Written into the note. The previous text is in History.
+            {seg.kind === 'newnote'
+              ? 'Saved as a new note.'
+              : 'Written into the note. The previous text is in History.'}
           </p>
         )
       )}
@@ -380,7 +388,7 @@ export default function PartnerPanel({
             type="button"
             className="ghost-btn"
             disabled={busy !== null || degraded || (messages.length === 0 && !input.trim())}
-            onClick={() => void write()}
+            onClick={() => void write(false)}
             title={
               hasText
                 ? 'Send this and have the partner revise the note itself; the current text is kept in History'
@@ -389,6 +397,18 @@ export default function PartnerPanel({
           >
             {hasText ? 'Revise' : 'Write'}
           </button>
+          {hasText && (
+            // The piece as a separate note; this note stays as it is.
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={busy !== null || degraded || (messages.length === 0 && !input.trim())}
+              onClick={() => void write(true)}
+              title="Send this and have the partner write the piece as a new note beside this one; this note is not changed"
+            >
+              Save as new note
+            </button>
+          )}
         </div>
       </form>
       {resetting && (

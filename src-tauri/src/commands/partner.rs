@@ -25,6 +25,18 @@ const PARTNER_PASSAGES: usize = 10;
 /// What a Write / Revise click says in the transcript when nothing was typed.
 const WRITE_MESSAGE: &str = "Write the note now.";
 const REVISE_MESSAGE: &str = "Revise the note now.";
+const NEW_NOTE_MESSAGE: &str = "Write this up as a new note.";
+
+/// The fence a "Save as new note" turn writes in (a revision writes `draft`),
+/// so history can tell the two apart.
+const NEW_NOTE_FENCE: &str = "newnote";
+
+/// Whether a user message is one of the default button messages (not words
+/// the user typed).
+fn is_button_message(m: &str) -> bool {
+    let m = m.trim();
+    m == WRITE_MESSAGE || m == REVISE_MESSAGE || m == NEW_NOTE_MESSAGE
+}
 
 /// What a partner turn is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +47,8 @@ enum Turn {
     Write,
     /// Revise the note's existing text.
     Revise,
+    /// Write the piece as a new, separate note; this note stays as it is.
+    WriteNew,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +58,8 @@ pub struct PartnerReply {
     pub citations: Vec<Citation>,
     /// Some when a revision turn wrote the note: the frontend adopts it.
     pub note: Option<notes::Note>,
+    /// Some when "Save as new note" made a note from the draft.
+    pub new_note: Option<notes::Note>,
 }
 
 #[tauri::command]
@@ -91,11 +107,14 @@ pub async fn write_with_partner(
     app: AppHandle,
     note_id: String,
     message: Option<String>,
+    as_new_note: Option<bool>,
 ) -> Result<(), String> {
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
     let note = notes::get(&pool, &note_id).await?;
-    let turn = if note.body_md.trim().is_empty() {
+    let turn = if as_new_note.unwrap_or(false) {
+        Turn::WriteNew
+    } else if note.body_md.trim().is_empty() {
         Turn::Write
     } else {
         Turn::Revise
@@ -114,6 +133,7 @@ pub async fn write_with_partner(
 fn default_message(turn: Turn) -> &'static str {
     match turn {
         Turn::Revise => REVISE_MESSAGE,
+        Turn::WriteNew => NEW_NOTE_MESSAGE,
         _ => WRITE_MESSAGE,
     }
 }
@@ -186,8 +206,9 @@ async fn run_partner_turn(app: &AppHandle, note_id: &str, message: &str, turn: T
             reply.error,
             reply.citations,
             reply.note,
+            reply.new_note,
         ),
-        Err(e) => emit_done(app, note_id, "", Some(e), Vec::new(), None),
+        Err(e) => emit_done(app, note_id, "", Some(e), Vec::new(), None, None),
     }
 }
 
@@ -217,7 +238,7 @@ async fn partner_turn(
     // its own passages are left out. A retrieval failure degrades to a
     // note-only prompt. A bare Write/Revise click retrieves with the last
     // thing the user actually said (keeping long messages usable as a cue).
-    let typed = message != WRITE_MESSAGE && message != REVISE_MESSAGE;
+    let typed = !is_button_message(message);
     let (query, follow_up) = if writes && !typed {
         let cue = revision_cue(&client, &session_id).await;
         (cue.unwrap_or_else(|| note.title.clone()), None)
@@ -297,8 +318,25 @@ async fn partner_turn(
         error: outcome.error,
         citations,
         note: None,
+        new_note: None,
     };
-    if writes && reply.error.is_none() {
+    if turn == Turn::WriteNew && reply.error.is_none() {
+        match parse_fenced_block(&reply.text, NEW_NOTE_FENCE)
+            .or_else(|| parse_draft_block(&reply.text))
+        {
+            Some(body) => {
+                let made = save_as_new_note(&pool, &note, &body).await?;
+                reindex_in_background(app, &made.id);
+                reply.new_note = Some(made);
+            }
+            None => {
+                reply.error = Some(
+                    "The partner did not return the new note's text, so nothing was saved. Try again, or say what is missing."
+                        .to_string(),
+                );
+            }
+        }
+    } else if writes && reply.error.is_none() {
         match parse_draft_block(&reply.text) {
             Some(body) => {
                 let note = write_draft(&pool, note_id, &body).await?;
@@ -324,9 +362,7 @@ async fn revision_cue(
     history
         .into_iter()
         .rev()
-        .find(|m| {
-            m.role == "user" && m.text.trim() != WRITE_MESSAGE && m.text.trim() != REVISE_MESSAGE
-        })
+        .find(|m| m.role == "user" && !is_button_message(&m.text))
         .map(|m| m.text.chars().take(400).collect())
 }
 
@@ -365,6 +401,7 @@ fn emit_done(
     error: Option<String>,
     citations: Vec<Citation>,
     note: Option<notes::Note>,
+    new_note: Option<notes::Note>,
 ) {
     let _ = app.emit(
         "partner://done",
@@ -374,8 +411,37 @@ fn emit_done(
             "error": error,
             "citations": citations,
             "note": note,
+            "new_note": new_note,
         }),
     );
+}
+
+/// "Save as new note": the draft becomes a note of its own beside this one
+/// (same folder; the inbox when this note is still in it), titled from its
+/// opening `# ` heading, which then leaves the body. This note is untouched.
+async fn save_as_new_note(
+    pool: &sqlx::SqlitePool,
+    from: &notes::Note,
+    body: &str,
+) -> Result<notes::Note, String> {
+    let (title, body) = split_title(body);
+    let folder = (from.folder_id != crate::db::TO_BE_FILED && from.folder_id != crate::db::VAULT)
+        .then_some(from.folder_id.as_str());
+    let made = notes::create_note(pool, folder, &title).await?;
+    notes::update(pool, &made.id, None, Some(&body)).await
+}
+
+/// A draft's opening `# ` heading as the title, and the rest as the body.
+fn split_title(body: &str) -> (String, String) {
+    let trimmed = body.trim_start_matches(['\n', '\r']);
+    let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
+    match first.strip_prefix("# ") {
+        Some(title) if !title.trim().is_empty() => (
+            title.trim().to_string(),
+            rest.trim_start_matches(['\n', '\r']).to_string(),
+        ),
+        _ => (String::new(), trimmed.to_string()),
+    }
 }
 
 /// The partner's principles, adapted from the Calibrated Reliance project
@@ -537,7 +603,15 @@ fn partner_write_prompt(
     } else {
         passages
     };
-    let task = if turn == Turn::Revise {
+    let task = if turn == Turn::WriteNew {
+        "The user pressed Save as new note. Write the piece as a NEW, separate note - the note \
+         below stays exactly as it is; use it, and this conversation, as your material. Return \
+         the COMPLETE new note in a single fenced code block labelled `newnote` - the whole body, \
+         starting with a short `# ` heading that will become its title, with no [chunk:] \
+         markers, no labels and no commentary inside it. Follow everything agreed in this \
+         conversation and anything the user adds in their message below, in the user's voice \
+         and terms."
+    } else if turn == Turn::Revise {
         "The user pressed Revise. Write the revision into the note: return the COMPLETE revised \
          note in a single fenced code block labelled `draft` - the whole body, ready to drop in, \
          with no [chunk:] markers, no labels and no commentary inside it. Follow everything \
@@ -571,6 +645,12 @@ fn partner_write_prompt(
 /// code blocks), CRLF line endings, and nested tagged code blocks inside the
 /// draft without truncating early.
 pub fn parse_draft_block(text: &str) -> Option<String> {
+    parse_fenced_block(text, "draft")
+}
+
+/// The body of the first complete fenced block labelled `label` (case aside),
+/// with the same rules as [`parse_draft_block`].
+pub fn parse_fenced_block(text: &str, label_wanted: &str) -> Option<String> {
     let mut offset = 0usize;
     while offset < text.len() {
         let line_end = match text[offset..].find('\n') {
@@ -586,7 +666,7 @@ pub fn parse_draft_block(text: &str) -> Option<String> {
 
         if let Some((ticks, info)) = parse_fence_line(line) {
             let label = info.trim();
-            if label.eq_ignore_ascii_case("draft") {
+            if label.eq_ignore_ascii_case(label_wanted) {
                 if let Some((body_end, after)) = find_closing_fence(text, next_offset, ticks, true)
                 {
                     let draft = text[next_offset..body_end]
@@ -671,6 +751,62 @@ fn find_closing_fence(
 mod tests {
     use super::*;
     use crate::db::{test_pool, versions};
+
+    #[test]
+    fn a_new_note_reply_is_read_from_its_own_fence() {
+        let reply = "Here it is.\n```newnote\n# Plan\nBody text.\n```\nDone.";
+        assert_eq!(
+            parse_fenced_block(reply, NEW_NOTE_FENCE).as_deref(),
+            Some("# Plan\nBody text.")
+        );
+        // A revision's draft is not mistaken for a new note, nor the reverse.
+        assert_eq!(parse_draft_block(reply), None);
+        assert!(parse_fenced_block("```draft\nx\n```", NEW_NOTE_FENCE).is_none());
+        assert!(is_button_message(NEW_NOTE_MESSAGE));
+        let prompt = partner_write_prompt(Turn::WriteNew, "T", "BODY", "P", NEW_NOTE_MESSAGE);
+        assert!(prompt.contains("labelled `newnote`"));
+        assert!(prompt.contains("stays exactly as it is"));
+    }
+
+    #[test]
+    fn a_new_notes_heading_becomes_its_title() {
+        assert_eq!(
+            split_title("# Plan\n\nBody"),
+            ("Plan".to_string(), "Body".to_string())
+        );
+        assert_eq!(
+            split_title("No heading\nhere"),
+            (String::new(), "No heading\nhere".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn save_as_new_note_leaves_this_note_alone_and_files_beside_it() {
+        let pool = test_pool().await;
+        let folder = crate::db::folders::create_folder(&pool, "Essays", None)
+            .await
+            .unwrap();
+        let from = notes::create_note(&pool, Some(&folder.id), "Draft")
+            .await
+            .unwrap();
+        let from = notes::update(&pool, &from.id, None, Some("original"))
+            .await
+            .unwrap();
+        let made = save_as_new_note(&pool, &from, "# Second take\nNew body")
+            .await
+            .unwrap();
+        assert_eq!(made.title, "Second take");
+        assert_eq!(made.body_md, "New body");
+        assert_eq!(made.folder_id, folder.id);
+        assert_eq!(
+            notes::get(&pool, &from.id).await.unwrap().body_md,
+            "original"
+        );
+        // From the inbox, the new note lands in the inbox too.
+        let inbox = notes::create_note(&pool, None, "Inbox note").await.unwrap();
+        let made2 = save_as_new_note(&pool, &inbox, "text").await.unwrap();
+        assert_eq!(made2.folder_id, crate::db::TO_BE_FILED);
+    }
 
     #[test]
     fn a_draft_block_is_extracted() {

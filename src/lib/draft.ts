@@ -1,7 +1,11 @@
 /** A partner reply split into what is said and what is drafted: prose
     segments and the bodies of fenced ```draft blocks. The draft text is what
     Apply writes into the note; the prose carries the citations. */
-export type DraftSegment = { kind: 'prose'; text: string } | { kind: 'draft'; text: string };
+export type DraftSegment =
+  | { kind: 'prose'; text: string }
+  | { kind: 'draft'; text: string }
+  /** A ```newnote block: "Save as new note" put it in a note of its own. */
+  | { kind: 'newnote'; text: string };
 
 function parseFenceLine(line: string): { ticks: number; info: string } | null {
   const trimmed = line.replace(/^ {1,3}/, '');
@@ -59,13 +63,15 @@ export function splitDrafts(text: string): DraftSegment[] {
     const fence = parseFenceLine(line);
     if (fence) {
       const label = fence.info.trim().toLowerCase();
-      if (label === 'draft') {
+      if (label === 'draft' || label === 'newnote') {
         const found = findClosingFence(text, nextOffset, fence.ticks, true);
         if (!found) break;
         const prose = text.slice(proseStart, offset);
         if (prose.trim().length > 0) out.push({ kind: 'prose', text: prose });
         const draft = text.slice(nextOffset, found.bodyEnd).replace(/[\r\n]+$/, '');
-        if (draft.trim().length > 0) out.push({ kind: 'draft', text: draft });
+        if (draft.trim().length > 0) {
+          out.push({ kind: label === 'draft' ? 'draft' : 'newnote', text: draft });
+        }
         proseStart = found.fenceEnd;
         offset = found.fenceEnd;
         continue;

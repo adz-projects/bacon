@@ -361,6 +361,8 @@ export interface PartnerDone {
   citations: Citation[];
   /** Set when a revision turn wrote the note: the editor adopts it. */
   note: Note | null;
+  /** Set when "Save as new note" made a note from the draft. */
+  new_note: Note | null;
 }
 
 /** A comment's live position as the editor sees it (UTF-8 byte offsets). */

@@ -73,3 +73,10 @@ describe('splitDrafts', () => {
     ]);
   });
 });
+
+describe('new-note blocks', () => {
+  it('are their own kind, apart from drafts written into the note', () => {
+    const segs = splitDrafts('Here.\n```newnote\n# Plan\nBody\n```\nDone.');
+    expect(segs.map((s) => s.kind)).toEqual(['prose', 'newnote', 'prose']);
+  });
+});

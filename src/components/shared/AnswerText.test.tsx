@@ -37,6 +37,23 @@ describe('AnswerText', () => {
     expect(el.textContent).not.toContain('**');
   });
 
+  it('never shows a citation placeholder as boxes ([]0[]), wherever the marker is', () => {
+    for (const text of [
+      'See https://example.com/page[chunk:note:n:0] for more.',
+      'Mail me@example.com[chunk:note:n:0] today.',
+      'The term `x`[chunk:note:n:0] and `y [chunk:note:n:0]` too.',
+      '```\ncode [chunk:note:n:0]\n```',
+      'Two in a row[chunk:note:n:0][chunk:note:n:0].',
+    ]) {
+      const el = render(text, [cite]);
+      expect(el.textContent, text).not.toMatch(/[]/);
+    }
+    // After an address, the chip still appears and the link stays the address.
+    const el = render('See https://example.com/page[chunk:note:n:0] for more.', [cite]);
+    expect(el.querySelector('.citation-chip')?.textContent).toBe('My note');
+    expect(el.querySelector('a')?.getAttribute('href')).toBe('https://example.com/page');
+  });
+
   it('puts citation chips where the markers were, even inside formatting', () => {
     const el = render('A **fact** [chunk:note:n:0] and [chunk:gone].', [cite]);
     const chips = el.querySelectorAll('.citation-chip');

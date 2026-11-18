@@ -86,7 +86,11 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
       case 'Strikethrough':
         return <s key={key()}>{inline(node)}</s>;
       case 'InlineCode':
-        return <code key={key()}>{text.slice(node.from, node.to).replace(/^`+|`+$/g, '')}</code>;
+        return (
+          <code key={key()}>
+            {draw(text.slice(node.from, node.to).replace(/^`+|`+$/g, ''), key())}
+          </code>
+        );
       case 'HardBreak':
         return <br key={key()} />;
       case 'Escape':
@@ -168,9 +172,11 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
           name === 'CodeBlock' && !code
             ? text.slice(node.from, node.to).replace(/^ {4}/gm, '')
             : code;
+        // Through `draw` like all text, so a caller's placeholders (citation
+        // chips) are never left raw inside code.
         return (
           <pre key={key()}>
-            <code>{body}</code>
+            <code>{draw(body, key())}</code>
           </pre>
         );
       }

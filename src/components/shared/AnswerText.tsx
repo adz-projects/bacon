@@ -40,14 +40,22 @@ const PLACEHOLDER = /\uE000(\d+)\uE001/;
 export default function AnswerText({ text, citations, onCite }: AnswerTextProps) {
   const byId = new Map(citations.map((c) => [c.chunk_id, c]));
   const groups: Citation[][] = [];
-  const marked = text.replace(/\[chunk:([^\]]*)\]/g, (_, inner: string) => {
-    groups.push(
-      markerIds(inner)
-        .map((id) => byId.get(id))
-        .filter((c): c is Citation => c !== undefined)
-    );
-    return `${OPEN}${groups.length - 1}${CLOSE}`;
-  });
+  const marked = text.replace(
+    /\[chunk:([^\]]*)\]/g,
+    (_, inner: string, at: number, whole: string) => {
+      groups.push(
+        markerIds(inner)
+          .map((id) => byId.get(id))
+          .filter((c): c is Citation => c !== undefined)
+      );
+      // A marker glued to a web or email address would be read as part of
+      // it (an address runs to the next space) and drawn raw inside the
+      // link; a space keeps it out.
+      const before = whole.slice(Math.max(0, at - 1), at);
+      const gap = before && !/\s|\]/.test(before) && /\S$/.test(whole.slice(0, at)) ? ' ' : '';
+      return `${gap}${OPEN}${groups.length - 1}${CLOSE}`;
+    }
+  );
 
   const chip = (c: Citation, key: string) => (
     <button

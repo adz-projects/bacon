@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import Dialog from '@/components/shared/Dialog';
 import type { LinkContext } from './editor/formatting';
 
@@ -13,12 +13,6 @@ interface LinkDialogProps {
 export default function LinkDialog({ context, onApply, onRemove, onClose }: LinkDialogProps) {
   const [text, setText] = useState(context.text);
   const [url, setUrl] = useState(context.url);
-  const urlRef = useRef<HTMLInputElement>(null);
-
-  // With text already chosen the address is what is missing: go straight to it.
-  useEffect(() => {
-    if (context.text) setTimeout(() => urlRef.current?.focus(), 0);
-  }, [context.text]);
 
   const submit = () => {
     if (!url.trim()) return;
@@ -47,7 +41,9 @@ export default function LinkDialog({ context, onApply, onRemove, onClose }: Link
           <label htmlFor="link-url">Link</label>
           <input
             id="link-url"
-            ref={urlRef}
+            // With text already chosen the address is what is missing: the
+            // dialog opens on it.
+            data-autofocus={context.text ? true : undefined}
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://… or name@example.com"

@@ -267,6 +267,42 @@ const deleteEscapes = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes: extra, sequential: true }];
 });
 
+/** A space typed at the end of a bold (italic, struck) run would break it:
+    markdown does not close a run after a space, so `**One. **` shows its
+    asterisks. The space goes after the closing marker instead, and the format
+    stays on for the next word, which then joins the run (see insertPending).
+    A transaction filter rather than an input handler, so it applies however
+    the browser delivers the keystroke (input events, EditContext,
+    composition) — as an input handler it was skipped on some of them. */
+const spaceAtRunEnd = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('input.type')) return tr;
+  let single: { from: number; to: number; text: string } | null = null;
+  let count = 0;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    count += 1;
+    single = { from: fromA, to: toA, text: inserted.toString() };
+  });
+  const change = single as { from: number; to: number; text: string } | null;
+  if (count !== 1 || !change || change.from !== change.to || !/^\s+$/.test(change.text)) {
+    return tr;
+  }
+  const state = tr.startState;
+  ensureSyntaxTree(state, Math.min(state.doc.length, change.from + 3), 50);
+  for (const mark of EMPHASIS_MARKS) {
+    const node = markNodeAt(state, change.from, mark);
+    const m = INLINE_MARKERS[mark];
+    if (node && change.from === node.to - m.length && state.sliceDoc(change.from, node.to) === m) {
+      return {
+        changes: { from: node.to, insert: change.text },
+        selection: EditorSelection.cursor(node.to + change.text.length),
+        effects: setPending.of({ [mark]: true }),
+        userEvent: 'input.type',
+      };
+    }
+  }
+  return tr;
+});
+
 export const wordProcessorTyping: Extension = [
   pendingField,
   deleteEscapes,
@@ -340,26 +376,9 @@ export const wordProcessorTyping: Extension = [
         return true;
       }
     }
-    if (/^\s+$/.test(text)) {
-      // A space at the end of a bold (italic, struck) run would break it:
-      // put it after the closing marker and keep the format on for the next
-      // word, which then joins the run (see insertPending).
-      for (const mark of EMPHASIS_MARKS) {
-        const node = markNodeAt(state, from, mark);
-        const m = INLINE_MARKERS[mark];
-        if (node && from === node.to - m.length && state.sliceDoc(from, node.to) === m) {
-          view.dispatch({
-            changes: { from: node.to, insert: text },
-            selection: EditorSelection.cursor(node.to + text.length),
-            effects: setPending.of({ [mark]: true }),
-            userEvent: 'input.type',
-          });
-          return true;
-        }
-      }
-    }
     return false;
   }),
+  spaceAtRunEnd,
   Prec.highest(
     keymap.of([
       {

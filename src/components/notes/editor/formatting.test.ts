@@ -47,6 +47,7 @@ function type(view: EditorView, text: string) {
     view.dispatch({
       changes: { from, to, insert: text },
       selection: { anchor: from + text.length },
+      userEvent: 'input.type',
     });
   }
   ensureSyntaxTree(view.state, view.state.doc.length, 1000);
@@ -259,6 +260,24 @@ describe('word-processor typing', () => {
     expect(view.state.doc.toString()).toBe('**bold t**');
     type(view, 'o');
     expect(view.state.doc.toString()).toBe('**bold to**');
+    view.destroy();
+  });
+
+  it('a period and a space in a bold sentence keep it bold (the space goes after **)', () => {
+    const view = makeView('**One**', 5);
+    type(view, '.');
+    // The space as the browser delivers it: a plain typed change, with no
+    // input handler involved.
+    const at = view.state.selection.main.head;
+    view.dispatch({
+      changes: { from: at, insert: ' ' },
+      selection: { anchor: at + 1 },
+      userEvent: 'input.type',
+    });
+    expect(view.state.doc.toString()).toBe('**One.** ');
+    type(view, 'T');
+    type(view, 'wo');
+    expect(view.state.doc.toString()).toBe('**One. Two**');
     view.destroy();
   });
 

@@ -173,7 +173,8 @@ export default function FolderTree() {
             className="folder-name"
             onClick={() => void selectFolder(folder.id)}
             aria-current={selectedFolderId === folder.id}
-            title={folder.id === VAULT ? vaultTitle : undefined}
+            // The full name on hover: a long one is cut short in the tree.
+            title={folder.id === VAULT ? vaultTitle : folder.name}
           >
             {folder.id === VAULT && <LockIcon closed={!!vault?.encrypted} />}
             {folder.name}

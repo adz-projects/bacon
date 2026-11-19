@@ -10,7 +10,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "adaptive-pathway"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "async-trait",
  "chrono",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "bacon"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "bigtiny2_daemon"
-version = "2.5.1"
+version = "2.6.0"
 dependencies = [
  "adaptive-pathway",
  "aes-gcm",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-tools"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-wasm"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-web"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4536,7 +4536,7 @@ dependencies = [
 
 [[package]]
 name = "memorabilia"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "async-trait",
  "chrono",

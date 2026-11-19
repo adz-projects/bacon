@@ -35,7 +35,7 @@ const NEW_NOTE_FENCE: &str = "newnote";
 /// the user typed).
 fn is_button_message(m: &str) -> bool {
     let m = m.trim();
-    m == WRITE_MESSAGE || m == REVISE_MESSAGE || m == NEW_NOTE_MESSAGE
+    m == WRITE_MESSAGE || m == REVISE_MESSAGE || m == NEW_NOTE_MESSAGE || is_block_reminder(m)
 }
 
 /// What a partner turn is for.
@@ -76,8 +76,15 @@ pub async fn partner_history(
     };
     let client = crate::bigtiny::client::ensure_client(&app)?;
     let mut messages = chat::history(&client, &session_id).await?;
+    // Bacon's own "you left the block out" reminders are not the user's words.
+    messages.retain(|m| !(m.role == "user" && is_block_reminder(&m.text)));
     library::attach_citations(&pool, &mut messages).await;
     Ok(messages)
+}
+
+fn is_block_reminder(text: &str) -> bool {
+    let t = text.trim();
+    t == block_reminder(Turn::WriteNew) || t == block_reminder(Turn::Revise)
 }
 
 /// Send a partner message. Returns immediately; the reply streams on
@@ -280,7 +287,8 @@ async fn partner_turn(
         .effort
         .clone()
         .unwrap_or_else(|| defaults.effort_wanted());
-    let outcome = failover::send_turn_preferring(
+    let retry_effort = effort.clone();
+    let mut outcome = failover::send_turn_preferring(
         app,
         &client,
         &session_id,
@@ -298,6 +306,33 @@ async fn partner_turn(
         return Err(outcome
             .error
             .unwrap_or_else(|| "No provider answered".to_string()));
+    }
+
+    // A write whose reply came back without the block holding the text
+    // (models sometimes answer in prose, or say they cannot make notes) is
+    // asked once more, for the block alone; its answer joins the reply.
+    if writes && outcome.error.is_none() && write_block(turn, &outcome.text).is_none() {
+        let app3 = app.clone();
+        let nid3 = note_id.to_string();
+        let retry = failover::send_turn_preferring(
+            app,
+            &client,
+            &session_id,
+            json!({ "message": chat::wrap_user_message(block_reminder(turn)) }),
+            false,
+            crate::approvals::ToolScope::LibraryAndWeb,
+            Some(retry_effort),
+            preferred.as_deref(),
+            move |delta| {
+                let _ = app3.emit("partner://delta", json!({ "note_id": nid3, "text": delta }));
+            },
+        )
+        .await;
+        if let Ok(retry) = retry {
+            if retry.error.is_none() && write_block(turn, &retry.text).is_some() {
+                outcome.text = format!("{}\n\n{}", outcome.text.trim_end(), retry.text);
+            }
+        }
     }
 
     // A write may cite passages from earlier turns (they are in the
@@ -429,6 +464,33 @@ async fn save_as_new_note(
         .then_some(from.folder_id.as_str());
     let made = notes::create_note(pool, folder, &title).await?;
     notes::update(pool, &made.id, None, Some(&body)).await
+}
+
+/// The text a write turn returned: the `newnote` block for Save as new note
+/// (a `draft` block is accepted too), the `draft` block otherwise.
+fn write_block(turn: Turn, reply: &str) -> Option<String> {
+    match turn {
+        Turn::WriteNew => {
+            parse_fenced_block(reply, NEW_NOTE_FENCE).or_else(|| parse_draft_block(reply))
+        }
+        _ => parse_draft_block(reply),
+    }
+}
+
+/// What a write turn is asked when its reply came back without the block.
+fn block_reminder(turn: Turn) -> &'static str {
+    match turn {
+        Turn::WriteNew => {
+            "Your reply did not include the new note. Bacon saves the note itself from a fenced \
+             block - you do not need any tool. Return the COMPLETE new note now, starting with a \
+             `# ` heading, in a single fenced code block labelled `newnote`, and nothing else."
+        }
+        _ => {
+            "Your reply did not include the note's text. Bacon writes the note itself from a \
+             fenced block - you do not need any tool. Return the COMPLETE note now in a single \
+             fenced code block labelled `draft`, and nothing else."
+        }
+    }
 }
 
 /// A draft's opening `# ` heading as the title, and the rest as the body.
@@ -605,7 +667,9 @@ fn partner_write_prompt(
     };
     let task = if turn == Turn::WriteNew {
         "The user pressed Save as new note. Write the piece as a NEW, separate note - the note \
-         below stays exactly as it is; use it, and this conversation, as your material. Return \
+         below stays exactly as it is; use it, and this conversation, as your material. Bacon \
+         saves the block as the new note itself, so you need no tool and must never say you \
+         cannot create notes - just write it. Return \
          the COMPLETE new note in a single fenced code block labelled `newnote` - the whole body, \
          starting with a short `# ` heading that will become its title, with no [chunk:] \
          markers, no labels and no commentary inside it. Follow everything agreed in this \
@@ -766,6 +830,21 @@ mod tests {
         let prompt = partner_write_prompt(Turn::WriteNew, "T", "BODY", "P", NEW_NOTE_MESSAGE);
         assert!(prompt.contains("labelled `newnote`"));
         assert!(prompt.contains("stays exactly as it is"));
+    }
+
+    #[test]
+    fn a_write_without_its_block_is_recognised_and_its_reminder_hidden() {
+        // Prose only: no block, so the turn is asked again.
+        assert!(write_block(Turn::WriteNew, "Sure! Here is a plan for the note.").is_none());
+        // A newnote block, or a draft block, both count for Save as new note.
+        assert!(write_block(Turn::WriteNew, "```newnote\n# A\nb\n```").is_some());
+        assert!(write_block(Turn::WriteNew, "```draft\n# A\nb\n```").is_some());
+        assert!(write_block(Turn::Revise, "```newnote\nb\n```").is_none());
+        // The reminder is Bacon's, not the user's: hidden from history and
+        // never used as the user's words for retrieval.
+        assert!(is_block_reminder(block_reminder(Turn::WriteNew)));
+        assert!(is_button_message(block_reminder(Turn::Write)));
+        assert!(block_reminder(Turn::WriteNew).contains("labelled `newnote`"));
     }
 
     #[test]

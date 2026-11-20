@@ -4,6 +4,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { Footnotes } from '@/lib/footnotes';
 import { livePreview } from './livePreview';
 
 interface Seen {
@@ -18,7 +19,7 @@ function decorations(doc: string, cursor: number): Seen[] {
     state: EditorState.create({
       doc,
       selection: { anchor: cursor },
-      extensions: [markdown({ base: markdownLanguage }), livePreview],
+      extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
     }),
     parent: document.body,
   });
@@ -93,7 +94,7 @@ describe('live preview: paragraph spacing', () => {
     const view = new EditorView({
       state: EditorState.create({
         doc,
-        extensions: [markdown({ base: markdownLanguage }), livePreview],
+        extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
       }),
       parent: document.body,
     });
@@ -146,5 +147,77 @@ describe('live preview: lists and hidden markup', () => {
       .map((s) => s.text);
     expect(hidden).toContain('```');
     expect(hidden).toContain('js');
+  });
+});
+
+/** A rendered view, for what the reader actually sees in the DOM. */
+function render(doc: string, cursor = 0): EditorView {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      selection: { anchor: cursor },
+      extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+    }),
+    parent: document.body,
+  });
+  ensureSyntaxTree(view.state, doc.length, 1000);
+  view.dispatch({});
+  return view;
+}
+
+describe('live preview: lists as markdown numbers them', () => {
+  it('an ordered list counts from its first item, whatever the later numbers say', () => {
+    const v = render('3. a\n1. b\n1. c');
+    const labels = Array.from(v.dom.querySelectorAll('.cm-list-number')).map(
+      (el) => el.textContent
+    );
+    expect(labels).toEqual(['3.', '4.', '5.']);
+    v.destroy();
+  });
+
+  it('a task item shows its checkbox alone, no bullet beside it', () => {
+    const v = render('- [ ] todo\n- [x] done');
+    expect(v.dom.querySelectorAll('.cm-task').length).toBe(2);
+    expect(v.dom.querySelectorAll('.cm-bullet').length).toBe(0);
+    v.destroy();
+  });
+
+  it('an ordinary bullet list keeps its bullets', () => {
+    const v = render('- one\n- two');
+    expect(v.dom.querySelectorAll('.cm-bullet').length).toBe(2);
+    v.destroy();
+  });
+});
+
+describe('live preview: footnotes', () => {
+  it('a reference is a superscript chip; a definition shows a muted label', () => {
+    const v = render('see[^1]\n\n[^1]: the note');
+    expect(v.dom.querySelector('.cm-footnote-ref')?.textContent).toBe('1');
+    expect(v.dom.querySelector('.cm-footnote-label')?.textContent).toBe('1');
+    expect(v.dom.querySelector('.cm-footnote-def')).toBeTruthy();
+    v.destroy();
+  });
+
+  it('clicking a reference goes to its definition', () => {
+    const v = render('see[^1]\n\n[^1]: the note');
+    const chip = v.dom.querySelector<HTMLElement>('.cm-footnote-ref')!;
+    chip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const line = v.state.doc.lineAt(v.state.selection.main.head);
+    expect(line.text).toBe('[^1]: the note');
+    v.destroy();
+  });
+});
+
+describe('live preview: spellcheck skips code and addresses', () => {
+  it('code spans, code blocks and links carry spellcheck=false', () => {
+    const v = render('use `x` and https://x.com\n\n```\ncode\n```');
+    const spans = Array.from(v.dom.querySelectorAll('.cm-inline-code'));
+    expect(spans.length).toBeGreaterThan(0);
+    expect(spans.every((el) => el.getAttribute('spellcheck') === 'false')).toBe(true);
+    const codeLines = Array.from(v.dom.querySelectorAll('.cm-codeblock'));
+    expect(codeLines.length).toBeGreaterThan(0);
+    expect(codeLines.every((el) => el.getAttribute('spellcheck') === 'false')).toBe(true);
+    expect(v.dom.querySelector('.cm-link-label')?.getAttribute('spellcheck')).toBe('false');
+    v.destroy();
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alignColumn,
   deleteColumn,
   deleteRow,
   insertColumn,
@@ -61,5 +62,22 @@ describe('table model', () => {
     expect(t.aligns).toHaveLength(2);
     const one = deleteColumn(deleteColumn(t, 0), 0);
     expect(one.aligns).toHaveLength(1);
+  });
+});
+
+describe('column alignment', () => {
+  it('sets one column and writes the delimiter accordingly', () => {
+    const base = {
+      rows: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+      aligns: [null, null] as const,
+    };
+    const t = alignColumn({ rows: base.rows, aligns: [...base.aligns] }, 1, 'center');
+    expect(t.aligns).toEqual([null, 'center']);
+    expect(serializeTable(t).split('\n')[1]).toBe('| --- | :---: |');
+    expect(alignColumn(t, 0, 'right').aligns).toEqual(['right', 'center']);
+    expect(alignColumn(t, 9, 'left').aligns).toEqual(t.aligns);
   });
 });

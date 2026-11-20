@@ -1,20 +1,24 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
-import { deleteCharBackward, history, undo } from '@codemirror/commands';
+import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
+import { defaultKeymap, deleteCharBackward, history, undo } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { Footnotes } from '@/lib/footnotes';
+import { resolveBindings } from '@/lib/hotkeys';
 import {
   activeMarks,
   applyLink,
   autolink,
+  linkCardAt,
   linkContext,
   removeLink,
   toggleMark,
   citeContext,
   insertBelow,
   replaceRange,
+  selectionBubble,
   toggleQuote,
   wordProcessorTyping,
   lineBreakPoint,
@@ -27,7 +31,13 @@ function makeView(doc: string, from: number, to = from) {
     state: EditorState.create({
       doc,
       selection: { anchor: from, head: to },
-      extensions: [markdown({ base: markdownLanguage }), autolink, wordProcessorTyping, history()],
+      extensions: [
+        markdown({ base: markdownLanguage, extensions: Footnotes }),
+        keymap.of(defaultKeymap),
+        autolink,
+        wordProcessorTyping,
+        history(),
+      ],
     }),
     parent: document.body,
   });
@@ -101,6 +111,113 @@ describe('toggling formats on a real view', () => {
     expect(view.state.doc.toString()).toBe('> one\n> two');
     toggleQuote(view);
     expect(view.state.doc.toString()).toBe('one\ntwo');
+    view.destroy();
+  });
+
+  it('quoting keeps a heading a heading, and un-quoting gives it back', () => {
+    const view = makeView('# Title', 0, 7);
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('> # Title');
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('# Title');
+    view.destroy();
+  });
+
+  it('quoting keeps list markers, including 1)', () => {
+    const view = makeView('1) item', 0, 7);
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('> 1) item');
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('1) item');
+    view.destroy();
+  });
+
+  it('a blank line inside a quoted selection keeps the quote one block', () => {
+    const view = makeView('one\n\ntwo', 0, 8);
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('> one\n>\n> two');
+    toggleQuote(view);
+    expect(view.state.doc.toString()).toBe('one\n\ntwo');
+    view.destroy();
+  });
+});
+
+describe('the link hover card', () => {
+  it('shows a written link with its target and a removal range', () => {
+    const view = makeView('a [site](https://x.com) b', 5);
+    const card = linkCardAt(view.state, 5);
+    expect(card).toMatchObject({ href: 'https://x.com', caret: 3 });
+    expect(card?.remove).toMatchObject({ from: 2, to: 23, text: 'site', existing: true });
+    view.destroy();
+  });
+
+  it('shows a bare address with no removal (no markup to take off)', () => {
+    const view = makeView('see https://x.com now', 8);
+    const card = linkCardAt(view.state, 8);
+    expect(card).toMatchObject({ href: 'https://x.com', remove: null });
+    view.destroy();
+  });
+
+  it('shows an autolink and an email', () => {
+    const view = makeView('<https://x.com>', 5);
+    expect(linkCardAt(view.state, 5)?.href).toBe('https://x.com');
+    view.destroy();
+    const mail = makeView('write me@x.com', 8);
+    expect(linkCardAt(mail.state, 8)?.href).toBe('mailto:me@x.com');
+    mail.destroy();
+  });
+
+  it('shows nothing off a link, in code, or on an image', () => {
+    const view = makeView('plain text', 3);
+    expect(linkCardAt(view.state, 3)).toBeNull();
+    view.destroy();
+    const code = makeView('`https://x.com`', 5);
+    expect(linkCardAt(code.state, 5)).toBeNull();
+    code.destroy();
+    const img = makeView('![alt](https://x.com/i.png)', 5);
+    expect(linkCardAt(img.state, 5)).toBeNull();
+    img.destroy();
+  });
+});
+
+describe('the selection bubble in code', () => {
+  function bubbleView(doc: string, from: number, to: number) {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: from, head: to },
+        extensions: [
+          markdown({ base: markdownLanguage, extensions: Footnotes }),
+          selectionBubble(
+            { link: () => {}, comment: () => {}, cite: () => {}, canComment: () => true },
+            () => resolveBindings(null)
+          ),
+        ],
+      }),
+      parent: document.body,
+    });
+    ensureSyntaxTree(view.state, doc.length, 1000);
+    view.dispatch({});
+    return view;
+  }
+
+  it('offers no inline formats inside a code span, but still a comment', () => {
+    const view = bubbleView('a `code` b', 3, 7);
+    const bubble = view.dom.querySelector('.cm-selection-bubble')!;
+    const byLabel = (label: string) =>
+      bubble.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    expect(byLabel('Bold').hidden).toBe(true);
+    expect(byLabel('Italic').hidden).toBe(true);
+    expect(byLabel('Strikethrough').hidden).toBe(true);
+    expect(byLabel('Link').hidden).toBe(true);
+    expect(byLabel('Comment').hidden).toBe(false);
+    view.destroy();
+  });
+
+  it('offers the formats for ordinary text', () => {
+    const view = bubbleView('a word b', 2, 6);
+    const bubble = view.dom.querySelector('.cm-selection-bubble')!;
+    expect(bubble.querySelector<HTMLButtonElement>('[aria-label="Bold"]')!.hidden).toBe(false);
     view.destroy();
   });
 });
@@ -232,6 +349,14 @@ describe('word-processor typing', () => {
     view.destroy();
   });
 
+  it('Enter inside a code span closes and reopens it on the next line', () => {
+    const view = makeView('a `code` b', 6);
+    runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Enter' }), 'editor');
+    ensureSyntaxTree(view.state, view.state.doc.length, 1000);
+    expect(view.state.doc.toString()).toBe('a `cod`\n`e` b');
+    view.destroy();
+  });
+
   it('Ctrl+B with nothing selected bolds what is typed next, with no visible ****', () => {
     const view = makeView('abc ', 4);
     toggleMark(view, 'bold');
@@ -260,6 +385,24 @@ describe('word-processor typing', () => {
     expect(view.state.doc.toString()).toBe('**bold t**');
     type(view, 'o');
     expect(view.state.doc.toString()).toBe('**bold to**');
+    view.destroy();
+  });
+
+  it('a space at the end of an italic run keeps it italic and unbroken', () => {
+    const view = makeView('_idea_', 5);
+    type(view, ' ');
+    expect(view.state.doc.toString()).toBe('_idea_ ');
+    type(view, 'x');
+    expect(view.state.doc.toString()).toBe('_idea x_');
+    view.destroy();
+  });
+
+  it('a space at the end of a code run keeps it code and unbroken', () => {
+    const view = makeView('a `code`', 7);
+    type(view, ' ');
+    expect(view.state.doc.toString()).toBe('a `code` ');
+    type(view, 'x');
+    expect(view.state.doc.toString()).toBe('a `code x`');
     view.destroy();
   });
 

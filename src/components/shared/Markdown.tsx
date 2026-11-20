@@ -1,9 +1,9 @@
 import { Fragment, type ReactNode } from 'react';
 import { ipc } from '@/lib/ipc';
-import { GFM, parser } from '@lezer/markdown';
+import { baconMarkdown, DEF_MARK } from '@/lib/footnotes';
 import type { SyntaxNode } from '@lezer/common';
 
-const md = parser.configure(GFM);
+const md = baconMarkdown;
 
 /** Nodes that are markup only: their text never shows. */
 const MARKS = new Set([
@@ -19,6 +19,7 @@ const MARKS = new Set([
   'LinkTitle',
   'LinkLabel',
   'TaskMarker',
+  'FootnoteMark',
 ]);
 
 const SAFE_HREF = /^(https?:|mailto:)/i;
@@ -93,6 +94,12 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
         );
       case 'HardBreak':
         return <br key={key()} />;
+      case 'FootnoteReference':
+        return (
+          <sup key={key()} className="md-footnote-ref">
+            {text.slice(node.from + 2, node.to - 1)}
+          </sup>
+        );
       case 'Escape':
         return draw(text.slice(node.from + 1, node.to), key());
       case 'URL': {
@@ -147,6 +154,16 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
     switch (name) {
       case 'Paragraph':
         return <p key={key()}>{inline(node)}</p>;
+      case 'FootnoteDefinition': {
+        const mark = node.getChild('FootnoteMark');
+        const m = mark ? DEF_MARK.exec(text.slice(mark.from, mark.to)) : null;
+        return (
+          <p key={key()} className="md-footnote-def">
+            <sup className="md-footnote-label">{m?.[1] ?? ''}</sup>
+            {inline(node, mark ? mark.to : node.from)}
+          </p>
+        );
+      }
       case 'BulletList':
         return <ul key={key()}>{children(node).map(block)}</ul>;
       case 'OrderedList': {
@@ -158,8 +175,26 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
           </ol>
         );
       }
-      case 'ListItem':
+      case 'ListItem': {
+        // A task item carries its box as a glyph (☐/☑, as the Word export
+        // writes it) and no bullet: copied HTML keeps the box in Word/mail.
+        const task = node.getChild('Task');
+        if (task) {
+          const marker = task.firstChild;
+          const checked = marker ? /x/i.test(text.slice(marker.from, marker.to)) : false;
+          return (
+            <li key={key()} style={{ listStyle: 'none' }}>
+              {checked ? '☑' : '☐'}
+              {inline(task, marker ? marker.to : task.from)}
+              {/* Whatever else the item holds (a nested list, more paragraphs). */}
+              {children(node)
+                .filter((c) => c.name !== 'Task' && c.name !== 'ListMark')
+                .map(block)}
+            </li>
+          );
+        }
         return <li key={key()}>{children(node).map(block)}</li>;
+      }
       case 'Blockquote':
         return <blockquote key={key()}>{children(node).map(block)}</blockquote>;
       case 'FencedCode':

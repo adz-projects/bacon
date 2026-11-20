@@ -2,25 +2,29 @@
 // The editor as a word processor: keys act on what the reader sees, and the
 // document's structure stays whole. Each case drives the real extensions.
 import { describe, expect, it } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { Footnotes } from '@/lib/footnotes';
 import { livePreview } from './livePreview';
+import { tableEditing } from './tableWidget';
 import { autolink, wordProcessorTyping } from './formatting';
 import { seamlessEditing } from './seamless';
 
-function make(doc: string, anchor: number, head = anchor) {
+function make(doc: string, anchor: number, head = anchor, withTables = false) {
   const view = new EditorView({
     state: EditorState.create({
       doc,
       selection: { anchor, head },
       extensions: [
+        EditorState.allowMultipleSelections.of(true),
         history(),
-        markdown({ base: markdownLanguage }),
+        markdown({ base: markdownLanguage, extensions: Footnotes }),
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         livePreview,
+        withTables ? tableEditing : [],
         autolink,
         wordProcessorTyping,
         seamlessEditing,
@@ -220,5 +224,227 @@ describe('typing stays literal where it should', () => {
     expect(text(v)).toBe('# ');
     press(v, 'Ctrl-z');
     expect(text(v)).toBe('\\# ');
+  });
+});
+
+describe('Backspace leaves a block in one press', () => {
+  it('at a heading’s text start: the heading becomes body text', () => {
+    const v = make('para\n# Title', 7);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('para\nTitle');
+  });
+
+  it('at a heading line’s raw start: the # never glues onto the line above', () => {
+    const v = make('para\n# Title', 5);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('para\nTitle');
+  });
+
+  it('at a quote’s start: one level of > goes', () => {
+    const v = make('> said', 2);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('said');
+  });
+
+  it('at a top-level list item: the marker goes, the words stay', () => {
+    const v = make('- one', 2);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('one');
+  });
+
+  it('at a nested item: it outdents one level', () => {
+    const v = make('- one\n  - two', 6);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('- one\n- two');
+  });
+
+  it('at the start of a plain line: the lines join', () => {
+    const v = make('one\ntwo', 4);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('onetwo');
+  });
+});
+
+describe('code blocks keep their fence', () => {
+  it('Tab inside a code block indents code, not an em space', () => {
+    const v = make('```js\ncode\n```', 6);
+    press(v, 'Tab');
+    expect(text(v)).toBe('```js\n  code\n```');
+  });
+
+  it('typing on the opening fence line goes into the block', () => {
+    const v = make('```js\ncode\n```', 0);
+    type(v, 'x');
+    expect(text(v)).toBe('```js\nxcode\n```');
+  });
+
+  it('typing on the closing fence line appends to the block', () => {
+    const v = make('```js\ncode\n```', 11);
+    type(v, 'y');
+    expect(text(v)).toBe('```js\ncodey\n```');
+  });
+
+  it('typing on an empty block’s fence line makes the first code line', () => {
+    const v = make('```\n```', 0);
+    type(v, 'x');
+    expect(text(v)).toBe('```\nx\n```');
+  });
+
+  it('typing on an unclosed block’s fence line prepends to its only code line', () => {
+    const v = make('```\ncode', 0);
+    type(v, 'x');
+    expect(text(v)).toBe('```\nxcode');
+  });
+
+  it('typing on a rule’s line starts a paragraph below it', () => {
+    const v = make('one\n\n---\n\ntwo', 5);
+    type(v, 'X');
+    expect(text(v)).toBe('one\n\n---\nX\n\ntwo');
+  });
+
+  it('typing at the end of an empty task item stays in the item', () => {
+    const v = make('- [ ]', 5);
+    type(v, 'x');
+    expect(text(v)).toBe('- [ ]x');
+  });
+
+  it('Delete never joins a line onto a fence', () => {
+    const v = make('para\n```js\ncode\n```', 4);
+    press(v, 'Delete');
+    expect(text(v)).toBe('para\n```js\ncode\n```');
+  });
+
+  it('Backspace at a code line’s start never joins it onto the fence', () => {
+    const v = make('```\n- item\n```', 4);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('```\n- item\n```');
+  });
+
+  it('an empty line beside a fence can still be deleted', () => {
+    const below = make('```\ncode\n```\n\nafter', 13);
+    press(below, 'Backspace');
+    expect(text(below)).toBe('```\ncode\n```\nafter');
+    const above = make('para\n\n```\ncode\n```', 5);
+    press(above, 'Delete');
+    expect(text(above)).toBe('para\n```\ncode\n```');
+  });
+
+  it('a list-looking line inside code is literal to Tab', () => {
+    const v = make('```\n- item\n```', 6);
+    press(v, 'Tab');
+    expect(text(v)).toBe('```\n  - item\n```');
+  });
+
+  it('typing at the start of a heading-looking code line stays in the code', () => {
+    const v = make('```\n# not a heading\n```', 4);
+    type(v, 'X');
+    expect(text(v)).toBe('```\nX# not a heading\n```');
+  });
+
+  it('a word delete never takes half a fence line', () => {
+    const v = make('```js\ncode\n```\nafter', 10);
+    press(v, 'Ctrl-Delete');
+    expect(text(v)).toBe('```js\ncode\n```\nafter');
+  });
+});
+
+describe('typing where hidden markup sits', () => {
+  it('at a nested item’s bullet goes into the item’s text', () => {
+    const v = make('- one\n  - two', 8);
+    type(v, 'X');
+    expect(text(v)).toBe('- one\n  - Xtwo');
+  });
+
+  it('at the start of a continuation line keeps the indent', () => {
+    const v = make('- item\n  more', 7);
+    type(v, 'X');
+    expect(text(v)).toBe('- item\n  Xmore');
+  });
+});
+
+describe('multi-cursor', () => {
+  it('arrows move every caret', () => {
+    const doc = 'a **bold** x\nb **bold** y';
+    const v = make(doc, 4);
+    v.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(4), EditorSelection.cursor(17)], 0),
+    });
+    press(v, 'ArrowRight');
+    expect(v.state.selection.ranges.map((r) => r.head)).toEqual([5, 18]);
+  });
+});
+
+describe('drag-move keeps markup whole', () => {
+  it('a moved bold word leaves no **** behind at the source', () => {
+    const v = make('a **bold** b', 4);
+    v.dispatch({
+      changes: [
+        { from: 4, to: 8, insert: '' },
+        { from: 12, insert: ' bold' },
+      ],
+      selection: { anchor: 13 },
+      userEvent: 'input.move',
+    });
+    expect(text(v)).toBe('a  b bold');
+  });
+});
+
+describe('footnote chips', () => {
+  it('Backspace after a reference deletes the chip', () => {
+    const v = make('see[^1] x', 7);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('see x');
+  });
+
+  it('Delete before a reference deletes the chip', () => {
+    const v = make('see[^1] x', 3);
+    press(v, 'Delete');
+    expect(text(v)).toBe('see x');
+  });
+
+  it('arrows cross a chip in one press', () => {
+    const v = make('see[^1] x', 3);
+    press(v, 'ArrowRight');
+    // Over the chip and the space after it, as over any hidden markup.
+    expect(head(v)).toBe(8);
+  });
+
+  it('Backspace at a definition’s start leaves the note as a paragraph', () => {
+    const v = make('para\n\n[^1]: the note', 6);
+    press(v, 'Backspace');
+    expect(text(v)).toBe('para\n\nthe note');
+    const w = make('para\n\n[^1]: the note', 12);
+    press(w, 'Backspace');
+    expect(text(w)).toBe('para\n\nthe note');
+  });
+
+  it('Delete at the end of the line above a definition takes its marker, not its words', () => {
+    const v = make('para\n[^1]: the note', 4);
+    press(v, 'Delete');
+    expect(text(v)).toBe('parathe note');
+  });
+
+  it('typing before a definition’s label goes into the note', () => {
+    const v = make('[^1]: the note', 0);
+    type(v, 'X');
+    expect(text(v)).toBe('[^1]: Xthe note');
+  });
+});
+
+describe('tables and the lines around them', () => {
+  const doc = 'before\n| A |\n| --- |\n| 1 |\nafter';
+
+  it('Delete at the end of the line above goes into the table’s first cell', () => {
+    const v = make(doc, 6, 6, true);
+    press(v, 'Delete');
+    expect(text(v)).toBe(doc);
+    expect(document.activeElement?.tagName).toBe('TH');
+  });
+
+  it('Backspace at the start of the line below goes into the last cell', () => {
+    const v = make(doc, 27, 27, true);
+    press(v, 'Backspace');
+    expect(text(v)).toBe(doc);
+    expect(document.activeElement?.tagName).toBe('TD');
   });
 });

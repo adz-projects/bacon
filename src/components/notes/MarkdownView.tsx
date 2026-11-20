@@ -2,6 +2,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { Footnotes } from '@/lib/footnotes';
 import { livePreview } from './editor/livePreview';
 import { tableEditing } from './editor/tableWidget';
 import { linkClicks } from './editor/formatting';
@@ -49,7 +50,7 @@ export default function MarkdownView({
         extensions: [
           EditorView.editable.of(false),
           EditorView.lineWrapping,
-          markdown({ base: markdownLanguage }),
+          markdown({ base: markdownLanguage, extensions: Footnotes }),
           livePreview,
           tableEditing,
           linkClicks(),

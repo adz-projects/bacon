@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Text } from '@codemirror/state';
-import { exitEdit, tableSeparation } from './tableWidget';
+import { exitEdit, tableJoin, tableSeparation } from './tableWidget';
 
 const TABLE = ['| A |', '| --- |', '| 1 |'];
 
@@ -59,5 +59,28 @@ describe('typing next to a table', () => {
   it('leaves text elsewhere, and bare newlines, alone', () => {
     expect(tableSeparation(doc, [table], doc.line(7).from, 'x')).toEqual({ before: '', after: '' });
     expect(tableSeparation(doc, [table], table.to, '\n')).toEqual({ before: '', after: '' });
+  });
+});
+
+describe('deleting a line into a table', () => {
+  const doc = Text.of(['before', ...TABLE, 'after']);
+  const table = { from: doc.line(2).from, to: doc.line(4).to };
+
+  it('sees a join into the header or the last row', () => {
+    // Delete at the end of the line directly above.
+    expect(tableJoin(doc, [table], doc.line(1).to, doc.line(2).from)).toBe(true);
+    // Backspace at the start of the line directly below.
+    expect(tableJoin(doc, [table], doc.line(4).to, doc.line(5).from)).toBe(true);
+  });
+
+  it('allows deleting the table itself, its text, or the whole line beside it', () => {
+    // The table goes whole.
+    expect(tableJoin(doc, [table], table.from, table.to)).toBe(false);
+    // Only the line above’s text: no newline is touched.
+    expect(tableJoin(doc, [table], doc.line(1).from, doc.line(1).to)).toBe(false);
+    // The whole line above (text and its newline) goes.
+    expect(tableJoin(doc, [table], doc.line(1).from, table.from)).toBe(false);
+    // The whole line below (newline and its text) goes.
+    expect(tableJoin(doc, [table], table.to, doc.line(5).to)).toBe(false);
   });
 });

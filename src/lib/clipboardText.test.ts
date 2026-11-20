@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { htmlToMarkdown, markdownToPlain } from './clipboardText';
+import {
+  htmlHasFormatting,
+  htmlToInlineMarkdown,
+  htmlToMarkdown,
+  markdownToPlain,
+} from './clipboardText';
 
 describe('copying out as plain text', () => {
   it('drops every mark', () => {
@@ -15,6 +20,12 @@ describe('copying out as plain text', () => {
 
   it('shows escaped characters plainly', () => {
     expect(markdownToPlain('2*3\\*4')).toBe('2*3*4');
+  });
+
+  it('tables become tab-separated rows, the delimiter row gone, cell marks stripped', () => {
+    expect(markdownToPlain('| a | b |\n| --- | --- |\n| **c** | [d](https://x.com) |')).toBe(
+      'a\tb\nc\td (https://x.com)'
+    );
   });
 });
 
@@ -36,5 +47,56 @@ describe('pasting in HTML from another app', () => {
 
   it('turns quotes into quote lines', () => {
     expect(htmlToMarkdown('<blockquote><p>said</p></blockquote>')).toBe('> said');
+  });
+
+  it('pastes an HTML table as a pipe table, keeping alignment', () => {
+    const html =
+      '<table><tr><th>A</th><th align="center">B</th></tr><tr><td>1</td><td>**2**</td></tr></table>';
+    expect(htmlToMarkdown(html)).toBe(
+      '| A   | B         |\n| --- | :-------: |\n| 1   | \\*\\*2\\*\\* |'
+    );
+  });
+
+  it('reads Word list paragraphs (mso-list) as nested lists', () => {
+    const html =
+      '<p style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">·<span>&nbsp;</span></span>one</p>' +
+      '<p style="mso-list:l0 level2 lfo1"><span style="mso-list:Ignore">o<span>&nbsp;</span></span>two</p>' +
+      '<p style="mso-list:l0 level1 lfo1"><span style="mso-list:Ignore">1.<span>&nbsp;</span></span>three</p>';
+    expect(htmlToMarkdown(html)).toBe('- one\n  - two\n1. three');
+  });
+
+  it('keeps an ordered list’s start number', () => {
+    expect(htmlToMarkdown('<ol start="5"><li>five</li><li>six</li></ol>')).toBe('5. five\n6. six');
+  });
+});
+
+describe('pasting HTML into a table cell', () => {
+  it('keeps inline formatting and links on one line', () => {
+    const html = '<b>bold</b> and <i>it</i> with <a href="https://x.com">a link</a>';
+    expect(htmlToInlineMarkdown(html)).toBe('**bold** and _it_ with [a link](https://x.com)');
+  });
+
+  it('block boundaries become spaces, never newlines', () => {
+    expect(htmlToInlineMarkdown('<p>one</p><p>two</p>')).toBe('one two');
+    expect(htmlToInlineMarkdown('one<br>two')).toBe('one two');
+  });
+
+  it('stray markup characters stay literal', () => {
+    expect(htmlToInlineMarkdown('<span>2*3</span>')).toBe('2\\*3');
+  });
+});
+
+describe('telling formatted HTML from a plain-text wrapper', () => {
+  it('recognizes formatting and structure', () => {
+    expect(htmlHasFormatting('<b>x</b>')).toBe(true);
+    expect(htmlHasFormatting('<span style="font-weight:700">x</span>')).toBe(true);
+    expect(htmlHasFormatting('<h1>x</h1>')).toBe(true);
+    expect(htmlHasFormatting('<a href="https://x.com">x</a>')).toBe(true);
+  });
+
+  it('a plain wrapper carries no formatting: its text is markdown source', () => {
+    expect(htmlHasFormatting('<span>**a**</span>')).toBe(false);
+    expect(htmlHasFormatting('<div>line</div>')).toBe(false);
+    expect(htmlHasFormatting('**a**')).toBe(false);
   });
 });

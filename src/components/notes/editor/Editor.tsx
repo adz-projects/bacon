@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { Compartment, EditorSelection, EditorState, type Text } from '@codemirror/state';
-import { EditorView, keymap, drawSelection, dropCursor } from '@codemirror/view';
+import { EditorView, keymap, drawSelection, dropCursor, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -15,6 +15,7 @@ import {
   type InlineMark,
 } from '@/lib/markdown';
 import { toByteOffset } from '@/lib/offsets';
+import { Footnotes } from '@/lib/footnotes';
 import { resolveBindings } from '@/lib/hotkeys';
 import { useConfigStore } from '@/stores/configStore';
 import type { AnchorSync, CommentThread } from '@/lib/types';
@@ -27,6 +28,7 @@ import {
   formattingKeymap,
   linkClicks,
   linkContext,
+  linkHoverCard,
   NO_MARKS,
   removeLink,
   citeContext,
@@ -254,12 +256,17 @@ export default function Editor({
       state: EditorState.create({
         doc: body,
         extensions: [
+          // Several carets at once (Mod-click, Mod-d): the seamless keys and
+          // deletions act on every range, as in a word processor.
+          EditorState.allowMultipleSelections.of(true),
           history(),
           drawSelection(),
           dropCursor(),
           EditorView.lineWrapping,
-          // GFM: strikethrough, tables and bare web/email addresses as links.
-          markdown({ base: markdownLanguage }),
+          // GFM: strikethrough, tables and bare web/email addresses as links;
+          // plus the app's footnote syntax.
+          markdown({ base: markdownLanguage, extensions: Footnotes }),
+          placeholder('Start writing…'),
           search(),
           keymapCompartment.current.of(
             formattingKeymap(
@@ -281,6 +288,10 @@ export default function Editor({
           seamlessEditing,
           richClipboard,
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
+          linkHoverCard(
+            (id) => callbacks.current.onOpenSource?.(id),
+            () => callbacks.current.onRequestLink?.()
+          ),
           selectionBubble(
             {
               link: () => callbacks.current.onRequestLink?.(),

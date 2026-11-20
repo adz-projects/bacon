@@ -3,6 +3,7 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorState, RangeSetBuilder, StateField, type Range, type Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import {
+  alignColumn,
   deleteColumn,
   deleteRow,
   insertColumn,
@@ -13,14 +14,23 @@ import {
   setCell,
   type TableModel,
 } from '@/lib/table';
+import { baconMarkdown } from '@/lib/footnotes';
+import { hrefFor } from '@/lib/linkify';
+import { BACON_MIME, htmlHasFormatting, htmlToInlineMarkdown } from '@/lib/clipboardText';
+import { ipc } from '@/lib/ipc';
+
+type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>;
 
 /**
  * Markdown tables shown as tables. Each GFM table in the note is replaced by
  * a grid whose cells are edited in place; every edit is written straight back
  * to the note's markdown (one undoable change), so the stored text is always a
- * plain pipe table. Tab / Shift+Tab move between cells and Tab past the last
- * cell adds a row; Enter moves down; the bar above the table adds and removes
- * rows and columns. Read-only views get the same table without editing.
+ * plain pipe table. A cell reads as formatted text until it is focused, then
+ * shows its raw markdown for editing (as the note itself does). Tab /
+ * Shift+Tab move between cells and Tab past the last cell adds a row; Enter
+ * moves down; arrows leave a cell at its edges; the bar above the table adds
+ * and removes rows and columns and sets a column's alignment. Read-only views
+ * get the same table without editing.
  */
 
 /** Where to put the caret once the table at `from` is redrawn. */
@@ -59,15 +69,187 @@ function cellAt(dom: HTMLElement, row: number, col: number): HTMLElement | null 
   return dom.querySelector<HTMLElement>(`[data-row="${row}"][data-col="${col}"]`);
 }
 
-function focusCell(cell: HTMLElement, selectAll = false) {
+const HTML_ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => HTML_ESC[ch]);
+
+/** Markup-only nodes: their text never shows in a cell either. */
+const CELL_MARKS = new Set([
+  'HeaderMark',
+  'EmphasisMark',
+  'CodeMark',
+  'LinkMark',
+  'QuoteMark',
+  'ListMark',
+  'StrikethroughMark',
+  'CodeInfo',
+  'LinkTitle',
+  'LinkLabel',
+  'TaskMarker',
+  'FootnoteMark',
+]);
+
+/** A cell's markdown as inline HTML: emphasis, code, links and footnote
+    references drawn, everything else escaped text. A cell holds one line, so
+    a stray block construct (`# x`) reads as its text, not as a block. */
+function cellHtml(text: string): string {
+  if (text === '') return '';
+  const tree = baconMarkdown.parse(text);
+  let out = '';
+  const inline = (node: SyntaxNode, from = node.from, to = node.to) => {
+    let pos = from;
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.to <= from || c.from >= to) continue;
+      if (c.from > pos) out += esc(text.slice(pos, c.from));
+      draw(c);
+      pos = c.to;
+    }
+    if (pos < to) out += esc(text.slice(pos, to));
+  };
+  const draw = (node: SyntaxNode) => {
+    switch (node.name) {
+      case 'StrongEmphasis':
+        out += '<strong>';
+        inline(node);
+        out += '</strong>';
+        break;
+      case 'Emphasis':
+        out += '<em>';
+        inline(node);
+        out += '</em>';
+        break;
+      case 'Strikethrough':
+        out += '<s>';
+        inline(node);
+        out += '</s>';
+        break;
+      case 'InlineCode':
+        out += `<code>${esc(text.slice(node.from, node.to).replace(/^`+|`+$/g, ''))}</code>`;
+        break;
+      case 'Escape':
+        out += esc(text.slice(node.from + 1, node.to));
+        break;
+      case 'HardBreak':
+        out += ' ';
+        break;
+      case 'FootnoteReference':
+        out += `<sup>${esc(text.slice(node.from + 2, node.to - 1))}</sup>`;
+        break;
+      case 'Link': {
+        const marks: SyntaxNode[] = [];
+        let url = '';
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.name === 'LinkMark') marks.push(c);
+          else if (c.name === 'URL') url = text.slice(c.from, c.to);
+        }
+        if (marks.length >= 2 && url) {
+          const open = /^(https?:|mailto:)/i.test(url)
+            ? `<a href="${esc(url)}" title="${esc(url)}">`
+            : '';
+          out += open;
+          inline(node, marks[0].to, marks[1].from);
+          if (open) out += '</a>';
+        } else {
+          out += esc(text.slice(node.from, node.to));
+        }
+        break;
+      }
+      case 'URL': {
+        const p = node.parent?.name;
+        if (p === 'Link' || p === 'Image') break;
+        const raw = text.slice(node.from, node.to);
+        const href = hrefFor(raw);
+        out += href ? `<a href="${esc(href)}" title="${esc(href)}">${esc(raw)}</a>` : esc(raw);
+        break;
+      }
+      default:
+        if (CELL_MARKS.has(node.name)) break;
+        if (node.firstChild) inline(node);
+        else out += esc(text.slice(node.from, node.to));
+    }
+  };
+  for (let c = tree.topNode.firstChild; c; c = c.nextSibling) inline(c);
+  return out;
+}
+
+/** Whether the caret sits at the start (or end) of a cell's text with no
+    selection: the point where a left/right arrow leaves the cell. */
+function atCellEdge(cell: HTMLElement, start: boolean): boolean {
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false;
+  const r = sel.getRangeAt(0);
+  if (!cell.contains(r.startContainer)) return false;
+  if (start) {
+    return (
+      r.startOffset === 0 && (r.startContainer === cell || r.startContainer === cell.firstChild)
+    );
+  }
+  if (r.startContainer === cell) return r.startOffset === cell.childNodes.length;
+  const last = cell.lastChild;
+  return r.startContainer === last && r.startOffset === (last?.textContent?.length ?? 0);
+}
+
+/** Links in cells open as in the note: Ctrl/Cmd+click while editing, a plain
+    click in a read-only table. On mousedown, before a click focuses the cell
+    and swaps its formatted text for the raw markdown. */
+function cellLinkClick(e: MouseEvent, canEdit: boolean): void {
+  const a = (e.target as HTMLElement).closest?.('a');
+  const href = a?.getAttribute('href');
+  if (!href || !/^(https?:|mailto:)/i.test(href)) return;
+  if (canEdit && !(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  void ipc.openLink(href).catch(() => {});
+}
+
+function focusCell(cell: HTMLElement, where: 'start' | 'end' | 'all' = 'end') {
   cell.focus();
   const sel = window.getSelection();
   if (!sel) return;
   const range = document.createRange();
   range.selectNodeContents(cell);
-  if (!selectAll) range.collapse(false);
+  if (where !== 'all') range.collapse(where === 'start');
   sel.removeAllRanges();
   sel.addRange(range);
+}
+
+/** The table whose line span holds `pos` (either edge counts), if any. */
+export function tableRangeAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  const field = state.field(tableField, false);
+  if (!field) return null;
+  let found: { from: number; to: number } | null = null;
+  field.between(pos, pos, (from, to) => {
+    if (from <= pos && pos <= to) found = { from, to };
+  });
+  return found;
+}
+
+/** The widget DOM of the table that starts at `from`. */
+function tableWidgetAt(view: EditorView, from: number): HTMLElement | null {
+  const doms = view.contentDOM.querySelectorAll<HTMLElement>('.cm-table-widget');
+  for (const dom of doms) {
+    try {
+      if (view.posAtDOM(dom) === from) return dom;
+    } catch {
+      // A widget the view cannot map to a position: not this one.
+    }
+  }
+  return null;
+}
+
+/** Put the caret into the table starting at `from` — its first cell (Delete
+    at the line above) or its last (Backspace at the line below) — rather than
+    joining a line into its first or last row. */
+export function enterTable(view: EditorView, from: number, edge: 'first' | 'last'): boolean {
+  const range = tableRangeAt(view.state, from);
+  if (!range) return false;
+  const model = parseTable(view.state.sliceDoc(range.from, range.to));
+  const dom = tableWidgetAt(view, range.from);
+  if (!model || !dom) return false;
+  const row = edge === 'first' ? 0 : model.rows.length - 1;
+  const col = edge === 'first' ? 0 : model.aligns.length - 1;
+  const cell = cellAt(dom, row, col);
+  if (!cell) return false;
+  focusCell(cell, edge === 'first' ? 'start' : 'end');
+  return true;
 }
 
 /** Put the caret where an edit asked for it, once the widget is in the DOM. */
@@ -80,7 +262,7 @@ function applyPendingFocus(view: EditorView, dom: HTMLElement) {
     const { row, col, selectAll } = pendingFocus;
     pendingFocus = null;
     const cell = cellAt(dom, row, col);
-    if (cell) focusCell(cell, selectAll);
+    if (cell) focusCell(cell, selectAll ? 'all' : 'end');
   });
 }
 
@@ -183,6 +365,21 @@ const TOOLS: {
     title: 'Delete this column',
     run: (t, r, c) => [deleteColumn(t, c), r, Math.min(c, t.aligns.length - 2)],
   },
+  {
+    label: 'Align left',
+    title: 'Align this column left',
+    run: (t, r, c) => [alignColumn(t, c, 'left'), r, c],
+  },
+  {
+    label: 'Align center',
+    title: 'Align this column center',
+    run: (t, r, c) => [alignColumn(t, c, 'center'), r, c],
+  },
+  {
+    label: 'Align right',
+    title: 'Align this column right',
+    run: (t, r, c) => [alignColumn(t, c, 'right'), r, c],
+  },
 ];
 
 class TableWidget extends WidgetType {
@@ -205,6 +402,7 @@ class TableWidget extends WidgetType {
     dom.appendChild(table);
     this.fill(view, dom, false);
     if (this.canEdit) this.listen(view, dom);
+    dom.addEventListener('mousedown', (e) => cellLinkClick(e, this.canEdit));
     applyPendingFocus(view, dom);
     return dom;
   }
@@ -253,14 +451,22 @@ class TableWidget extends WidgetType {
           }
           tr.appendChild(cell);
         }
-        const align = model.aligns[c];
-        cell.style.textAlign = align ?? '';
-        // The cell being typed in already shows what was typed.
-        if (typing && cell === active) return;
-        if (cell.textContent !== text) {
-          const hadFocus = cell === active;
-          cell.textContent = text;
-          if (hadFocus) focusCell(cell);
+        cell.style.textAlign = model.aligns[c] ?? '';
+        if (this.canEdit && cell === active) {
+          // The focused cell is being edited: it shows its raw markdown, and
+          // while typing it already shows what was typed.
+          if (cell.dataset.mode !== 'edit') {
+            cell.textContent = text;
+            cell.dataset.mode = 'edit';
+          } else if (!typing && cell.textContent !== text) {
+            cell.textContent = text;
+            focusCell(cell);
+          }
+        } else if (cell.dataset.mode !== 'view' || cell.dataset.raw !== text) {
+          // Every other cell reads as formatted text.
+          cell.innerHTML = cellHtml(text);
+          cell.dataset.mode = 'view';
+          cell.dataset.raw = text;
         }
       });
     });
@@ -317,6 +523,27 @@ class TableWidget extends WidgetType {
       if (!cell) return;
       dom.dataset.row = cell.dataset.row;
       dom.dataset.col = cell.dataset.col;
+      if (cell.dataset.mode === 'edit') return;
+      // Entering a cell: it shows its raw markdown, the caret at the end.
+      const found = currentModel(view, dom);
+      const { row, col } = place(cell);
+      const text = found?.model.rows[row]?.[col] ?? cell.dataset.raw ?? '';
+      cell.textContent = text;
+      cell.dataset.mode = 'edit';
+      focusCell(cell);
+    });
+
+    dom.addEventListener('focusout', (e) => {
+      const cell = cellOf(e);
+      if (!cell || !cell.isConnected) return;
+      // Leaving a cell: it reads as formatted text again (the input handler
+      // has already committed what was typed).
+      const found = currentModel(view, dom);
+      const { row, col } = place(cell);
+      const text = found?.model.rows[row]?.[col] ?? cell.textContent ?? '';
+      cell.innerHTML = cellHtml(text);
+      cell.dataset.mode = 'view';
+      cell.dataset.raw = text;
     });
 
     dom.addEventListener('input', (e) => {
@@ -328,12 +555,38 @@ class TableWidget extends WidgetType {
       commit(view, dom, setCell(found.model, row, col, cell.textContent ?? ''));
     });
 
-    // Cells hold plain text: a paste brings in text only, on one line.
+    // A paste keeps its formatting as inline markdown: Bacon's own first,
+    // then HTML that carries formatting, then plain text (markdown source
+    // copied from elsewhere keeps its markers) — all on one line.
     dom.addEventListener('paste', (e) => {
       if (!cellOf(e)) return;
       e.preventDefault();
-      const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\s*\r?\n\s*/g, ' ');
+      const data = e.clipboardData;
+      const own = data?.getData(BACON_MIME) ?? '';
+      const html = own ? '' : (data?.getData('text/html') ?? '');
+      const plain = data?.getData('text/plain') ?? '';
+      const text = (
+        own || (html && htmlHasFormatting(html) ? htmlToInlineMarkdown(html) : plain)
+      ).replace(/\s*\r?\n\s*/g, ' ');
       document.execCommand('insertText', false, text);
+    });
+
+    // Copying out of a cell carries its raw markdown as Bacon's own type, so
+    // a paste into another cell (or note) keeps the markers' meaning.
+    const fillCellClipboard = (e: ClipboardEvent): boolean => {
+      if (!cellOf(e) || !e.clipboardData) return false;
+      const text = window.getSelection()?.toString() ?? '';
+      if (!text) return false;
+      e.clipboardData.setData(BACON_MIME, text);
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+      return true;
+    };
+    dom.addEventListener('copy', (e) => {
+      fillCellClipboard(e);
+    });
+    dom.addEventListener('cut', (e) => {
+      if (fillCellClipboard(e)) document.execCommand('delete');
     });
 
     dom.addEventListener('keydown', (e) => {
@@ -346,7 +599,7 @@ class TableWidget extends WidgetType {
       const cols = model.aligns.length;
       const go = (r: number, c: number) => {
         const target = cellAt(dom, r, c);
-        if (target) focusCell(target, true);
+        if (target) focusCell(target, 'all');
       };
       const mod = e.ctrlKey || e.metaKey;
       if (e.key === 'Tab') {
@@ -377,6 +630,27 @@ class TableWidget extends WidgetType {
         e.preventDefault();
         if (row < rows - 1) go(row + 1, col);
         else exitTable(view, dom, 'below');
+      } else if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        !e.shiftKey &&
+        !mod &&
+        !e.altKey
+      ) {
+        // At the cell's edge the arrow leaves it, as in a word processor's
+        // table; inside the text it moves the caret as usual.
+        const left = e.key === 'ArrowLeft';
+        if (atCellEdge(cell, left)) {
+          e.preventDefault();
+          if (left) {
+            if (col > 0) go(row, col - 1);
+            else if (row > 0) go(row - 1, cols - 1);
+            else exitTable(view, dom, 'above');
+          } else {
+            if (col < cols - 1) go(row, col + 1);
+            else if (row < rows - 1) go(row + 1, 0);
+            else exitTable(view, dom, 'below');
+          }
+        }
       } else if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
         // The note's own history, not the cell's.
         e.preventDefault();
@@ -496,14 +770,47 @@ export function tableSeparation(
   return { before, after };
 }
 
-/** Applies `tableSeparation` to what the user types or pastes. */
+/** Whether deleting `fromA`..`toA` would leave part of a line touching a
+    table to run into its first or last row. */
+export function tableJoin(
+  doc: Text,
+  tables: { from: number; to: number }[],
+  fromA: number,
+  toA: number
+): boolean {
+  for (const t of tables) {
+    // The table itself going is a deliberate deletion: nothing is glued.
+    if (fromA <= t.from && toA >= t.to) continue;
+    // The newline above the header (or the end of the line above it).
+    const above = doc.lineAt(Math.max(0, Math.min(t.from - 1, doc.length)));
+    if (fromA < t.from && toA >= t.from && fromA > above.from) return true;
+    // The newline below the last row (or the start of the line below it).
+    const below = doc.lineAt(Math.min(doc.length, t.to + 1));
+    if (fromA <= t.to && toA > t.to && toA < below.to) return true;
+  }
+  return false;
+}
+
+/** Applies `tableSeparation` to what the user types or pastes, and keeps a
+    deletion from running a line into a table's first or last row. */
 const keepTextOutOfTables = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('input') || tr.isUserEvent('input.table')) return tr;
+  if (!tr.docChanged || tr.isUserEvent('input.table')) return tr;
   const tables: { from: number; to: number }[] = [];
-  tr.startState.field(tableField).between(0, tr.startState.doc.length, (from, to) => {
+  tr.startState.field(tableField, false)?.between(0, tr.startState.doc.length, (from, to) => {
     tables.push({ from, to });
   });
   if (tables.length === 0) return tr;
+
+  if (tr.isUserEvent('delete')) {
+    let bad = false;
+    tr.changes.iterChanges((fromA, toA) => {
+      if (!bad && tableJoin(tr.startState.doc, tables, fromA, toA)) bad = true;
+    });
+    // A deletion that would corrupt the table is refused: the text stays whole.
+    return bad ? { selection: tr.startState.selection } : tr;
+  }
+
+  if (!tr.isUserEvent('input')) return tr;
   const extra: { from: number; insert: string }[] = [];
   let caret: number | null = null;
   tr.changes.iterChanges((fromA, _toA, fromB, toB, inserted) => {

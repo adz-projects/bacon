@@ -145,6 +145,13 @@ export function deleteColumn(table: TableModel, index: number): TableModel {
   return t;
 }
 
+/** Set one column's alignment. */
+export function alignColumn(table: TableModel, col: number, align: Align): TableModel {
+  const t = clone(table);
+  if (col >= 0 && col < t.aligns.length) t.aligns[col] = align;
+  return t;
+}
+
 /** Set one cell's text. */
 export function setCell(table: TableModel, row: number, col: number, text: string): TableModel {
   const t = clone(table);

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { extractHeadings, headingIndexAt, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
@@ -198,7 +206,10 @@ function NoteEditorView() {
   const ribbonTop = useConfigStore((c) => c.config?.ribbon_position) === 'top';
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
   const [topPos, setTopPos] = useState(0);
-  const headings = useMemo(() => extractHeadings(body), [body]);
+  // The section-jump headings lag a render behind the text: extracting them
+  // scans the whole note, and typing on a long note should not wait for it.
+  const deferredBody = useDeferredValue(body);
+  const headings = useMemo(() => extractHeadings(deferredBody), [deferredBody]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);

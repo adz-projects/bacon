@@ -1,7 +1,7 @@
 // The editor behaving like a word processor over its hidden markdown: the
 // cursor moves and deletes in visible characters, never stopping inside
 // markup the reader cannot see, and the document's structure (headings,
-// quotes, lists, bold runs, links) stays whole through every edit.
+// quotes, lists, bold runs, links, code) stays whole through every edit.
 //
 // What is hidden comes from the live preview (`hiddenRanges`); the structure
 // from the markdown syntax tree. Pure rules live in `@/lib/markdown`.
@@ -13,12 +13,14 @@ import {
   Transaction,
   findClusterBreak,
   type Extension,
+  type Text,
   type TransactionSpec,
 } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { blockPrefixEnd } from '@/lib/markdown';
 import { hiddenRanges } from './livePreview';
+import { enterTable, tableRangeAt } from './tableWidget';
 
 type Range = { from: number; to: number };
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>;
@@ -73,12 +75,65 @@ export function stepVisible(view: EditorView, pos: number, forward: boolean): nu
 
 function arrow(forward: boolean, extend: boolean) {
   return (view: EditorView): boolean => {
-    const sel = view.state.selection.main;
-    let head: number;
-    if (!extend && !sel.empty) head = forward ? sel.to : sel.from;
-    else head = stepVisible(view, sel.head, forward);
+    const { state } = view;
+    // Every caret moves: a selection with several ranges keeps them all.
+    const ranges = state.selection.ranges.map((sel) => {
+      let head: number;
+      if (!extend && !sel.empty) head = forward ? sel.to : sel.from;
+      else head = stepVisible(view, sel.head, forward);
+      return extend ? EditorSelection.range(sel.anchor, head) : EditorSelection.cursor(head);
+    });
     view.dispatch({
-      selection: extend ? EditorSelection.range(sel.anchor, head) : EditorSelection.cursor(head),
+      selection: EditorSelection.create(ranges, state.selection.mainIndex),
+      scrollIntoView: true,
+      userEvent: 'select',
+    });
+    return true;
+  };
+}
+
+// ------------------------------------------------------- vertical movement
+
+/** A line with text but nothing visible on it (a fence marker, a rule): the
+    caret steps over it rather than resting where nothing is drawn. */
+function hiddenOnlyLine(view: EditorView, lineNo: number): boolean {
+  const line = view.state.doc.line(lineNo);
+  if (line.length === 0) return false;
+  let visible = line.length;
+  for (const r of hiddenRanges(view, line.from, line.to)) {
+    visible -= Math.max(0, Math.min(r.to, line.to) - Math.max(r.from, line.from));
+  }
+  return visible === 0;
+}
+
+/** Up or down one row, keeping the column the caret had. CodeMirror's own
+    movement already works in visible coordinates (hidden text has no width,
+    wrapped rows are a row each, tables are stepped over); what it does not
+    know is that a fence line or a rule shows nothing — those are stepped
+    over here, the same way, so the caret continues in the column it had. */
+function vertical(forward: boolean, extend: boolean) {
+  return (view: EditorView): boolean => {
+    const { state } = view;
+    let changed = false;
+    const ranges = state.selection.ranges.map((range) => {
+      const start =
+        !extend && !range.empty ? EditorSelection.cursor(forward ? range.to : range.from) : range;
+      let moved = view.moveVertically(start, forward);
+      if (moved.head === start.head) moved = view.moveToLineBoundary(start, forward);
+      for (let guard = 0; guard < 8; guard++) {
+        if (!hiddenOnlyLine(view, state.doc.lineAt(moved.head).number)) break;
+        const next = view.moveVertically(moved, forward);
+        if (next.head === moved.head) break;
+        moved = next;
+      }
+      if (moved.head !== range.head || moved.anchor !== range.anchor) changed = true;
+      // The moved range carries CodeMirror's goal column: pressing again keeps
+      // the column through short lines, as a word processor does.
+      return extend ? EditorSelection.range(range.anchor, moved.head, moved.goalColumn) : moved;
+    });
+    if (!changed) return false;
+    view.dispatch({
+      selection: EditorSelection.create(ranges, state.selection.mainIndex),
       scrollIntoView: true,
       userEvent: 'select',
     });
@@ -88,27 +143,74 @@ function arrow(forward: boolean, extend: boolean) {
 
 // --------------------------------------------------- structure-aware keys
 
+/** The footnote chip touching `pos` in a direction, if any: a reference is a
+    thing in the text (not markup around text), so deleting beside it takes
+    the chip itself rather than stepping over it. */
+function footnoteChipAt(state: EditorState, pos: number, forward: boolean): Range | null {
+  ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50);
+  for (
+    let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, forward ? 1 : -1);
+    n;
+    n = n.parent
+  ) {
+    if (n.name !== 'FootnoteReference') continue;
+    return (forward ? n.from === pos : n.to === pos) ? { from: n.from, to: n.to } : null;
+  }
+  return null;
+}
+
 /** Backspace/Delete (and their word forms) next to hidden inline markup:
     first move past it, then let the normal command delete the visible
     character beyond. */
 function skipThenDelete(forward: boolean) {
   return (view: EditorView): boolean => {
-    const sel = view.state.selection.main;
-    if (!sel.empty) return false;
-    const p = skipHidden(view, sel.head, forward, false);
-    const line = view.state.doc.lineAt(sel.head);
-    if (!forward && p === line.from && p !== sel.head && line.number > 1) {
+    const { state } = view;
+    if (state.selection.ranges.some((r) => !r.empty)) return false;
+    const main = state.selection.main;
+    if (state.selection.ranges.length === 1) {
+      const chip = footnoteChipAt(state, main.head, forward);
+      if (chip) {
+        view.dispatch({
+          changes: chip,
+          selection: EditorSelection.cursor(chip.from),
+          userEvent: forward ? 'delete.forward' : 'delete.backward',
+        });
+        return true;
+      }
+    }
+    const p = skipHidden(view, main.head, forward, false);
+    const line = state.doc.lineAt(main.head);
+    if (
+      !forward &&
+      state.selection.ranges.length === 1 &&
+      p === line.from &&
+      p !== main.head &&
+      line.number > 1
+    ) {
       // The start of an indented continuation line (its indent is hidden):
       // join it to the line above without bringing the indent along.
-      const above = view.state.doc.line(line.number - 1);
+      const above = state.doc.line(line.number - 1);
       view.dispatch({
-        changes: { from: above.to, to: sel.head },
+        changes: { from: above.to, to: main.head },
         selection: EditorSelection.cursor(above.to),
         userEvent: 'delete.backward',
       });
       return true;
     }
-    if (p !== sel.head) view.dispatch({ selection: EditorSelection.cursor(p) });
+    // A caret just before hidden markup: step over it for every range, then
+    // let the default command delete the visible character beyond.
+    let moved = false;
+    const ranges = state.selection.ranges.map((r) => {
+      const at = skipHidden(view, r.head, forward, false);
+      if (at !== r.head) moved = true;
+      return EditorSelection.cursor(at);
+    });
+    if (moved) {
+      view.dispatch({
+        selection: EditorSelection.create(ranges, state.selection.mainIndex),
+        userEvent: 'select',
+      });
+    }
     return false;
   };
 }
@@ -119,33 +221,191 @@ function prefixEndOf(state: EditorState, lineNo: number): number {
 }
 
 const HEADING = /^#{1,6}[ \t]+/;
+const QUOTE = /^>[ \t]?/;
+const LIST_LINE = /^(\s*)([-*+]|\d{1,9}[.)])([ \t]+|$)/;
 
-/** Backspace at the start of a heading's text drops the heading (the line
-    stays, as body text), as it would a list's bullet. */
-function backspaceHeading(view: EditorView): boolean {
-  const sel = view.state.selection.main;
+/** Where typing at a line's hidden leading markup really goes: after the
+    block prefix (`# `, `- `), or after a list continuation line's hidden
+    indent. `line.from` when the line starts with visible text. */
+function textStartOf(view: EditorView, lineNo: number): number {
+  const state = view.state;
+  const line = state.doc.line(lineNo);
+  const marker = line.from + blockPrefixEnd(line.text);
+  if (marker > line.from) return marker;
+  // A footnote definition's marker chip.
+  const def = footnoteMarkAt(state, lineNo);
+  if (def && def.from === line.from) return def.to;
+  // A continuation line inside a list item: its indentation is hidden, but it
+  // is not block markup (`blockPrefixEnd` only counts markers).
+  const lead = hiddenRanges(view, line.from, line.from + 1).find((r) => r.from === line.from);
+  if (lead && state.sliceDoc(line.from, lead.to).trim() === '') return lead.to;
+  return line.from;
+}
+
+/** The `[^label]:` marker of the footnote definition starting on `lineNo`,
+    if any. */
+function footnoteMarkAt(state: EditorState, lineNo: number): Range | null {
+  const line = state.doc.line(lineNo);
+  ensureSyntaxTree(state, line.to, 100);
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(line.to, -1); n; n = n.parent) {
+    if (n.name === 'FootnoteDefinition') {
+      if (state.doc.lineAt(n.from).number !== lineNo) return null;
+      const mark = n.firstChild;
+      return mark?.name === 'FootnoteMark' ? { from: mark.from, to: mark.to } : null;
+    }
+    if (n.name === 'Document') break;
+  }
+  return null;
+}
+
+/** The code fence whose marker line is `lineNo` (the opening or the closing
+    ``` line, which is never shown), if any. */
+function fenceAt(state: EditorState, lineNo: number): { node: SyntaxNode; open: boolean } | null {
+  const line = state.doc.line(lineNo);
+  ensureSyntaxTree(state, line.to, 100);
+  const tree = syntaxTree(state);
+  const inspect = (start: SyntaxNode | null) => {
+    for (let n = start; n; n = n.parent) {
+      if (n.name !== 'FencedCode') continue;
+      const first = state.doc.lineAt(n.from).number;
+      const close =
+        n.lastChild?.name === 'CodeMark' ? state.doc.lineAt(n.lastChild.from).number : -1;
+      if (lineNo === first) return { node: n, open: true };
+      if (lineNo === close) return { node: n, open: false };
+      return null;
+    }
+    return null;
+  };
+  return inspect(tree.resolveInner(line.from, 1)) ?? inspect(tree.resolveInner(line.to, -1));
+}
+
+/** Whether the line is a horizontal rule (`---`), which is drawn as a border
+    with no text of its own. */
+function ruleAt(state: EditorState, lineNo: number): boolean {
+  const line = state.doc.line(lineNo);
+  ensureSyntaxTree(state, line.to, 50);
+  for (const start of [
+    syntaxTree(state).resolveInner(line.from, 1),
+    syntaxTree(state).resolveInner(line.to, -1),
+  ]) {
+    for (let n: SyntaxNode | null = start; n; n = n.parent) {
+      if (n.name === 'HorizontalRule') return true;
+      if (n.name === 'Document') break;
+    }
+  }
+  return false;
+}
+
+/** Where text typed on a fence line belongs: the start of the first code line
+    (opening fence) or the end of the last (closing fence). An empty block
+    gains a line, so the typing never lands on a fence. */
+function fenceTarget(
+  view: EditorView,
+  fence: { node: SyntaxNode; open: boolean },
+  text: string
+): { at: number; insert: string } {
+  const { doc } = view.state;
+  const openLine = doc.lineAt(fence.node.from);
+  const closeLine = doc.lineAt(Math.max(fence.node.from, fence.node.to - 1));
+  // "Empty" only when a closing fence directly follows the opening one — an
+  // unclosed block's last line is code, not a fence.
+  const closed = fence.node.lastChild?.name === 'CodeMark';
+  const empty = closed && closeLine.number === openLine.number + 1;
+  if (empty) return { at: closeLine.from, insert: text + '\n' };
+  if (fence.open) return { at: doc.line(openLine.number + 1).from, insert: text };
+  return { at: doc.line(closeLine.number - 1).to, insert: text };
+}
+
+/** Backspace at a line's start (or at its hidden markup's start — the reader
+    sees both as the same place): the block is left and the text stays. A
+    heading becomes body text, a nested item outdents, a top-level item loses
+    its marker, a quote loses one level — each in one press. A plain line
+    joins the one above, unless a table or a code fence sits there. */
+function backspaceBlock(view: EditorView): boolean {
+  const { state } = view;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
   if (!sel.empty) return false;
-  const line = view.state.doc.lineAt(sel.head);
-  const m = HEADING.exec(line.text);
-  if (!m || sel.head !== line.from + m[0].length) return false;
-  view.dispatch({
-    changes: { from: line.from, to: line.from + m[0].length },
-    selection: EditorSelection.cursor(line.from),
-    userEvent: 'delete.backward',
-  });
-  return true;
+  const line = state.doc.lineAt(sel.head);
+
+  // A fence's marker line is never shown: there is nothing to delete on it.
+  if (fenceAt(state, line.number)) return true;
+  // Inside code everything is literal, `- ` and `# ` included.
+  if (inCodeBlock(state, sel.head)) return false;
+
+  const start = textStartOf(view, line.number);
+  if (sel.head !== line.from && sel.head !== start) return false;
+
+  const heading = HEADING.exec(line.text);
+  if (heading) {
+    view.dispatch({
+      changes: { from: line.from, to: line.from + heading[0].length },
+      selection: EditorSelection.cursor(line.from),
+      userEvent: 'delete.backward',
+    });
+    return true;
+  }
+
+  if (itemShape(line.text)) return shiftListItems(view, false);
+
+  const quote = QUOTE.exec(line.text);
+  if (quote) {
+    view.dispatch({
+      changes: { from: line.from, to: line.from + quote[0].length },
+      selection: EditorSelection.cursor(line.from),
+      userEvent: 'delete.backward',
+    });
+    return true;
+  }
+
+  // A footnote definition: the marker goes, the note stays as a paragraph.
+  const def = footnoteMarkAt(state, line.number);
+  if (def && def.from === line.from) {
+    view.dispatch({
+      changes: def,
+      selection: EditorSelection.cursor(line.from),
+      userEvent: 'delete.backward',
+    });
+    return true;
+  }
+
+  if (sel.head !== line.from || line.number === 1) return false;
+
+  // A plain line: join it to the line above, unless that line is a table (the
+  // caret goes into its last cell) or a fence (text is never glued onto one).
+  const above = state.doc.line(line.number - 1);
+  const table = tableRangeAt(state, above.to);
+  if (table) return enterTable(view, table.from, 'last');
+  // (An empty line is no text: its newline goes, as anywhere else.)
+  if (fenceAt(state, above.number)) return line.text !== '';
+  return false;
 }
 
 /** Delete at the end of a line joins the next one — taking its heading, quote
     or bullet markup off rather than gluing `# ` into this line's text. */
 function deleteJoin(view: EditorView): boolean {
-  const sel = view.state.selection.main;
+  const { state } = view;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
   if (!sel.empty) return false;
   const p = skipHidden(view, sel.head, true, false);
-  const line = view.state.doc.lineAt(p);
-  if (p !== line.to || line.number >= view.state.doc.lines) return false;
-  const next = view.state.doc.line(line.number + 1);
-  const end = prefixEndOf(view.state, next.number);
+  const line = state.doc.lineAt(p);
+  if (p !== line.to || line.number >= state.doc.lines) return false;
+  // A fence's marker line: nothing is joined across it.
+  if (fenceAt(state, line.number)) return true;
+  // Inside code everything is literal: a code line is never stripped of its
+  // `# ` or `- ` by joining it to the next one.
+  if (inCodeBlock(state, line.to)) return false;
+  const next = state.doc.line(line.number + 1);
+  // A table: its first line must not swallow this line, so the caret goes
+  // into its first cell instead.
+  const table = tableRangeAt(state, next.from);
+  if (table) return enterTable(view, table.from, 'first');
+  // (An empty line has nothing to glue, so its newline goes.)
+  if (fenceAt(state, next.number)) return line.length > 0;
+  // A definition joined into a paragraph loses its marker, not its words.
+  const def = footnoteMarkAt(state, next.number);
+  const end = def && def.from === next.from ? def.to : prefixEndOf(state, next.number);
   if (end === next.from) return false;
   view.dispatch({
     changes: { from: line.to, to: end },
@@ -158,9 +418,12 @@ function deleteJoin(view: EditorView): boolean {
 /** Enter in a heading: at the start of its text the empty line goes above
     (the heading moves down whole); in the middle both halves stay headings. */
 function enterHeading(view: EditorView): boolean {
-  const sel = view.state.selection.main;
+  const state = view.state;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
   if (!sel.empty) return false;
-  const line = view.state.doc.lineAt(sel.head);
+  const line = state.doc.lineAt(sel.head);
+  if (inCodeBlock(state, sel.head)) return false;
   const m = HEADING.exec(line.text);
   if (!m) return false;
   const start = line.from + m[0].length;
@@ -194,16 +457,19 @@ function enterHeading(view: EditorView): boolean {
     in markdown a line right after a quote or list would be read as part of
     it ("lazy continuation") and take its indent and styling. */
 function enterLeaveBlock(view: EditorView): boolean {
-  const sel = view.state.selection.main;
+  const state = view.state;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
   if (!sel.empty) return false;
-  const line = view.state.doc.lineAt(sel.head);
+  const line = state.doc.lineAt(sel.head);
+  if (inCodeBlock(state, sel.head)) return false;
   const quote = /^>[ \t]?$/.test(line.text);
   const item = /^([-*+]|\d{1,9}[.)])[ \t]*$/.test(line.text);
   if ((!quote && !item) || sel.head !== line.to) return false;
   // Only at the end of the block: an empty item between items is left to
   // the markdown commands.
-  if (line.number < view.state.doc.lines) {
-    const next = view.state.doc.line(line.number + 1).text;
+  if (line.number < state.doc.lines) {
+    const next = state.doc.line(line.number + 1).text;
     if (next.trim() !== '') return false;
   }
   // The marker goes and the typing continues on this line, no blank line in
@@ -247,15 +513,15 @@ export function isLazyLine(state: EditorState, lineNo: number): boolean {
 /** Enter on a lazy line (the paragraph after a list or quote) is a plain new
     line — never a new bullet or `>`, which markdown's own Enter would add. */
 function enterOnLazyLine(view: EditorView): boolean {
-  const sel = view.state.selection.main;
+  const state = view.state;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
   if (!sel.empty) return false;
-  const line = view.state.doc.lineAt(sel.head);
-  if (!isLazyLine(view.state, line.number)) return false;
-  view.dispatch(view.state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' });
+  const line = state.doc.lineAt(sel.head);
+  if (!isLazyLine(state, line.number)) return false;
+  view.dispatch(state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' });
   return true;
 }
-
-const LIST_LINE = /^(\s*)([-*+]|\d{1,9}[.)])([ \t]+|$)/;
 
 /** A list item's indentation and where its text starts (its content column). */
 function itemShape(text: string): { indent: number; content: number } | null {
@@ -271,6 +537,8 @@ function itemShape(text: string): { indent: number; content: number } | null {
 export function shiftListItems(view: EditorView, more: boolean): boolean {
   const { state } = view;
   const sel = state.selection.main;
+  // A line that looks like a list item inside code is code, not a list.
+  if (inCodeBlock(state, sel.from) || inCodeBlock(state, sel.to)) return false;
   const first = state.doc.lineAt(sel.from).number;
   const last = state.doc.lineAt(sel.to).number;
   const changes: { from: number; to: number; insert: string }[] = [];
@@ -318,16 +586,31 @@ export function shiftListItems(view: EditorView, more: boolean): boolean {
   return true;
 }
 
+/** Whether a position is inside a code block (a fenced or indented one). */
+function inCodeBlock(state: EditorState, pos: number): boolean {
+  ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50);
+  for (const side of [-1, 1] as const) {
+    for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); n; n = n.parent) {
+      if (n.name === 'FencedCode' || n.name === 'CodeBlock') return true;
+    }
+  }
+  return false;
+}
+
 /** Tab outside a list puts in a wide space, as a word processor's tab
     would: markdown indentation (spaces at a line's start) would make an
     indented code block of the paragraph. In a list, Tab still nests the
-    item. */
+    item; in a code block the default Tab indents code. */
 function tabOutsideLists(view: EditorView): boolean {
-  const sel = view.state.selection.main;
-  const line = view.state.doc.lineAt(sel.from);
-  if (view.state.doc.lineAt(sel.to).number !== line.number) return false;
-  if (/^\s*([-*+]|\d{1,9}[.)])([ \t]|$)/.test(line.text)) return false;
-  view.dispatch(view.state.replaceSelection(' '));
+  const { state } = view;
+  for (const sel of state.selection.ranges) {
+    const first = state.doc.lineAt(sel.from);
+    if (state.doc.lineAt(sel.to).number !== first.number) return false;
+    if (LIST_LINE.test(first.text)) return false;
+    if (inCodeBlock(state, sel.from)) return false;
+  }
+  // An em space (U+2003): a word processor's tab, never markdown indentation.
+  view.dispatch(state.replaceSelection('\u2003'));
   return true;
 }
 
@@ -410,47 +693,136 @@ export function wholeMarkupDeletion(state: EditorState, deleted: Range[]): Range
 
 const keepMarkupWhole = EditorState.transactionFilter.of(
   (tr): TransactionSpec | readonly TransactionSpec[] => {
-    if (!tr.docChanged || !tr.isUserEvent('delete')) return tr;
+    if (!tr.docChanged || !(tr.isUserEvent('delete') || tr.isUserEvent('input.move'))) return tr;
     const deleted: Range[] = [];
-    let pureDelete = true;
+    let pureDelete = !tr.isUserEvent('input.move');
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
       if (inserted.length > 0) pureDelete = false;
       if (toA > fromA) deleted.push({ from: fromA, to: toA });
     });
-    if (!pureDelete || deleted.length === 0) return tr;
-    const fixed = wholeMarkupDeletion(tr.startState, deleted);
+    if (deleted.length === 0) return tr;
+    const start = tr.startState;
+    const fixed = wholeMarkupDeletion(start, deleted);
     const same =
       fixed.length === deleted.length &&
       fixed.every((r, i) => r.from === deleted[i].from && r.to === deleted[i].to);
     if (same) return tr;
-    if (fixed.length === 0) {
-      // Only markup was in reach: delete nothing.
-      return { selection: tr.startState.selection };
+    if (pureDelete) {
+      if (fixed.length === 0) {
+        // Only markup was in reach: delete nothing.
+        return { selection: start.selection };
+      }
+      const changes = start.changes(fixed);
+      const head = start.selection.main.head;
+      return {
+        changes,
+        selection: EditorSelection.cursor(changes.mapPos(head, -1)),
+        scrollIntoView: true,
+        userEvent: tr.annotation(Transaction.userEvent),
+      };
     }
-    const changes = tr.startState.changes(fixed);
-    const head = tr.startState.selection.main.head;
-    return {
-      changes,
-      selection: EditorSelection.cursor(changes.mapPos(head, -1)),
-      scrollIntoView: true,
-      userEvent: tr.annotation(Transaction.userEvent),
-    };
+    // A drag: the moved text keeps its own markers, and the markers the
+    // selection leaves behind go with it (no `****` left at the source).
+    let extras = fixed.map((r) => ({ ...r }));
+    for (const d of deleted) extras = subtract(extras, d);
+    const clean = extras
+      .map((r) => ({
+        from: tr.changes.mapPos(r.from, -1),
+        to: tr.changes.mapPos(r.to, 1),
+      }))
+      .filter((r) => r.to > r.from);
+    if (clean.length === 0) return tr;
+    return [tr, { changes: clean, sequential: true }];
   }
 );
 
+/** Whether a deletion takes part of a fence's marker line, or a newline
+    beside one without the whole line on that side: either would turn code
+    into an info string or glue text onto the fence. */
+function fenceCut(doc: Text, fence: Range, fromA: number, toA: number): boolean {
+  const covers = fromA <= fence.from && toA >= fence.to;
+  if (fromA < fence.to && toA > fence.from && !covers) return true;
+  if (covers) return false;
+  const above = doc.lineAt(Math.max(0, fence.from - 1));
+  if (fromA < fence.from && toA >= fence.from && fromA > above.from) return true;
+  const below = doc.lineAt(Math.min(doc.length, fence.to + 1));
+  if (fromA <= fence.to && toA > fence.to && toA < below.to) return true;
+  return false;
+}
+
+/** A code fence is structure: a deletion may take a fence line whole (and so
+    un-fence the block on purpose), but never half of one — that is how a
+    block turns into a paragraph without the writer meaning it. */
+const keepFenceLines = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !(tr.isUserEvent('delete') || tr.isUserEvent('input.move'))) return tr;
+  const state = tr.startState;
+  ensureSyntaxTree(state, state.doc.length, 100);
+  const doc = state.doc;
+  const fences: Range[] = [];
+  syntaxTree(state).iterate({
+    enter: (n) => {
+      if (n.name !== 'FencedCode') return;
+      const first = doc.lineAt(n.from);
+      fences.push({ from: first.from, to: first.to });
+      const last = n.node.lastChild;
+      if (last?.name === 'CodeMark') {
+        const line = doc.lineAt(last.from);
+        if (line.number !== first.number) fences.push({ from: line.from, to: line.to });
+      }
+    },
+  });
+  if (fences.length === 0) return tr;
+  let bad = false;
+  tr.changes.iterChanges((fromA, toA) => {
+    if (bad || toA <= fromA) return;
+    for (const fence of fences) {
+      if (fenceCut(doc, fence, fromA, toA)) {
+        bad = true;
+        return;
+      }
+    }
+  });
+  return bad ? { selection: state.selection } : tr;
+});
+
 // ------------------------------------------- typing at hidden block markup
 
-/** Typing with the cursor before a line's hidden `# ` / `> ` / bullet (where a
-    click or Up/Down can leave it) goes after the markup, into the text. */
+/** Typing with the cursor before a line's hidden block markup — its `# `,
+    `> `, bullet, a continuation line's indent, or a code fence's marker line
+    — goes after the markup, into the text it belongs to. */
 const typeAfterPrefix = EditorView.inputHandler.of((view, from, to, text) => {
   if (from !== to || text.includes('\n')) return false;
+  // With several carets the plain insert (all of them at once) is what the
+  // text means; the structural redirects below are for one caret.
+  if (view.state.selection.ranges.length > 1) return false;
   const line = view.state.doc.lineAt(from);
-  if (from !== line.from) return false;
-  const end = line.from + blockPrefixEnd(line.text);
-  if (end === line.from || !hiddenAcross(view, from, true)) return false;
+  const fence = fenceAt(view.state, line.number);
+  if (fence) {
+    const target = fenceTarget(view, fence, text);
+    view.dispatch({
+      changes: { from: target.at, insert: target.insert },
+      selection: EditorSelection.cursor(target.at + target.insert.length),
+      userEvent: 'input.type',
+    });
+    return true;
+  }
+  if (ruleAt(view.state, line.number)) {
+    // A rule (`---`) shows nothing but its border: the typing starts the
+    // paragraph below it rather than breaking the rule into text.
+    view.dispatch({
+      changes: { from: line.to, insert: '\n' + text },
+      selection: EditorSelection.cursor(line.to + 1 + text.length),
+      userEvent: 'input.type',
+    });
+    return true;
+  }
+  // Inside code everything is literal: a leading `- ` is not a bullet there.
+  if (inCodeBlock(view.state, from)) return false;
+  const start = textStartOf(view, line.number);
+  if (from >= start) return false;
   view.dispatch({
-    changes: { from: end, insert: text },
-    selection: EditorSelection.cursor(end + text.length),
+    changes: { from: start, insert: text },
+    selection: EditorSelection.cursor(start + text.length),
     userEvent: 'input.type',
   });
   return true;
@@ -461,6 +833,7 @@ const typeAfterPrefix = EditorView.inputHandler.of((view, from, to, text) => {
     it is written literal. */
 const literalIntraword = EditorView.inputHandler.of((view, from, to, text) => {
   if (from !== to || !/^[*_~]$/.test(text)) return false;
+  if (view.state.selection.ranges.length > 1) return false;
   const next = view.state.update({ changes: { from, insert: text } }).state;
   ensureSyntaxTree(next, Math.min(next.doc.length, from + 2), 50);
   let closes = false;
@@ -504,6 +877,7 @@ const snapOutOfHidden = EditorView.updateListener.of((update) => {
 
 export const seamlessEditing: Extension = [
   keepMarkupWhole,
+  keepFenceLines,
   typeAfterPrefix,
   literalIntraword,
   snapOutOfHidden,
@@ -511,6 +885,8 @@ export const seamlessEditing: Extension = [
     keymap.of([
       { key: 'ArrowRight', run: arrow(true, false), shift: arrow(true, true) },
       { key: 'ArrowLeft', run: arrow(false, false), shift: arrow(false, true) },
+      { key: 'ArrowDown', run: vertical(true, false), shift: vertical(true, true) },
+      { key: 'ArrowUp', run: vertical(false, false), shift: vertical(false, true) },
       { key: 'Enter', run: (v) => enterLeaveBlock(v) || enterOnLazyLine(v) || enterHeading(v) },
       // Lists nest and un-nest with Tab / Shift+Tab, Ctrl+] / Ctrl+[ and
       // Ctrl+} / Ctrl+{ (the last as in other editors).
@@ -520,7 +896,7 @@ export const seamlessEditing: Extension = [
       { key: 'Mod-[', run: (v) => shiftListItems(v, false) },
       { key: 'Mod-}', run: (v) => shiftListItems(v, true) },
       { key: 'Mod-{', run: (v) => shiftListItems(v, false) },
-      { key: 'Backspace', run: (v) => backspaceHeading(v) || skipThenDelete(false)(v) },
+      { key: 'Backspace', run: (v) => backspaceBlock(v) || skipThenDelete(false)(v) },
       { key: 'Mod-Backspace', run: skipThenDelete(false) },
       { key: 'Delete', run: (v) => deleteJoin(v) || skipThenDelete(true)(v) },
       { key: 'Mod-Delete', run: skipThenDelete(true) },

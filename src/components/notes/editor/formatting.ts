@@ -13,7 +13,7 @@ import {
   EditorState,
   type Extension,
 } from '@codemirror/state';
-import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view';
+import { EditorView, hoverTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { ipc } from '@/lib/ipc';
@@ -188,7 +188,9 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
     const m = INLINE_MARKERS[ons[0]];
     const ws = /\s+$/.exec(state.sliceDoc(state.doc.lineAt(at).from, at))?.[0] ?? '';
     const close = at - ws.length - m.length;
-    const node = ws && close >= 0 ? markNodeAt(state, close + 1, ons[0]) : null;
+    // Probe the closing marker's last character: for a one-character marker
+    // (`_`, `` ` ``) `close + 1` would sit at the run's end, outside it.
+    const node = ws && close >= 0 ? markNodeAt(state, close + m.length - 1, ons[0]) : null;
     if (node && node.to === at - ws.length) {
       changes.push({ from: close, to: close + m.length, insert: '' });
       changes.push({ from: at, insert: text + m });
@@ -267,7 +269,7 @@ const deleteEscapes = EditorState.transactionFilter.of((tr) => {
   return [tr, { changes: extra, sequential: true }];
 });
 
-/** A space typed at the end of a bold (italic, struck) run would break it:
+/** A space typed at the end of a bold (italic, struck, code) run would break it:
     markdown does not close a run after a space, so `**One. **` shows its
     asterisks. The space goes after the closing marker instead, and the format
     stays on for the next word, which then joins the run (see insertPending).
@@ -288,7 +290,7 @@ const spaceAtRunEnd = EditorState.transactionFilter.of((tr) => {
   }
   const state = tr.startState;
   ensureSyntaxTree(state, Math.min(state.doc.length, change.from + 3), 50);
-  for (const mark of EMPHASIS_MARKS) {
+  for (const mark of EMPHASIS_MARKS.concat('code')) {
     const node = markNodeAt(state, change.from, mark);
     const m = INLINE_MARKERS[mark];
     if (node && change.from === node.to - m.length && state.sliceDoc(change.from, node.to) === m) {
@@ -308,6 +310,9 @@ export const wordProcessorTyping: Extension = [
   deleteEscapes,
   EditorView.inputHandler.of((view, from, to, text) => {
     if (from !== to) return false;
+    // Several carets type plainly at once (the default insert); the pending
+    // formats and autoformat below are for the usual single caret.
+    if (view.state.selection.ranges.length > 1) return false;
     const state = view.state;
     const pending = state.field(pendingField, false) ?? {};
     if (Object.keys(pending).length > 0) {
@@ -400,18 +405,23 @@ export const wordProcessorTyping: Extension = [
             view.dispatch({ selection: EditorSelection.cursor(end) });
             return false;
           }
-          // Inside a bold (etc.) run: close it before the break and reopen it
-          // after, so both halves stay formatted and no markup shows.
-          let closes = '';
-          let opens = '';
-          for (const mark of EMPHASIS_MARKS) {
+          // Inside a bold (etc.) or code run: close it before the break and
+          // reopen it after, so both halves stay formatted and no markup
+          // shows. Nested runs close innermost first.
+          const inside: { m: string; from: number }[] = [];
+          for (const mark of EMPHASIS_MARKS.concat('code')) {
             const node = markNodeAt(view.state, sel.head, mark);
             const m = INLINE_MARKERS[mark];
             if (node && sel.head > node.from + m.length && sel.head < node.to - m.length) {
-              closes = closes + m;
-              opens = m + opens;
+              inside.push({ m, from: node.from });
             }
           }
+          inside.sort((a, b) => b.from - a.from);
+          const closes = inside.map((x) => x.m).join('');
+          const opens = inside
+            .map((x) => x.m)
+            .reverse()
+            .join('');
           if (closes) {
             view.dispatch({
               changes: { from: sel.head, insert: closes + opens },
@@ -513,6 +523,23 @@ export function toggleMark(view: EditorView, mark: InlineMark): void {
   view.focus();
 }
 
+/** Whether the selection sits in code (a block or a span), where inline
+    formats would be literal characters, not formatting. */
+function selectionInCode(state: EditorState): boolean {
+  const { from, to } = state.selection.main;
+  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
+  for (const pos of [from, to]) {
+    for (const side of [-1, 1] as const) {
+      for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); n; n = n.parent) {
+        if (n.name === 'FencedCode' || n.name === 'CodeBlock' || n.name === 'InlineCode') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /** Quote or un-quote the selected lines. */
 export function toggleQuote(view: EditorView): void {
   const { from, to } = view.state.selection.main;
@@ -534,10 +561,13 @@ export function toggleQuote(view: EditorView): void {
     return;
   }
   const allQuoted = lines.every((l) => /^>\s?/.test(l) || l.trim() === '');
+  // Quoting keeps what the lines already are (a heading stays a heading,
+  // `> # text`); un-quoting takes one level of `>` off. A blank line inside
+  // a quote carries a bare `>`, so the quote stays one block.
   const out = lines.map((l) => {
-    if (l.trim() === '') return l;
-    const bare = l.replace(/^(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/, '');
-    return allQuoted ? bare : `> ${bare}`;
+    if (allQuoted) return l.replace(/^>[ \t]?/, '');
+    if (l.trim() === '') return '>';
+    return `> ${l}`;
   });
   const start = doc.line(first).from;
   const insert = out.join('\n');
@@ -652,6 +682,122 @@ export function removeLink(view: EditorView, ctx: LinkContext): void {
   view.focus();
 }
 
+// ---------------------------------------------------------- link hover card
+
+/** What the hover card shows for the link at `pos`: its target, where the
+    caret goes to edit it, and the link to remove (a written link only — a
+    bare address has no markup to take off). */
+export interface LinkCard {
+  href: string;
+  caret: number;
+  remove: LinkContext | null;
+}
+
+export function linkCardAt(state: EditorState, pos: number): LinkCard | null {
+  const tree = syntaxTree(state);
+  for (const side of [-1, 1] as const) {
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent) {
+      if (n.name === 'Link') {
+        const marks: SyntaxNode[] = [];
+        let url = '';
+        for (let c = n.firstChild; c; c = c.nextSibling) {
+          if (c.name === 'LinkMark') marks.push(c);
+          else if (c.name === 'URL') url = state.sliceDoc(c.from, c.to);
+        }
+        if (marks.length < 2 || !url) return null;
+        return {
+          href: url,
+          caret: marks[0].to,
+          remove: {
+            from: n.from,
+            to: n.to,
+            text: state.sliceDoc(marks[0].to, marks[1].from),
+            url,
+            existing: true,
+          },
+        };
+      }
+      if (n.name === 'URL') {
+        const p = n.parent?.name;
+        // A link's own target is handled by the Link case above.
+        if (p === 'Link' || p === 'Image') continue;
+        const href = hrefFor(state.sliceDoc(n.from, n.to));
+        if (!href) return null;
+        return { href, caret: n.from, remove: null };
+      }
+    }
+  }
+  return null;
+}
+
+/** The card over a hovered link: its target, and Open / Edit / Remove. It
+    never takes the editor's focus; the buttons act on the link in place.
+    Edit puts the caret in the link and opens the same dialog the shortcut
+    does; Remove keeps the label's text. */
+export function linkHoverCard(
+  onOpenSource?: (sourceId: string) => void,
+  onRequestLink?: () => void
+): Extension {
+  return hoverTooltip(
+    (view, pos) => {
+      // While text is selected the selection bubble is the surface, not this.
+      if (!view.state.selection.main.empty) return null;
+      const card = linkCardAt(view.state, pos);
+      if (!card) return null;
+      const openable =
+        /^(https?:|mailto:)/i.test(card.href) ||
+        (card.href.startsWith('bacon-source:') && !!onOpenSource);
+      return {
+        pos,
+        above: true,
+        strictSide: true,
+        arrow: false,
+        create: () => {
+          const dom = document.createElement('div');
+          dom.className = 'cm-link-card';
+          dom.setAttribute('role', 'toolbar');
+          dom.setAttribute('aria-label', 'Link');
+          const href = document.createElement('span');
+          href.className = 'cm-link-card-href';
+          href.textContent = card.href;
+          href.title = card.href;
+          dom.appendChild(href);
+          const button = (label: string, title: string, run: () => void) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            b.title = title;
+            b.setAttribute('aria-label', title);
+            // Keep the editor's focus and selection.
+            b.addEventListener('mousedown', (e) => e.preventDefault());
+            b.addEventListener('click', run);
+            dom.appendChild(b);
+          };
+          if (openable) {
+            button('Open', 'Open this link', () => {
+              if (card.href.startsWith('bacon-source:')) {
+                onOpenSource?.(card.href.slice('bacon-source:'.length));
+              } else {
+                void ipc.openLink(card.href).catch(() => {});
+              }
+            });
+          }
+          button('Edit', 'Edit this link', () => {
+            view.dispatch({ selection: { anchor: card.caret } });
+            onRequestLink?.();
+          });
+          if (card.remove) {
+            const ctx = card.remove;
+            button('Remove', 'Remove the link, keep its text', () => removeLink(view, ctx));
+          }
+          return { dom };
+        },
+      };
+    },
+    { hoverTime: 350, hideOnChange: true }
+  );
+}
+
 // ------------------------------------------------------------ citations
 
 export interface CiteContext {
@@ -722,6 +868,7 @@ function pendingLink(state: EditorState, pos: number) {
 export const autolink: Extension = [
   EditorView.inputHandler.of((view, from, to, text) => {
     if (text !== ' ' || from !== to) return false;
+    if (view.state.selection.ranges.length > 1) return false;
     const change = pendingLink(view.state, from);
     if (!change) return false;
     view.dispatch({
@@ -750,6 +897,7 @@ export const autolink: Extension = [
   ),
   EditorView.domEventHandlers({
     paste: (event, view) => {
+      if (view.state.selection.ranges.length > 1) return false;
       const pasted = event.clipboardData?.getData('text/plain').trim() ?? '';
       const href = hrefFor(pasted);
       if (!href || /\s/.test(pasted)) return false;
@@ -897,6 +1045,8 @@ export function selectionBubble(
       text: 'B',
       className: 'is-bold',
       mark: 'bold',
+      // In code these would write literal characters, not formatting.
+      visible: (state) => !selectionInCode(state),
       run: (v) => toggleMark(v, 'bold'),
     },
     {
@@ -906,6 +1056,7 @@ export function selectionBubble(
       text: 'I',
       className: 'is-italic',
       mark: 'italic',
+      visible: (state) => !selectionInCode(state),
       run: (v) => toggleMark(v, 'italic'),
     },
     {
@@ -915,6 +1066,7 @@ export function selectionBubble(
       text: 'S',
       className: 'is-strike',
       mark: 'strike',
+      visible: (state) => !selectionInCode(state),
       run: (v) => toggleMark(v, 'strike'),
     },
     {
@@ -923,6 +1075,7 @@ export function selectionBubble(
       hotkey: 'link',
       html: ICONS.link,
       mark: 'link',
+      visible: (state) => !selectionInCode(state),
       run: () => actions.link(),
     },
     {

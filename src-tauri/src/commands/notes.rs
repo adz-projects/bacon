@@ -226,6 +226,12 @@ pub async fn take_initial_note(
     app: AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<Option<String>, String> {
+    // Opened on a note: that one (the frontend opens it the normal way, so a
+    // locked vault note asks for the password as usual).
+    if let Some(id) = crate::windows::take_open_on(window.label()) {
+        let _ = crate::windows::take_restore(window.label());
+        return Ok(Some(id));
+    }
     if !crate::windows::take_restore(window.label()) {
         return Ok(None);
     }

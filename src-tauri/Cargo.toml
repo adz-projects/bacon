@@ -64,6 +64,11 @@ zeroize = "1"
 keyring = { version = "3", features = ["windows-native"] }
 tauri-plugin-single-instance = "2"
 
+[target.'cfg(windows)'.dependencies]
+# The WebView2 context menu bridge (`context_menu.rs`): same versions wry uses.
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [target.'cfg(target_os = "android")'.dependencies]
 bigtiny2_daemon = { path = "../../Kitty/BigTinyV2/daemon", features = ["litert-embed"] }
 

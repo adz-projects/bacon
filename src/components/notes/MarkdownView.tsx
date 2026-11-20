@@ -1,11 +1,15 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, panels } from '@codemirror/view';
+import { openSearchPanel, search } from '@codemirror/search';
+import { registerContextMenu, type MenuEntry } from '@/lib/contextMenu';
+import { registerFindTarget } from '@/lib/findTarget';
+import { ipc } from '@/lib/ipc';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Footnotes } from '@/lib/footnotes';
 import { livePreview } from './editor/livePreview';
 import { tableEditing } from './editor/tableWidget';
-import { linkClicks } from './editor/formatting';
+import { linkCardAt, linkClicks } from './editor/formatting';
 import { setNoteRanges, sourceNotes, type NoteRange } from './editor/sourceNotes';
 
 interface MarkdownViewProps {
@@ -20,6 +24,8 @@ interface MarkdownViewProps {
   onNoteClick?: (id: string) => void;
   /** Lines moved or changed height. */
   onLayoutChange?: () => void;
+  /** Where the find bar goes (the bottom of the pane). */
+  findDockRef?: MutableRefObject<HTMLElement | null>;
 }
 
 /// Read-only rendered markdown for imported sources. Reuses the editor's
@@ -34,6 +40,7 @@ export default function MarkdownView({
   onAddNote,
   onNoteClick,
   onLayoutChange,
+  findDockRef,
 }: MarkdownViewProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -54,6 +61,8 @@ export default function MarkdownView({
           livePreview,
           tableEditing,
           linkClicks(),
+          search(),
+          findDockRef?.current ? panels({ bottomContainer: findDockRef.current }) : [],
           annotating
             ? sourceNotes(
                 (sel) => callbacks.current.onAddNote?.(sel),
@@ -72,7 +81,55 @@ export default function MarkdownView({
     });
     view.current = v;
     if (viewRef) viewRef.current = v;
+    const unregisterFind = registerFindTarget(() => openSearchPanel(v));
+    // Right-click: the passage's actions; Copy comes from the native menu.
+    const unregisterMenu = registerContextMenu(v.dom, (ctx) => {
+      const state = v.state;
+      const sel = state.selection.main;
+      const item = (label: string, run: () => void, shortcut?: string): MenuEntry => ({
+        kind: 'item',
+        label,
+        run,
+        shortcut,
+      });
+      const groups: MenuEntry[][] = [];
+      const card = linkCardAt(state, sel.head);
+      if (card) {
+        groups.push([
+          ...(/^(https?:|mailto:)/i.test(card.href)
+            ? [item('Open link', () => void ipc.openLink(card.href).catch(() => {}))]
+            : []),
+          item('Copy link address', () => void navigator.clipboard.writeText(card.href)),
+        ]);
+      }
+      const note = ctx.target.closest('[data-source-note]')?.getAttribute('data-source-note');
+      const notes: MenuEntry[] = [];
+      if (note) notes.push(item('Open note', () => callbacks.current.onNoteClick?.(note)));
+      if (callbacks.current.onAddNote && !sel.empty) {
+        notes.push(
+          item('Add source note', () => {
+            callbacks.current.onAddNote?.({
+              from: sel.from,
+              to: sel.to,
+              text: state.sliceDoc(sel.from, sel.to),
+            });
+            v.dispatch({ selection: { anchor: sel.to } });
+          })
+        );
+      }
+      groups.push(notes);
+      groups.push([
+        item('Select all', () =>
+          v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } })
+        ),
+        item('Find', () => openSearchPanel(v), 'Ctrl+F'),
+      ]);
+      // The page's own Select all would take the whole window.
+      return { groups, clipboard: true, selectAll: false };
+    });
     return () => {
+      unregisterFind();
+      unregisterMenu();
       v.destroy();
       view.current = null;
       if (viewRef) viewRef.current = null;

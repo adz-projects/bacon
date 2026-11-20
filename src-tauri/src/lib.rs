@@ -7,6 +7,7 @@ mod approvals;
 mod bigtiny;
 mod commands;
 mod config;
+mod context_menu;
 mod db;
 mod decider;
 mod effort;
@@ -127,6 +128,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::config::get_config,
+            context_menu::context_menu_choose,
             commands::config::patch_config,
             commands::config::get_config_recovered,
             commands::vault::vault_status,

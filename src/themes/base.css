@@ -956,27 +956,50 @@ button.tree-toggle:hover {
 }
 
 /* Find and replace (CodeMirror's panel), in the app's faces and colours.
-   The panel's own layout is kept; only its look changes. */
-.cm-editor .cm-panel {
+   It is mounted in a dock at the bottom of the note's pane
+   (`.editor-find-dock`, CodeMirror's `panels({ bottomContainer })`), outside
+   the editor, so CodeMirror's own theme rules do not reach it: its layout is
+   restated here too. */
+.editor-find-dock {
+  flex: none;
+}
+
+.editor-find-dock .cm-panels {
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--text);
+  border-top: 1px solid var(--border);
+}
+
+.editor-find-dock .cm-panel {
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-family);
   font-size: 0.78rem;
 }
 
-.cm-editor .cm-panel.cm-search {
-  border-bottom: 1px solid var(--border);
+.editor-find-dock .cm-panel.cm-search {
+  position: relative;
+  padding: 4px 2rem 6px 0.75rem;
 }
 
-.cm-editor .cm-panel.cm-search label {
+.editor-find-dock .cm-panel.cm-search input,
+.editor-find-dock .cm-panel.cm-search button,
+.editor-find-dock .cm-panel.cm-search label {
+  margin: 0.2em 0.6em 0.2em 0;
+}
+
+.editor-find-dock .cm-panel.cm-search label {
   color: var(--text-muted);
+  white-space: pre;
 }
 
-.cm-editor .cm-panel.cm-search input[type='checkbox'] {
+.editor-find-dock .cm-panel.cm-search input[type='checkbox'] {
   accent-color: var(--accent);
+  margin-right: 0.2em;
 }
 
-.cm-editor .cm-textfield {
+.editor-find-dock .cm-textfield {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -986,12 +1009,12 @@ button.tree-toggle:hover {
   font-size: inherit;
 }
 
-.cm-editor .cm-textfield:focus {
+.editor-find-dock .cm-textfield:focus {
   outline: none;
   border-color: var(--accent);
 }
 
-.cm-editor .cm-button {
+.editor-find-dock .cm-button {
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -1002,19 +1025,25 @@ button.tree-toggle:hover {
   cursor: pointer;
 }
 
-.cm-editor .cm-button:hover {
+.editor-find-dock .cm-button:hover {
   background: var(--selection);
 }
 
-.cm-editor .cm-panel.cm-search [name='close'] {
+.editor-find-dock .cm-panel.cm-search [name='close'] {
+  position: absolute;
+  top: 4px;
+  right: 0.5rem;
+  margin: 0;
   border: none;
   background: none;
   color: var(--text-muted);
+  font: inherit;
   font-size: 1.1em;
   padding: 0 0.3rem;
+  cursor: pointer;
 }
 
-.cm-editor .cm-panel.cm-search [name='close']:hover {
+.editor-find-dock .cm-panel.cm-search [name='close']:hover {
   color: var(--text);
   background: none;
 }
@@ -1032,7 +1061,8 @@ button.tree-toggle:hover {
 
 .toolbar {
   position: absolute;
-  bottom: 18px;
+  /* Above the find bar while it is open (--find-dock-h, NotesView). */
+  bottom: calc(18px + var(--find-dock-h, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1129,6 +1159,64 @@ button.tree-toggle:hover {
 .style-menu button.current {
   color: var(--accent);
   font-weight: 500;
+}
+
+/* The right-click menu (ContextMenu.tsx): above dialogs, below the drag
+   ghost; groups split by a rule; the keyboard's item marked like hover. */
+.context-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 200px;
+  max-width: 340px;
+  font-family: var(--font-family);
+  font-size: 0.82rem;
+}
+
+.context-menu-group + .context-menu-group {
+  border-top: 1px solid var(--border);
+  margin-top: 0.25rem;
+  padding-top: 0.25rem;
+}
+
+.context-menu-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.context-menu button {
+  display: flex;
+  align-items: baseline;
+  gap: 1.5rem;
+  width: 100%;
+}
+
+.context-menu button.active {
+  background: var(--surface-2);
+}
+
+.context-menu button[aria-disabled='true'] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.context-menu button[aria-disabled='true']:hover {
+  background: none;
+}
+
+.context-menu .context-menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-menu .context-menu-keys {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.context-menu .danger-item {
+  color: var(--danger-text);
 }
 
 .settings {

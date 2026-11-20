@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import type { MenuRequest } from '@/lib/contextMenu';
 import type { Reference } from '@/lib/citation';
 import type {
   ApprovalDecided,
@@ -176,8 +178,11 @@ export const ipc = {
   /** Turn a source into an editable note in its place; returns the note's id. */
   /** Wipe Bacon's notes (`database`) or everything (`everything`) and restart. */
   resetApp: (kind: 'database' | 'everything') => invoke<void>('reset_app', { kind }),
-  /** Open another Bacon window. */
-  newWindow: () => invoke<void>('new_window'),
+  /** Open another Bacon window; with a note id, opened on that note. */
+  newWindow: (noteId: string | null = null) => invoke<void>('new_window', { noteId }),
+  /** Answer this window's right-click: the native item picked, or null. */
+  contextMenuChoose: (commandId: number | null) =>
+    invoke<void>('context_menu_choose', { commandId }),
   /** Open a web or email link in the browser, brought to the front. */
   openLink: (url: string) => invoke<void>('open_link', { url }),
   convertSourceToNote: (id: string) => invoke<string>('convert_source_to_note', { id }),
@@ -320,4 +325,7 @@ export const onProviderSwitched = (cb: (p: ProviderSwitched) => void): Promise<U
   listen<ProviderSwitched>('providers://failover', (e) => cb(e.payload));
 export const onFilingChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('filing://changed', () => cb());
+/** A right-click in THIS window (the WebView2 bridge): only this window's. */
+export const onContextMenuRequested = (cb: (p: MenuRequest) => void): Promise<UnlistenFn> =>
+  getCurrentWebviewWindow().listen<MenuRequest>('context-menu://requested', (e) => cb(e.payload));
 export type { Citation };

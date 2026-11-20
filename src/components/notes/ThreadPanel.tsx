@@ -17,6 +17,7 @@ import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { useContextMenu } from '@/components/shared/ContextMenu';
 import PartnerPanel from './PartnerPanel';
 
 export type PanelTab = 'comments' | 'partner';
@@ -309,6 +310,34 @@ export default function ThreadPanel({
     }
   };
 
+  // Right-click on a comment card: show its passage, resolve or reopen it,
+  // delete it (the same as its buttons). Replies inside have their own menu.
+  useContextMenu(rootRef, (ctx) => {
+    const id = ctx.target.closest<HTMLElement>('[data-thread-card]')?.dataset.threadCard;
+    const thread = id ? threads.find((t) => t.id === id) : undefined;
+    if (!thread) return null;
+    const resolved = thread.status === 'resolved';
+    return {
+      groups: [
+        [{ kind: 'item', label: 'Show in the note', run: () => onFocusThread(thread.id) }],
+        [
+          resolved
+            ? {
+                kind: 'item',
+                label: 'Reopen',
+                run: () => void run(() => ipc.reopenThread(thread.id)),
+              }
+            : {
+                kind: 'item',
+                label: 'Resolve',
+                run: () => void run(() => ipc.resolveThread(thread.id)),
+              },
+          { kind: 'item', label: 'Delete comment…', danger: true, run: () => setDeleting(thread) },
+        ],
+      ],
+    };
+  });
+
   const renderThread = (thread: ThreadView, place?: CSSProperties) => {
     const isResolved = thread.status === 'resolved';
     return (
@@ -317,6 +346,7 @@ export default function ThreadPanel({
           isResolved ? ' resolved' : ''
         }`}
         key={thread.id}
+        data-thread-card={thread.id}
         ref={(el) => {
           cardRefs.current[thread.id] = el;
           observe(el);

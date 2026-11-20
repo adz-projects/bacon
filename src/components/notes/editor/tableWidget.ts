@@ -1,4 +1,5 @@
 import { undo, redo } from '@codemirror/commands';
+import { registerContextMenu, type MenuEntry, type Provider } from '@/lib/contextMenu';
 import { syntaxTree } from '@codemirror/language';
 import { EditorState, RangeSetBuilder, StateField, type Range, type Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
@@ -333,54 +334,123 @@ function exitTable(view: EditorView, dom: HTMLElement, where: 'above' | 'below')
 const TOOLS: {
   label: string;
   title: string;
+  /** The right-click menu's wording, and where a rule goes before it. */
+  menu: string;
+  group: number;
   run: (t: TableModel, r: number, c: number) => [TableModel, number, number];
 }[] = [
   {
     label: '+ Row above',
+    menu: 'Insert row above',
+    group: 0,
     title: 'Insert a row above',
     run: (t, r, c) => [insertRow(t, Math.max(1, r)), Math.max(1, r), c],
   },
   {
     label: '+ Row below',
+    menu: 'Insert row below',
+    group: 0,
     title: 'Insert a row below',
     run: (t, r, c) => [insertRow(t, r + 1), r + 1, c],
   },
   {
     label: '− Row',
+    menu: 'Delete row',
+    group: 0,
     title: 'Delete this row',
     run: (t, r, c) => [deleteRow(t, r), Math.min(r, t.rows.length - 2), c],
   },
   {
     label: '+ Column left',
+    menu: 'Insert column left',
+    group: 1,
     title: 'Insert a column to the left',
     run: (t, r, c) => [insertColumn(t, c), r, c],
   },
   {
     label: '+ Column right',
+    menu: 'Insert column right',
+    group: 1,
     title: 'Insert a column to the right',
     run: (t, r, c) => [insertColumn(t, c + 1), r, c + 1],
   },
   {
     label: '− Column',
+    menu: 'Delete column',
+    group: 1,
     title: 'Delete this column',
     run: (t, r, c) => [deleteColumn(t, c), r, Math.min(c, t.aligns.length - 2)],
   },
   {
     label: 'Align left',
+    menu: 'Align column left',
+    group: 2,
     title: 'Align this column left',
     run: (t, r, c) => [alignColumn(t, c, 'left'), r, c],
   },
   {
     label: 'Align center',
+    menu: 'Align column center',
+    group: 2,
     title: 'Align this column center',
     run: (t, r, c) => [alignColumn(t, c, 'center'), r, c],
   },
   {
     label: 'Align right',
+    menu: 'Align column right',
+    group: 2,
     title: 'Align this column right',
     run: (t, r, c) => [alignColumn(t, c, 'right'), r, c],
   },
 ];
+
+/** Run a table tool on the cell the caret is in (or was right-clicked). */
+function runTool(view: EditorView, dom: HTMLElement, tool: (typeof TOOLS)[number]) {
+  const found = currentModel(view, dom);
+  if (!found) return;
+  const r = Number(dom.dataset.row ?? 1);
+  const c = Number(dom.dataset.col ?? 0);
+  const [next, row, col] = tool.run(found.model, r, c);
+  commit(view, dom, next, { row: Math.max(0, row), col: Math.max(0, col) });
+}
+
+function deleteTable(view: EditorView, dom: HTMLElement) {
+  const range = rangeOf(view, dom);
+  if (!range) return;
+  const end = Math.min(range.to + 1, view.state.doc.length);
+  view.dispatch({
+    changes: { from: range.from, to: end },
+    selection: { anchor: range.from },
+    userEvent: 'delete.table',
+  });
+  view.focus();
+}
+
+/** Right-click in a cell: the table's tools, plus the native editing items. */
+function tableMenu(view: EditorView, dom: HTMLElement): Provider {
+  return (ctx) => {
+    const cell = ctx.target.closest<HTMLElement>('[data-row]');
+    if (cell) {
+      dom.dataset.row = cell.dataset.row;
+      dom.dataset.col = cell.dataset.col;
+    }
+    const groups: MenuEntry[][] = [[], [], [], []];
+    for (const tool of TOOLS) {
+      groups[tool.group].push({
+        kind: 'item',
+        label: tool.menu,
+        run: () => runTool(view, dom, tool),
+      });
+    }
+    groups[3].push({
+      kind: 'item',
+      label: 'Delete table',
+      danger: true,
+      run: () => deleteTable(view, dom),
+    });
+    return { groups, clipboard: true, selectAll: false };
+  };
+}
 
 class TableWidget extends WidgetType {
   constructor(
@@ -401,7 +471,12 @@ class TableWidget extends WidgetType {
     const table = document.createElement('table');
     dom.appendChild(table);
     this.fill(view, dom, false);
-    if (this.canEdit) this.listen(view, dom);
+    if (this.canEdit) {
+      this.listen(view, dom);
+      // The editor never sees events inside the widget (`ignoreEvent`), so
+      // the table answers right-clicks itself.
+      registerContextMenu(dom, tableMenu(view, dom));
+    }
     dom.addEventListener('mousedown', (e) => cellLinkClick(e, this.canEdit));
     applyPendingFocus(view, dom);
     return dom;
@@ -487,27 +562,8 @@ class TableWidget extends WidgetType {
       b.addEventListener('click', act);
       bar.appendChild(b);
     };
-    for (const tool of TOOLS) {
-      add(tool.label, tool.title, () => {
-        const found = currentModel(view, dom);
-        if (!found) return;
-        const r = Number(dom.dataset.row ?? 1);
-        const c = Number(dom.dataset.col ?? 0);
-        const [next, row, col] = tool.run(found.model, r, c);
-        commit(view, dom, next, { row: Math.max(0, row), col: Math.max(0, col) });
-      });
-    }
-    add('Delete table', 'Delete the whole table', () => {
-      const range = rangeOf(view, dom);
-      if (!range) return;
-      const end = Math.min(range.to + 1, view.state.doc.length);
-      view.dispatch({
-        changes: { from: range.from, to: end },
-        selection: { anchor: range.from },
-        userEvent: 'delete.table',
-      });
-      view.focus();
-    });
+    for (const tool of TOOLS) add(tool.label, tool.title, () => runTool(view, dom, tool));
+    add('Delete table', 'Delete the whole table', () => deleteTable(view, dom));
     return bar;
   }
 

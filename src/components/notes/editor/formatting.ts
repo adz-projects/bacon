@@ -525,7 +525,7 @@ export function toggleMark(view: EditorView, mark: InlineMark): void {
 
 /** Whether the selection sits in code (a block or a span), where inline
     formats would be literal characters, not formatting. */
-function selectionInCode(state: EditorState): boolean {
+export function selectionInCode(state: EditorState): boolean {
   const { from, to } = state.selection.main;
   ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
   for (const pos of [from, to]) {

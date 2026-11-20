@@ -26,13 +26,32 @@ pub fn take_restore(label: &str) -> bool {
         .remove(label)
 }
 
+/// Windows opened on a particular note ("Open in new window"), by label.
+static OPEN_ON: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+
+fn open_on() -> &'static Mutex<std::collections::HashMap<String, String>> {
+    OPEN_ON.get_or_init(Default::default)
+}
+
+/// The note this window was opened on, if any (consumed once).
+pub fn take_open_on(label: &str) -> Option<String> {
+    open_on()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(label)
+}
+
 pub fn create_main(app: &AppHandle) -> Result<(), String> {
     build(app, MAIN, None)
 }
 
 /// Another window, offset a little from the one it was opened from so the two
-/// do not sit exactly on top of each other.
-pub fn create_another(app: &AppHandle, from: Option<&tauri::WebviewWindow>) -> Result<(), String> {
+/// do not sit exactly on top of each other; with `note_id`, opened on that note.
+pub fn create_another(
+    app: &AppHandle,
+    from: Option<&tauri::WebviewWindow>,
+    note_id: Option<String>,
+) -> Result<(), String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(2);
     let mut n = NEXT.fetch_add(1, Ordering::SeqCst);
@@ -44,7 +63,18 @@ pub fn create_another(app: &AppHandle, from: Option<&tauri::WebviewWindow>) -> R
         let pos = w.outer_position().ok()?.to_logical::<f64>(scale);
         Some((pos.x + 32.0, pos.y + 32.0))
     });
-    build(app, &format!("{MAIN}-{n}"), at)
+    let label = format!("{MAIN}-{n}");
+    if let Some(id) = note_id {
+        open_on()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(label.clone(), id);
+    }
+    let res = build(app, &label, at);
+    if res.is_err() {
+        let _ = take_open_on(&label);
+    }
+    res
 }
 
 fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), String> {
@@ -73,7 +103,7 @@ fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), Str
 
     let res = builder
         .build()
-        .map(|_| ())
+        .map(|window| crate::context_menu::install(&window))
         .map_err(|e| format!("could not open the Bacon window: {e}"));
     if res.is_err() && restore {
         let _ = take_restore(label);

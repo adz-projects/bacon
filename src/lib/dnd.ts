@@ -125,6 +125,13 @@ export function folderIdAtPhysicalPoint(x: number, y: number): string | null {
   return folderIdAtPoint(x / ratio, y / ratio);
 }
 
+/** Move list rows to a folder exactly as dropping them there would (the
+    vault asks first, once; a move that changes nothing is skipped). */
+export async function moveItemsTo(items: DragItem[], targetId: string): Promise<void> {
+  if (items.length === 0) return;
+  await performDrop(items.length > 1 ? { ...items[0], group: items } : items[0], targetId);
+}
+
 async function performDrop(item: DragItem, targetId: string): Promise<void> {
   const store = useNotesStore.getState();
   if (item.group && item.group.length > 1) {

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { save } from '@tauri-apps/plugin-dialog';
+import { ipc } from '@/lib/ipc';
+import type { MenuEntry } from '@/lib/contextMenu';
+import { useContextMenu } from '@/components/shared/ContextMenu';
+import { useToastStore } from '@/stores/toastStore';
+import ImportDialog from './ImportDialog';
+import ExportFolderDialog from './ExportFolderDialog';
 import Dialog from '@/components/shared/Dialog';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useAskStore } from '@/stores/askStore';
@@ -65,6 +72,9 @@ export default function FolderTree() {
   const [dialogName, setDialogName] = useState('');
   const [deleting, setDeleting] = useState<Folder | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<Folder | null>(null);
+  const [importing, setImporting] = useState<Folder | null>(null);
+  const [deletingTag, setDeletingTag] = useState<{ id: string; name: string } | null>(null);
   const dragOverId = useDndStore((s) => s.overId);
   const fileHoverId = useDndStore((s) => s.fileHover?.folderId ?? null);
   const revealFolderId = useDndStore((s) => s.revealFolderId);
@@ -143,6 +153,88 @@ export default function FolderTree() {
     useDndStore.setState({ revealFolderId: null });
   }, [revealFolderId, folders]);
 
+  // Right-click on a folder: what its hover icons and the list header offer,
+  // in one place. The vault offers only a new note (nothing else reaches it).
+  const foldersRef = useRef<HTMLDivElement>(null);
+  const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
+  const item = (label: string, run: () => void, danger = false): MenuEntry => ({
+    kind: 'item',
+    label,
+    run,
+    danger,
+  });
+  const exportList = async (folder: Folder) => {
+    const dest = await save({
+      defaultPath: `${folder.name}.csv`,
+      filters: [{ name: 'CSV', extensions: ['csv'] }],
+    });
+    if (dest) await ipc.exportFolderCsv(folder.id, dest).catch(warn);
+  };
+  useContextMenu(foldersRef, (ctx) => {
+    const id = ctx.target.closest<HTMLElement>('[data-folder-id]')?.dataset.folderId;
+    const folder = id ? folders.find((f) => f.id === id) : undefined;
+    if (!folder) return null;
+    const newNote = item('New note here', () => {
+      void selectFolder(folder.id)
+        .then(() =>
+          useNotesStore.getState().createNote(folder.id === TO_BE_FILED ? null : folder.id)
+        )
+        .catch(warn);
+    });
+    if (folder.id === VAULT) return { groups: [[newNote]], clipboard: false, selectAll: false };
+    const groups: MenuEntry[][] = [
+      [
+        newNote,
+        ...(folder.id !== TO_BE_FILED
+          ? [
+              item('New subfolder…', () =>
+                openDialog({ kind: 'new', parentId: folder.id, initial: '' })
+              ),
+            ]
+          : []),
+      ],
+      [
+        item('Chat with this folder', () => {
+          void selectFolder(folder.id);
+          openChat(folder.id);
+        }),
+      ],
+      [
+        item('Export to Word…', () => setExporting(folder)),
+        item('Export note list (CSV)…', () => void exportList(folder)),
+        item('Import into folder…', () => setImporting(folder)),
+      ],
+    ];
+    if (!folder.is_system && folder.id !== GENERAL) {
+      groups.push([
+        item('Rename…', () =>
+          openDialog({ kind: 'rename', parentId: null, folderId: folder.id, initial: folder.name })
+        ),
+        item('Delete…', () => setDeleting(folder), true),
+      ]);
+    }
+    return { groups, clipboard: false, selectAll: false };
+  });
+
+  const tagsRef = useRef<HTMLDivElement>(null);
+  useContextMenu(tagsRef, (ctx) => {
+    const id = ctx.target.closest<HTMLElement>('[data-tag-id]')?.dataset.tagId;
+    const tag = id ? tags.find((t) => t.id === id) : undefined;
+    if (!tag) return null;
+    return {
+      groups: [
+        [
+          selectedTagId === tag.id
+            ? item('Stop showing this tag', () => void selectTag(null))
+            : item('Show notes with this tag', () => void selectTag(tag.id)),
+        ],
+        [item('Delete tag…', () => setDeletingTag(tag), true)],
+      ],
+      clipboard: false,
+      selectAll: false,
+    };
+  });
+
   const renderFolder = (folder: Folder, depth: number) => {
     const children = childrenOf.get(folder.id) ?? [];
     const hasChildren = children.length > 0;
@@ -156,6 +248,7 @@ export default function FolderTree() {
           className={rowClass}
           style={{ paddingLeft: `${0.4 + depth * 0.9}rem` }}
           data-drop-folder={folder.id}
+          data-folder-id={folder.id}
           onPointerDown={(e) => onRowPointerDown(e, folder)}
         >
           {hasChildren ? (
@@ -246,6 +339,7 @@ export default function FolderTree() {
       {/* Dropping a folder anywhere in the pane that is not another row moves
           it to the top level. */}
       <div
+        ref={foldersRef}
         className={`folders-pane${dragOverId === ROOT_DROP ? ' drop-target' : ''}`}
         data-drop-folder={ROOT_DROP}
       >
@@ -285,7 +379,7 @@ export default function FolderTree() {
           {vaultFolder && renderFolder(vaultFolder, 0)}
         </ul>
       </div>
-      <div className="tags-pane">
+      <div className="tags-pane" ref={tagsRef}>
         <div className="tree-header">
           <span>Tags</span>
         </div>
@@ -294,7 +388,11 @@ export default function FolderTree() {
             <span className="tags-empty">Tags you add to notes appear here.</span>
           )}
           {tags.map((tag) => (
-            <span key={tag.id} className={`tag-chip${selectedTagId === tag.id ? ' selected' : ''}`}>
+            <span
+              key={tag.id}
+              data-tag-id={tag.id}
+              className={`tag-chip${selectedTagId === tag.id ? ' selected' : ''}`}
+            >
               <button onClick={() => void selectTag(selectedTagId === tag.id ? null : tag.id)}>
                 {tag.name}
               </button>
@@ -306,6 +404,24 @@ export default function FolderTree() {
         </div>
       </div>
 
+      {exporting && (
+        <ExportFolderDialog
+          folderId={exporting.id}
+          folderName={exporting.name}
+          onClose={() => setExporting(null)}
+        />
+      )}
+      {importing && <ImportDialog folderId={importing.id} onClose={() => setImporting(null)} />}
+      {deletingTag && (
+        <ConfirmDialog
+          title={`Delete the tag “${deletingTag.name}”?`}
+          message="It is taken off every note that has it. The notes themselves stay."
+          confirmLabel="Delete tag"
+          danger
+          onConfirm={() => void deleteTag(deletingTag.id).catch(warn)}
+          onClose={() => setDeletingTag(null)}
+        />
+      )}
       {dialog && (
         <Dialog
           title={dialog.kind === 'new' ? 'New folder' : 'Rename folder'}

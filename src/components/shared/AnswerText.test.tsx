@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import type { Citation } from '@/lib/types';
-import AnswerText from './AnswerText';
+import AnswerText, { answerForCopy } from './AnswerText';
 
 function render(text: string, citations: Citation[] = []): HTMLElement {
   const host = document.createElement('div');
@@ -72,5 +72,17 @@ describe('AnswerText', () => {
     const el = render('<img src=x onerror=alert(1)> hi');
     expect(el.querySelector('img')).toBeNull();
     expect(el.textContent).toContain('<img');
+  });
+});
+
+describe('answerForCopy', () => {
+  it('turns citation markers into the titles they cite', () => {
+    const paged = { ...cite, chunk_id: 'source:s:2', title: 'Report', page: 3 };
+    expect(
+      answerForCopy('It **rose** [chunk:note:n:0, chunk:source:s:2]. Gone [chunk:x].', [
+        cite,
+        paged,
+      ])
+    ).toBe('It **rose** [My note; Report, p. 3]. Gone.');
   });
 });

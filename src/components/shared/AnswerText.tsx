@@ -1,6 +1,8 @@
-import { Fragment } from 'react';
+import { Fragment, useRef } from 'react';
 import type { Citation } from '@/lib/types';
+import type { MenuEntry } from '@/lib/contextMenu';
 import Markdown from './Markdown';
+import { useContextMenu } from './ContextMenu';
 
 interface AnswerTextProps {
   text: string;
@@ -26,6 +28,22 @@ export function markerIds(inner: string): string[] {
     .filter((id) => id.length > 0);
 }
 
+/** An answer as markdown for the clipboard: each `[chunk:…]` marker becomes
+    the titles it cites in brackets (`[Title, p. 3]`); a marker that cites
+    nothing known is dropped. */
+export function answerForCopy(text: string, citations: Citation[]): string {
+  const byId = new Map(citations.map((c) => [c.chunk_id, c]));
+  return text
+    .replace(/ ?\[chunk:([^\]]*)\]/g, (_, inner: string) => {
+      const names = markerIds(inner)
+        .map((id) => byId.get(id))
+        .filter((c): c is Citation => c !== undefined)
+        .map((c) => (c.page != null ? `${c.title}, p. ${c.page}` : c.title));
+      return names.length ? ` [${[...new Set(names)].join('; ')}]` : '';
+    })
+    .trim();
+}
+
 /** Private-use characters that stand in for a citation inside the markdown,
     so the parser never mistakes `[chunk:ID]` for a link. */
 const OPEN = '\uE000';
@@ -39,6 +57,27 @@ const PLACEHOLDER = /\uE000(\d+)\uE001/;
     fact. */
 export default function AnswerText({ text, citations, onCite }: AnswerTextProps) {
   const byId = new Map(citations.map((c) => [c.chunk_id, c]));
+  // Right-click: copy the whole answer (citations as titles), or open the
+  // passage a chip cites. A selection inside it gets the native Copy too.
+  const ref = useRef<HTMLDivElement>(null);
+  useContextMenu(ref, (ctx) => {
+    const groups: MenuEntry[][] = [];
+    const chunk = ctx.target.closest<HTMLElement>('[data-chunk-id]')?.dataset.chunkId;
+    const cited = chunk ? byId.get(chunk) : undefined;
+    if (cited) {
+      groups.push([
+        { kind: 'item', label: `Open “${cited.title || 'passage'}”`, run: () => onCite(cited) },
+      ]);
+    }
+    groups.push([
+      {
+        kind: 'item',
+        label: 'Copy answer',
+        run: () => void navigator.clipboard.writeText(answerForCopy(text, citations)),
+      },
+    ]);
+    return { groups, selectAll: false };
+  });
   const groups: Citation[][] = [];
   const marked = text.replace(
     /\[chunk:([^\]]*)\]/g,
@@ -61,6 +100,7 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
     <button
       key={key}
       className="citation-chip"
+      data-chunk-id={c.chunk_id}
       onClick={() => onCite(c)}
       title={c.title}
       aria-label={`Open citation: ${c.title}`}
@@ -89,5 +129,10 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
     </Fragment>
   );
 
-  return <Markdown text={marked} renderText={renderText} className="answer-text" />;
+  return (
+    // `display: contents`: the wrapper only gives the menu an element.
+    <div ref={ref} style={{ display: 'contents' }}>
+      <Markdown text={marked} renderText={renderText} className="answer-text" />
+    </div>
+  );
 }

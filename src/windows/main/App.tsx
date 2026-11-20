@@ -12,12 +12,14 @@ import { useVaultStore } from '@/stores/vaultStore';
 import TitleBar from '@/components/shared/TitleBar';
 import Banners from '@/components/shared/Banners';
 import Toast from '@/components/shared/Toast';
+import ContextMenu from '@/components/shared/ContextMenu';
 import NotesView from '@/components/notes/NotesView';
 import SearchView from '@/components/search/SearchView';
 import FolderChatView from '@/components/chat/FolderChatView';
 import AskBox from '@/components/ask/AskBox';
 import SettingsView from '@/components/settings/SettingsView';
 import { resolveBindings } from '@/lib/hotkeys';
+import { openFind } from '@/lib/findTarget';
 import WizardView from '@/components/wizard/WizardView';
 
 export default function App() {
@@ -90,6 +92,21 @@ export default function App() {
         setAskOpen(!useAskStore.getState().open);
         return;
       }
+      // Ctrl+F outside the note's text: the open note's (or source's) find
+      // bar. Inside the text CodeMirror has already handled it. The
+      // browser's own find is off (context_menu.rs).
+      if (
+        !e.defaultPrevented &&
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === 'f'
+      ) {
+        e.preventDefault();
+        openFind();
+        return;
+      }
       // Another window over the same notes.
       const newWindow = parseShortcut(bindings.newWindow);
       if (newWindow && matchesShortcut(e, newWindow)) {
@@ -112,6 +129,7 @@ export default function App() {
       {view === 'wizard' && <WizardView />}
       {askOpen && <AskBox onClose={() => setAskOpen(false)} />}
       <Toast />
+      <ContextMenu />
     </div>
   );
 }

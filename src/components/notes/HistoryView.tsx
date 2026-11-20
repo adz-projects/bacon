@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { diffLines } from 'diff';
 import { ipc } from '@/lib/ipc';
 import type { Version, VersionMeta } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { useContextMenu } from '@/components/shared/ContextMenu';
 
 const CAUSE_LABEL: Record<string, string> = {
   edit: 'Edited',
@@ -28,6 +29,26 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   const noteId = note?.id;
+
+  // Right-click on a version: compare it with the note, or restore it.
+  const listRef = useRef<HTMLUListElement>(null);
+  useContextMenu(listRef, (ctx) => {
+    const id = ctx.target.closest<HTMLElement>('[data-version-id]')?.dataset.versionId;
+    if (!id) return null;
+    setSelectedId(id);
+    return {
+      groups: [
+        [
+          ...(onShowDiff
+            ? [{ kind: 'item' as const, label: 'Show diff', run: () => onShowDiff(id) }]
+            : []),
+          { kind: 'item', label: 'Restore this version…', run: () => setRestoring(true) },
+        ],
+      ],
+      clipboard: false,
+      selectAll: false,
+    };
+  });
 
   useEffect(() => {
     if (!noteId) return;
@@ -118,7 +139,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
         </p>
       )}
       <div className="history-body">
-        <ul className="history-list">
+        <ul className="history-list" ref={listRef}>
           {versions.length === 0 && (
             <li style={{ padding: '0.6rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               No versions yet. Versions are saved when a note is closed or idle.
@@ -128,6 +149,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
             <li key={v.id}>
               <button
                 className={v.id === selectedId ? 'selected' : ''}
+                data-version-id={v.id}
                 onClick={() => setSelectedId(v.id)}
               >
                 <span>{new Date(v.created_at).toLocaleString()}</span>

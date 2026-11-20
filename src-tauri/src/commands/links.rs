@@ -41,10 +41,15 @@ fn allow_any_foreground() {
 #[cfg(not(windows))]
 fn allow_any_foreground() {}
 
-/// Open another Bacon window (Ctrl+N).
+/// Open another Bacon window (Ctrl+N), or one on a note ("Open in new
+/// window" in the note list's menu).
 #[tauri::command]
-pub async fn new_window(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
-    crate::windows::create_another(&app, Some(&window)).map_err(|e| {
+pub async fn new_window(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    note_id: Option<String>,
+) -> Result<(), String> {
+    crate::windows::create_another(&app, Some(&window), note_id).map_err(|e| {
         tracing::warn!("{e}");
         "Could not open a new window".to_string()
     })

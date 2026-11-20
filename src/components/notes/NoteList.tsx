@@ -1,7 +1,17 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { ipc } from '@/lib/ipc';
-import { beginPointerDrag, type DragItem } from '@/lib/dnd';
+import { beginPointerDrag, moveItemsTo, type DragItem } from '@/lib/dnd';
+import type { MenuEntry } from '@/lib/contextMenu';
+import { useContextMenu } from '@/components/shared/ContextMenu';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { useToastStore } from '@/stores/toastStore';
 import {
   clickSelect,
   EMPTY_SELECTION,
@@ -16,6 +26,8 @@ import VaultUnlock from './VaultUnlock';
 import ImportDialog from './ImportDialog';
 import ChatIcon from '@/components/shared/ChatIcon';
 import ExportFolderDialog from './ExportFolderDialog';
+import ExportNoteDialog from './ExportNoteDialog';
+import MoveToFolderDialog from './MoveToFolderDialog';
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -99,6 +111,91 @@ export default function NoteList() {
   const openRow = (row: Row) => {
     if (row.kind === 'note') void openNote(row.id);
     else void openSource(row.id);
+  };
+
+  // Right-click on rows: the menu acts on the selection, as in a file
+  // manager — a row outside it becomes the selection first.
+  const listRef = useRef<HTMLUListElement>(null);
+  const [moving, setMoving] = useState<Row[] | null>(null);
+  const [deletingRows, setDeletingRows] = useState<Row[] | null>(null);
+  const [exportingNote, setExportingNote] = useState<Row | null>(null);
+  const [converting, setConverting] = useState<Row | null>(null);
+  const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
+  const asItems = (list: Row[]): DragItem[] =>
+    list.map((r) => ({ kind: r.kind, id: r.id, label: r.title, fromId: r.folderId }));
+  useContextMenu(listRef, (ctx) => {
+    const key = ctx.target.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey;
+    const row = key ? rows.find((r) => r.key === key) : undefined;
+    if (!row) return null;
+    const picked = selection.selected.has(row.key)
+      ? rows.filter((r) => selection.selected.has(r.key))
+      : [row];
+    if (!selection.selected.has(row.key)) {
+      setSelection({ selected: new Set([row.key]), anchor: row.key });
+    }
+    const item = (label: string, run: () => void, danger = false): MenuEntry => ({
+      kind: 'item',
+      label,
+      run,
+      danger,
+    });
+    const single = picked.length === 1;
+    const allNotes = picked.every((r) => r.kind === 'note');
+    const groups: MenuEntry[][] = [];
+    if (single) {
+      groups.push([
+        item('Open', () => openRow(row)),
+        ...(row.kind === 'note'
+          ? [item('Open in new window', () => void ipc.newWindow(row.id).catch(warn))]
+          : []),
+      ]);
+    }
+    groups.push([
+      item(single ? 'Move to folder…' : `Move ${picked.length} items to folder…`, () =>
+        setMoving(picked)
+      ),
+      ...(allNotes && !inVault
+        ? [item('Move to vault', () => void moveItemsTo(asItems(picked), VAULT).catch(warn))]
+        : []),
+    ]);
+    if (single && row.kind === 'note') {
+      groups.push([item('Export to Word…', () => setExportingNote(row))]);
+    }
+    if (single && row.kind === 'source') {
+      groups.push([
+        item('Convert to note…', () => setConverting(row)),
+        item('Export text…', () => void exportSourceText(row)),
+      ]);
+    }
+    groups.push([
+      item(
+        single ? 'Delete…' : `Delete ${picked.length} items…`,
+        () => setDeletingRows(picked),
+        true
+      ),
+    ]);
+    return { groups, clipboard: false, selectAll: false };
+  });
+
+  const exportSourceText = async (row: Row) => {
+    const dest = await save({
+      defaultPath: `${row.title || 'source'}.txt`,
+      filters: [{ name: 'Text', extensions: ['txt'] }],
+    });
+    if (!dest) return;
+    await ipc.exportSourceText(row.id, dest).catch(warn);
+  };
+  const deleteRows = async (list: Row[]) => {
+    try {
+      await useNotesStore
+        .getState()
+        .deleteNotes(list.filter((r) => r.kind === 'note').map((r) => r.id));
+      for (const r of list.filter((x) => x.kind === 'source')) {
+        await useNotesStore.getState().deleteSource(r.id);
+      }
+    } catch (e) {
+      warn(e);
+    }
   };
 
   // Keyboard: arrows move between rows (Shift extends the selection), Enter
@@ -213,6 +310,7 @@ export default function NoteList() {
         </div>
       ) : (
         <ul
+          ref={listRef}
           className="note-list"
           role="listbox"
           aria-multiselectable="true"
@@ -274,6 +372,48 @@ export default function NoteList() {
             );
           })}
         </ul>
+      )}
+      {moving && (
+        <MoveToFolderDialog
+          count={moving.length}
+          currentFolderId={moving.length === 1 ? moving[0].folderId : null}
+          allowVault={moving.every((r) => r.kind === 'note')}
+          onMove={(folderId) => void moveItemsTo(asItems(moving), folderId).catch(warn)}
+          onClose={() => setMoving(null)}
+        />
+      )}
+      {deletingRows && (
+        <ConfirmDialog
+          title={
+            deletingRows.length === 1
+              ? `Delete “${deletingRows[0].title || 'Untitled'}”?`
+              : `Delete ${deletingRows.length} items?`
+          }
+          message={
+            deletingRows.some((r) => r.kind === 'note')
+              ? 'Deleted notes go with their history and comments. This cannot be undone.'
+              : 'The source and its notes are removed. This cannot be undone.'
+          }
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => void deleteRows(deletingRows)}
+          onClose={() => setDeletingRows(null)}
+        />
+      )}
+      {converting && (
+        <ConfirmDialog
+          title={`Convert “${converting.title}” to a note?`}
+          message="The source becomes an editable note in its place, with your source notes added under “My notes”."
+          confirmLabel="Convert"
+          onConfirm={() => void useNotesStore.getState().editSource(converting.id).catch(warn)}
+          onClose={() => setConverting(null)}
+        />
+      )}
+      {exportingNote && (
+        <ExportNoteDialog
+          note={{ id: exportingNote.id, title: exportingNote.title }}
+          onClose={() => setExportingNote(null)}
+        />
       )}
       {exportingWord && selectedFolderId && (
         <ExportFolderDialog

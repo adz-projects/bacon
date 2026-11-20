@@ -16,7 +16,7 @@ import { resolveBindings } from '@/lib/hotkeys';
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { folderIdAtPhysicalPoint, useDndStore } from '@/lib/dnd';
 import { summarizeImport } from '@/lib/importSummary';
-import type { Folder, ThreadView, Version } from '@/lib/types';
+import type { ThreadView, Version } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
@@ -46,19 +46,7 @@ import NoteList from './NoteList';
 import DragGhost from './DragGhost';
 import SourceViewer from './SourceViewer';
 import ExportNoteDialog from './ExportNoteDialog';
-
-/** A folder's full path, for the folder icon's hover text. */
-function folderPath(folders: Folder[], id: string): string {
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (let f = folders.find((x) => x.id === id); f && !seen.has(f.id);) {
-    seen.add(f.id);
-    names.unshift(f.name);
-    const parent = f.parent_id;
-    f = parent ? folders.find((x) => x.id === parent) : undefined;
-  }
-  return names.join(' / ') || 'Unknown';
-}
+import { folderPath } from '@/lib/folders';
 
 const SAVE_DELAY_MS = 600;
 const IDLE_SNAPSHOT_MS = 30_000;
@@ -273,6 +261,19 @@ function NoteEditorView() {
     if (toolbar) observer.observe(toolbar);
     return () => observer.disconnect();
   }, [ribbonTop]);
+  // The find and replace bar docks at the bottom of the pane (not under a
+  // short note's last line); a bottom ribbon rides above it while it is open.
+  const findDockRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const dock = findDockRef.current;
+    const view = viewRef.current;
+    if (!dock || !view) return;
+    const measure = () => view.style.setProperty('--find-dock-h', `${dock.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, []);
   const latest = useRef({ title, body });
   latest.current = { title, body };
 
@@ -699,6 +700,7 @@ function NoteEditorView() {
                 }}
                 diffAgainst={diffOpen ? (diffVersion?.body_md ?? null) : null}
                 onLayoutChange={onLayoutChange}
+                findDockRef={findDockRef}
               />
             </div>
           </div>
@@ -726,6 +728,7 @@ function NoteEditorView() {
           />
         )}
       </div>
+      <div className="editor-find-dock" ref={findDockRef} />
       <SectionJump
         headings={headings}
         activeIndex={headingIndexAt(headings, topPos)}

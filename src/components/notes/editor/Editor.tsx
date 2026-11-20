@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { Compartment, EditorSelection, EditorState, type Text } from '@codemirror/state';
-import { EditorView, keymap, drawSelection, dropCursor, placeholder } from '@codemirror/view';
+import {
+  EditorView,
+  keymap,
+  drawSelection,
+  dropCursor,
+  panels,
+  placeholder,
+} from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { search, searchKeymap } from '@codemirror/search';
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import {
   applyStyleToLine,
@@ -18,6 +25,9 @@ import { toByteOffset } from '@/lib/offsets';
 import { Footnotes } from '@/lib/footnotes';
 import { resolveBindings } from '@/lib/hotkeys';
 import { useConfigStore } from '@/stores/configStore';
+import { registerContextMenu } from '@/lib/contextMenu';
+import { registerFindTarget } from '@/lib/findTarget';
+import { noteTextMenu } from './contextMenu';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
 import { insertTableAt, tableEditing } from './tableWidget';
@@ -88,6 +98,8 @@ export interface EditorController {
   getCiteContext: () => CiteContext | null;
   replaceRange: (from: number, to: number, text: string) => void;
   insertBelow: (lineEnd: number, text: string) => void;
+  /** Open the note's find and replace bar (Ctrl+F from outside the text). */
+  find: () => void;
 }
 
 interface EditorProps {
@@ -116,6 +128,9 @@ interface EditorProps {
   onThreadClick?: (threadId: string) => void;
   /** Previous revision body to compare against in Diff mode (null = off). */
   diffAgainst?: string | null;
+  /** Where the find and replace bar goes: an element at the bottom of the
+      note's pane, so a short note does not put it mid-window. */
+  findDockRef?: MutableRefObject<HTMLElement | null>;
 }
 
 /** Replace lines `first`..`last` (1-based) with `next`. A plain cursor stays
@@ -167,6 +182,7 @@ export default function Editor({
   activeThreadId = null,
   onThreadClick,
   diffAgainst = null,
+  findDockRef: dockRef,
 }: EditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -268,6 +284,7 @@ export default function Editor({
           markdown({ base: markdownLanguage, extensions: Footnotes }),
           placeholder('Start writing…'),
           search(),
+          dockRef?.current ? panels({ bottomContainer: dockRef.current }) : [],
           keymapCompartment.current.of(
             formattingKeymap(
               {
@@ -348,7 +365,31 @@ export default function Editor({
       return { first, last, lines };
     };
 
+    // Right-click in the text: Bacon's menu (`editor/contextMenu.ts`).
+    const unregisterMenu = registerContextMenu(
+      view.dom,
+      noteTextMenu(view, {
+        shortcut: (id) => bindingsRef.current[id] || undefined,
+        onRequestLink: () => callbacks.current.onRequestLink?.(),
+        onRequestCite: () => callbacks.current.onRequestCite?.(),
+        onComment: callbacks.current.onComment ? () => callbacks.current.onComment?.() : undefined,
+        canComment: () => canCommentRef.current,
+        onOpenSource: (id) => callbacks.current.onOpenSource?.(id),
+        onThreadClick: (id) => callbacks.current.onThreadClick?.(id),
+      })
+    );
+
+    // Ctrl+F from outside the text opens this note's find bar.
+    const unregisterFind = registerFindTarget(() => {
+      view.focus();
+      openSearchPanel(view);
+    });
+
     controllerRef.current = {
+      find: () => {
+        view.focus();
+        openSearchPanel(view);
+      },
       focus: () => view.focus(),
       jumpTo: (offset: number) => {
         const at = Math.min(offset, view.state.doc.length);
@@ -479,6 +520,8 @@ export default function Editor({
     reportTop();
 
     return () => {
+      unregisterMenu();
+      unregisterFind();
       scroller?.removeEventListener('scroll', onScroll);
       if (frame) cancelAnimationFrame(frame);
       controllerRef.current = null;

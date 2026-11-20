@@ -64,6 +64,8 @@ interface NotesState {
   saveCurrent: (title: string, bodyMd: string) => Promise<void>;
   snapshotIfDirty: () => Promise<void>;
   deleteCurrent: () => Promise<void>;
+  /** Delete notes by id (the list's menu); the open one is closed first. */
+  deleteNotes: (ids: string[]) => Promise<void>;
   moveCurrent: (folderId: string) => Promise<void>;
   /// Move a note or source (from a list row) to another folder.
   moveNoteTo: (id: string, folderId: string) => Promise<void>;
@@ -273,6 +275,18 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     await ipc.deleteNote(note.id);
     set({ currentNote: null, currentTags: [], dirty: false });
     await get().refreshLists();
+  },
+
+  deleteNotes: async (ids) => {
+    if (ids.length === 0) return;
+    if (get().currentNote && ids.includes(get().currentNote!.id)) {
+      set({ currentNote: null, currentTags: [], dirty: false });
+    }
+    try {
+      for (const id of ids) await ipc.deleteNote(id);
+    } finally {
+      await get().refreshLists();
+    }
   },
 
   moveCurrent: async (folderId) => {

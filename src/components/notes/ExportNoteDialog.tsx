@@ -15,8 +15,16 @@ interface AltState {
   busy: boolean;
 }
 
-export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
-  const note = useNotesStore((s) => s.currentNote)!;
+/** Export a note: the open one, or `note` (a row in the list's menu). */
+export default function ExportNoteDialog({
+  onClose,
+  note: target,
+}: {
+  onClose: () => void;
+  note?: { id: string; title: string };
+}) {
+  const current = useNotesStore((s) => s.currentNote);
+  const note = target ?? current!;
   const [checks, setChecks] = useState<ExportCheck[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -61,7 +69,9 @@ export default function ExportNoteDialog({ onClose }: { onClose: () => void }) {
       const fresh = await ipc.getNote(note.id);
       const newBody = fresh.body_md.replace(re, `![${alt}](${src})`);
       const updated = await ipc.updateNote(note.id, null, newBody);
-      useNotesStore.setState({ currentNote: updated, dirty: false });
+      if (useNotesStore.getState().currentNote?.id === note.id) {
+        useNotesStore.setState({ currentNote: updated, dirty: false });
+      }
       setAlts((prev) => {
         const next = { ...prev };
         delete next[index];

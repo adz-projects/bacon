@@ -3,6 +3,8 @@ import { ipc } from '@/lib/ipc';
 import type { SearchResponse } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
+import { useToastStore } from '@/stores/toastStore';
+import { useContextMenu } from '@/components/shared/ContextMenu';
 
 function snippet(text: string, query: string): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -59,6 +61,36 @@ export default function SearchView() {
     };
   }, [query, scoped, selectedFolderId]);
 
+  // Right-click on a result: open it, or (a note) open it in a new window.
+  const hitsRef = useRef<HTMLUListElement>(null);
+  useContextMenu(hitsRef, (ctx) => {
+    const id = ctx.target.closest<HTMLElement>('[data-chunk-id]')?.dataset.chunkId;
+    const hit = response?.hits.find((h) => h.chunk_id === id);
+    if (!hit) return null;
+    const noteId = hit.note_id;
+    return {
+      groups: [
+        [
+          { kind: 'item', label: 'Open', run: () => void openHit(hit.note_id, hit.source_id) },
+          ...(noteId
+            ? [
+                {
+                  kind: 'item' as const,
+                  label: 'Open in new window',
+                  run: () =>
+                    void ipc
+                      .newWindow(noteId)
+                      .catch((e) => useToastStore.getState().show(String(e), 'warn')),
+                },
+              ]
+            : []),
+        ],
+      ],
+      clipboard: false,
+      selectAll: false,
+    };
+  });
+
   const openHit = async (noteId: string | null, sourceId: string | null) => {
     if (noteId) {
       await openNote(noteId);
@@ -101,10 +133,11 @@ export default function SearchView() {
       {response && response.hits.length === 0 && !busy && query.trim().length >= 2 && (
         <div className="empty-state">Nothing in the library matches.</div>
       )}
-      <ul className="note-list" style={{ padding: 0 }}>
+      <ul className="note-list" style={{ padding: 0 }} ref={hitsRef}>
         {response?.hits.map((hit) => (
           <li key={hit.chunk_id}>
             <button
+              data-chunk-id={hit.chunk_id}
               className="note-row"
               style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.2rem' }}
               onClick={() => void openHit(hit.note_id, hit.source_id)}

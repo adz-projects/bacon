@@ -30,6 +30,8 @@ export default function SourceViewer() {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [focusNoteId, setFocusNoteId] = useState<string | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // The find bar docks at the bottom of the pane.
+  const findDockRef = useRef<HTMLDivElement>(null);
   const [layoutTick, setLayoutTick] = useState(0);
   const layoutFrame = useRef<number | null>(null);
   const onLayoutChange = useCallback(() => {
@@ -244,6 +246,7 @@ export default function SourceViewer() {
                   setActiveNoteId(id);
                 }}
                 onLayoutChange={onLayoutChange}
+                findDockRef={findDockRef}
               />
             </div>
             {notesOpen && (
@@ -266,6 +269,7 @@ export default function SourceViewer() {
           </div>
         )}
       </div>
+      <div className="editor-find-dock" ref={findDockRef} />
       {editing && (
         <ConfirmDialog
           title="Make this source editable?"

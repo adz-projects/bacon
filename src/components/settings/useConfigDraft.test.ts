@@ -3,6 +3,7 @@ import { configDiff } from './useConfigDraft';
 import type { Config } from '@/lib/types';
 
 const base: Config = {
+  schema: 2,
   providers: [],
   active_provider_id: null,
   needs_default_provider: true,
@@ -12,9 +13,10 @@ const base: Config = {
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',
   ai_defaults: {
-    comments: { provider_id: null, effort: 'low' },
-    partner: { provider_id: null, effort: null },
-    ask: { provider_id: null, effort: null },
+    comments: { model: null, effort: 'low', fallback: null },
+    partner: { model: null, effort: null, fallback: null },
+    ask: { model: null, effort: null, fallback: null },
+    organize: { model: null, effort: null, fallback: null },
   },
   hotkeys: {},
   ribbon_position: 'bottom',

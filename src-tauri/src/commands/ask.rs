@@ -38,10 +38,18 @@ pub async fn ask_context(app: AppHandle) -> Result<AskContext, String> {
     let state = app.state::<AppState>();
     let provider_name = {
         let cfg = state.config.lock().unwrap();
-        cfg.active_provider_id
-            .as_deref()
-            .and_then(|id| cfg.providers.iter().find(|p| p.id == id))
-            .map(|p| p.name.clone())
+        // Named before the first send (spec): the model and its provider.
+        cfg.ai_defaults
+            .ask
+            .model
+            .as_ref()
+            .filter(|m| cfg.model_available(m))
+            .and_then(|m| {
+                cfg.providers
+                    .iter()
+                    .find(|p| p.id == m.provider_id)
+                    .map(|p| format!("{} ({})", m.model, p.name))
+            })
     };
     let engine_up = crate::bigtiny::client::ensure_client(&app).is_ok()
         && state.status() == crate::state::StackStatus::Ok;
@@ -334,25 +342,15 @@ fn spawn_answer_turn(
         };
         let app2 = app.clone();
         let cid = conversation_id.clone();
-        // Ask and folder chat start from their Settings → AI models choice.
-        let defaults = app
-            .state::<AppState>()
-            .config
-            .lock()
-            .unwrap()
-            .ai_defaults
-            .ask
-            .clone();
-        let outcome = failover::send_turn_preferring(
+        // Ask and folder chat run on their Settings → AI models choice.
+        let outcome = failover::send_turn(
             &app,
             &client,
             &session_id,
             json!({ "message": prompt }),
-            false,
+            crate::config::ModelUse::Ask,
             // Search and RAG never reach the web.
             crate::approvals::ToolScope::Library,
-            Some(defaults.effort_wanted()),
-            defaults.provider_id.as_deref(),
             move |delta| {
                 let _ = app2.emit(
                     "ask://delta",

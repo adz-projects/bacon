@@ -145,11 +145,12 @@ fn default_message(turn: Turn) -> &'static str {
     }
 }
 
-/// The model (provider card) and effort chosen for this note's partner chat;
-/// `None` = the app default. They revert with every new chat.
+/// The model and effort chosen for this note's partner chat; `None` = the
+/// Writing partner choice in Settings → AI models. They revert with every new
+/// chat.
 #[derive(Debug, Clone, Serialize)]
 pub struct PartnerSettings {
-    pub provider_id: Option<String>,
+    pub model: Option<crate::config::ModelRef>,
     pub effort: Option<String>,
 }
 
@@ -157,7 +158,7 @@ pub struct PartnerSettings {
 pub async fn partner_settings(app: AppHandle, note_id: String) -> Result<PartnerSettings, String> {
     let partner = partners::get(&pool(&app)?, &note_id).await?;
     Ok(PartnerSettings {
-        provider_id: partner.as_ref().and_then(|p| p.provider_id.clone()),
+        model: partner.as_ref().and_then(|p| p.chosen_model()),
         effort: partner.and_then(|p| p.effort),
     })
 }
@@ -166,12 +167,12 @@ pub async fn partner_settings(app: AppHandle, note_id: String) -> Result<Partner
 pub async fn set_partner_settings(
     app: AppHandle,
     note_id: String,
-    provider_id: Option<String>,
+    model: Option<crate::config::ModelRef>,
     effort: Option<String>,
 ) -> Result<(), String> {
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
-    partners::set_choice(&pool, &note_id, provider_id.as_deref(), effort.as_deref()).await
+    partners::set_choice(&pool, &note_id, model.as_ref(), effort.as_deref()).await
 }
 
 /// Start a new partner conversation: the row and its engine session go.
@@ -272,31 +273,21 @@ async fn partner_turn(
     );
     let app2 = app.clone();
     let nid = note_id.to_string();
-    // The chat's own model goes first — else the partner default from
-    // Settings → AI models — with the ranked rest behind it. Its effort is
-    // pinned every turn (checked against the card's own ladder).
-    let defaults = tauri::Manager::state::<crate::state::AppState>(app)
-        .config
-        .lock()
-        .unwrap()
-        .ai_defaults
-        .partner
-        .clone();
-    let preferred = partner.provider_id.clone().or(defaults.provider_id.clone());
-    let effort = partner
-        .effort
-        .clone()
-        .unwrap_or_else(|| defaults.effort_wanted());
-    let retry_effort = effort.clone();
-    let mut outcome = failover::send_turn_preferring(
+    // The chat's own model — else the Writing partner model from Settings →
+    // AI models — then that use's fallback. Its effort is pinned every turn
+    // (checked against the model's own ladder).
+    let chosen = failover::Chosen {
+        model: partner.chosen_model(),
+        effort: partner.effort.clone(),
+    };
+    let mut outcome = failover::send_turn_choosing(
         app,
         &client,
         &session_id,
         json!({ "message": prompt }),
-        false,
+        crate::config::ModelUse::Partner,
         crate::approvals::ToolScope::LibraryAndWeb,
-        Some(effort),
-        preferred.as_deref(),
+        Some(&chosen),
         move |delta| {
             let _ = app2.emit("partner://delta", json!({ "note_id": nid, "text": delta }));
         },
@@ -314,15 +305,14 @@ async fn partner_turn(
     if writes && outcome.error.is_none() && write_block(turn, &outcome.text).is_none() {
         let app3 = app.clone();
         let nid3 = note_id.to_string();
-        let retry = failover::send_turn_preferring(
+        let retry = failover::send_turn_choosing(
             app,
             &client,
             &session_id,
             json!({ "message": chat::wrap_user_message(block_reminder(turn)) }),
-            false,
+            crate::config::ModelUse::Partner,
             crate::approvals::ToolScope::LibraryAndWeb,
-            Some(retry_effort),
-            preferred.as_deref(),
+            Some(&chosen),
             move |delta| {
                 let _ = app3.emit("partner://delta", json!({ "note_id": nid3, "text": delta }));
             },

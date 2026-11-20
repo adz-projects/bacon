@@ -1,5 +1,6 @@
 //! Bacon: app setup, plugin registration, the command surface.
 
+mod ai_models;
 #[cfg(target_os = "android")]
 mod android;
 mod approvals;
@@ -95,6 +96,9 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
             let state = app.state::<AppState>();
             let _ = state.db.set(pool.clone());
+            // Old one-model provider cards become providers, before anything
+            // reads the AI model choices or the engine is attached.
+            tauri::async_runtime::block_on(ai_models::migrate::run(&handle));
             db::spawn_data_version_watcher(&handle, pool.clone());
             let maint_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -133,13 +137,12 @@ pub fn run() {
             commands::vault::vault_lock,
             commands::provider::list_providers,
             commands::provider::upsert_provider,
-            commands::provider::duplicate_provider,
             commands::provider::delete_provider,
-            commands::provider::set_default_provider,
-            commands::provider::reorder_providers,
             commands::provider::test_provider_connection,
             commands::provider::test_provider_draft,
             commands::provider::discover_provider_models,
+            ai_models::list_models,
+            ai_models::describe_provider_models,
             commands::mcp_servers::list_mcp_servers,
             commands::mcp_servers::add_mcp_server,
             commands::mcp_servers::update_mcp_server,

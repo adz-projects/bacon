@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts } from '@/lib/draft';
-import type { AskContext, HistoryMessage, PartnerSettings } from '@/lib/types';
+import { groupByProvider, modelKey, modelLabel, parseModelKey, sameModel } from '@/lib/models';
+import type { AskContext, HistoryMessage, ModelInfo, PartnerSettings } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useStackStore } from '@/stores/stackStore';
@@ -11,7 +12,7 @@ import AnswerText from '@/components/shared/AnswerText';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { fitToLines } from '@/components/shared/GrowingTextarea';
 
-const DEFAULT_SETTINGS: PartnerSettings = { provider_id: null, effort: null };
+const DEFAULT_SETTINGS: PartnerSettings = { model: null, effort: null };
 
 interface PartnerPanelProps {
   noteId: string;
@@ -47,7 +48,11 @@ export default function PartnerPanel({
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
   const [resetting, setResetting] = useState(false);
   const [settings, setSettings] = useState<PartnerSettings>(DEFAULT_SETTINGS);
-  const providers = useConfigStore((s) => s.config?.providers ?? []);
+  // The switched-on models of every provider (refetched when they change).
+  const providersKey = useConfigStore((s) =>
+    JSON.stringify(s.config?.providers.map((p) => [p.id, p.name, p.models, p.disabled_models]))
+  );
+  const [models, setModels] = useState<ModelInfo[]>([]);
 
   const streaming = usePartnerStore((s) => s.streaming[noteId] ?? '');
   const busy = usePartnerStore((s) => s.busy[noteId] ?? null);
@@ -62,8 +67,8 @@ export default function PartnerPanel({
 
   const stackStatus = useStackStore((s) => s.status);
   const activeProviderId = useConfigStore((s) => s.config?.active_provider_id);
-  // Where a partner chat starts: Settings → AI models, else the first card.
-  const partnerDefaultId = useConfigStore((s) => s.config?.ai_defaults?.partner.provider_id);
+  // Where a partner chat starts: the Writing partner model in Settings → AI models.
+  const partnerDefault = useConfigStore((s) => s.config?.ai_defaults?.partner.model ?? null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -118,12 +123,23 @@ export default function PartnerPanel({
     };
   }, [noteId]);
 
+  useEffect(() => {
+    let live = true;
+    void ipc
+      .listModels()
+      .then((list) => live && setModels(list))
+      .catch(() => live && setModels([]));
+    return () => {
+      live = false;
+    };
+  }, [providersKey]);
+
   const choose = async (next: PartnerSettings) => {
     const target = noteId;
     const before = settings;
     setSettings(next);
     try {
-      await ipc.setPartnerSettings(target, next.provider_id, next.effort);
+      await ipc.setPartnerSettings(target, next.model, next.effort);
     } catch (e) {
       if (noteRef.current === target) setSettings(before);
       useToastStore.getState().show(String(e), 'warn');
@@ -255,45 +271,45 @@ export default function PartnerPanel({
     </div>
   );
 
-  const defaultCardId =
-    partnerDefaultId && providers.some((p) => p.id === partnerDefaultId)
-      ? partnerDefaultId
-      : (providers[0]?.id ?? '');
+  const defaultModel = models.find((m) => sameModel(m, partnerDefault)) ?? null;
+  const current = models.find((m) => sameModel(m, settings.model)) ?? defaultModel;
 
   return (
     <div className="partner-panel">
       <div className="partner-meta">
-        {providers.length === 1 && (
+        {models.length === 1 && (
           <span
             className="badge partner-model"
-            title={`${providers[0].name} — the model for this chat; your messages, the note and the retrieved passages are sent to it`}
+            title={`${models[0].name} (${models[0].provider_name}) — the model for this chat; your messages, the note and the retrieved passages are sent to it`}
           >
-            {providers[0].name}
+            {models[0].name}
           </span>
         )}
-        {providers.length > 1 && (
+        {models.length > 1 && (
           <select
             className="partner-select"
             aria-label="Model for this chat"
-            title="The model for this chat; your messages, the note and the retrieved passages are sent to it. A new chat goes back to the app's default."
-            value={
-              providers.some((p) => p.id === settings.provider_id)
-                ? (settings.provider_id as string)
-                : defaultCardId
-            }
+            title="The model for this chat; your messages, the note and the retrieved passages are sent to it. A new chat goes back to the Writing partner model."
+            value={current ? modelKey(current) : ''}
             disabled={busy !== null}
-            onChange={(e) =>
-              // The partner default (Settings → AI models) is stored as "no choice".
+            onChange={(e) => {
+              const picked = parseModelKey(e.target.value);
+              // The Writing partner model (Settings → AI models) is stored as "no choice".
               void choose({
                 ...settings,
-                provider_id: e.target.value === defaultCardId ? null : e.target.value,
-              })
-            }
+                model: picked && !sameModel(picked, partnerDefault) ? picked : null,
+              });
+            }}
           >
-            {providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
+            {!current && <option value="">Choose a model…</option>}
+            {groupByProvider(models).map((g) => (
+              <optgroup key={g.provider} label={g.provider}>
+                {g.models.map((m) => (
+                  <option key={modelKey(m)} value={modelKey(m)}>
+                    {modelLabel(m)}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         )}

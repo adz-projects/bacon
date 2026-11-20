@@ -1,9 +1,24 @@
 import { useEffect, useState } from 'react';
 import { ipc } from '@/lib/ipc';
-import type { AiDefaults, CardEffort, ProviderProfile, UseDefault } from '@/lib/types';
+import {
+  groupByProvider,
+  modelKey,
+  modelLabel,
+  parseModelKey,
+  priceHint,
+  sameModel,
+} from '@/lib/models';
+import type {
+  AiDefaults,
+  CardEffort,
+  ModelInfo,
+  ModelRef,
+  ModelUse,
+  UseDefault,
+} from '@/lib/types';
 import { useConfigDraft } from './useConfigDraft';
 
-const USES: { key: keyof AiDefaults; label: string; hint: string }[] = [
+const USES: { key: ModelUse; label: string; hint: string }[] = [
   {
     key: 'comments',
     label: 'Comments',
@@ -19,6 +34,11 @@ const USES: { key: keyof AiDefaults; label: string; hint: string }[] = [
     label: 'Ask everything and folder chat',
     hint: 'Questions over the whole library, or over one folder.',
   },
+  {
+    key: 'organize',
+    label: 'Tagging and organizing',
+    hint: 'Filing, tagging and titles, and reading scanned pages and images — so only models that read images are offered.',
+  },
 ];
 
 /** "Medium (3 of 5)" — the level and where it sits on the model's ladder. */
@@ -27,41 +47,80 @@ function levelLabel(option: CardEffort['options'][number], max: number): string 
   return `${option.name} (${option.stars} of ${max})`;
 }
 
-/** Settings → AI models: the model and reasoning effort each interactive use
-    starts from. Effort levels are the ones each model actually offers,
-    detected the way Kitty does (provider API, OpenRouter's catalog, chat
-    templates). Auto-filing and other background work keep to the ranked
-    providers. */
+/** Settings → AI models: the model, reasoning effort and optional fallback
+    model of each AI use. Models come from the switched-on models of every
+    provider, strongest recent ones first. */
 export default function AiModelsPanel() {
   const { draft, set, save, saving, error } = useConfigDraft();
+  const [models, setModels] = useState<ModelInfo[] | null>(null);
+  const providerKey = JSON.stringify(
+    draft?.providers.map((p) => [p.id, p.name, p.models, p.disabled_models, p.vision_models]) ??
+      null
+  );
+
+  useEffect(() => {
+    let live = true;
+    void ipc
+      .listModels()
+      .then((list) => live && setModels(list))
+      .catch(() => live && setModels([]));
+    return () => {
+      live = false;
+    };
+  }, [providerKey]);
+
   if (!draft) return null;
-  const providers = draft.providers;
 
   const update = (key: keyof AiDefaults, next: UseDefault) =>
     set('ai_defaults', { ...draft.ai_defaults, [key]: next });
+
+  const timeoutText = String(draft.provider_timeout_secs);
+  const setTimeoutText = (text: string) => {
+    const secs = Math.round(Number(text));
+    if (Number.isFinite(secs)) set('provider_timeout_secs', Math.min(600, Math.max(5, secs)));
+  };
 
   return (
     <>
       <h2>AI models</h2>
       <p className="hint" style={{ maxWidth: '640px' }}>
-        Which model each conversation starts with, and how hard it reasons. If that model
-        doesn&apos;t answer, the next provider in your ranking takes over at the closest effort it
-        offers. Auto-filing, tagging and titles always use the ranking.
+        Which model each part of Bacon uses, and how hard it reasons. If a model doesn&apos;t
+        answer, its fallback (when you add one) takes over; nothing else is tried. Models come from
+        the ones switched on in Providers.
       </p>
-      {providers.length === 0 ? (
+      {draft.providers.length === 0 ? (
         <p className="hint">Add a provider first (Settings → Providers).</p>
+      ) : models === null ? (
+        <p className="hint">Loading models…</p>
       ) : (
-        USES.map((use) => (
-          <UseRow
-            key={use.key}
-            id={use.key}
-            label={use.label}
-            hint={use.hint}
-            providers={providers}
-            value={draft.ai_defaults[use.key]}
-            onChange={(next) => update(use.key, next)}
-          />
-        ))
+        <>
+          <div className="field">
+            <label htmlFor="ai-timeout">
+              Seconds a model may stay silent before its fallback takes over
+            </label>
+            <input
+              id="ai-timeout"
+              type="number"
+              min={5}
+              max={600}
+              style={{ width: '6rem' }}
+              defaultValue={timeoutText}
+              key={timeoutText}
+              onBlur={(e) => setTimeoutText(e.target.value)}
+            />
+          </div>
+          {USES.map((use) => (
+            <UseCard
+              key={use.key}
+              id={use.key}
+              label={use.label}
+              hint={use.hint}
+              models={use.key === 'organize' ? models.filter((m) => m.vision) : models}
+              value={draft.ai_defaults[use.key]}
+              onChange={(next) => update(use.key, next)}
+            />
+          ))}
+        </>
       )}
       {error && <p className="form-error">{error}</p>}
       <div className="form-actions">
@@ -73,45 +132,153 @@ export default function AiModelsPanel() {
   );
 }
 
-function UseRow({
+function UseCard({
   id,
   label,
   hint,
-  providers,
+  models,
   value,
   onChange,
 }: {
   id: string;
   label: string;
   hint: string;
-  providers: ProviderProfile[];
+  models: ModelInfo[];
   value: UseDefault;
   onChange: (next: UseDefault) => void;
 }) {
-  // The card this use runs on: the chosen one, else the first-ranked.
-  const cardId =
-    value.provider_id && providers.some((p) => p.id === value.provider_id)
-      ? value.provider_id
-      : providers[0].id;
+  // The fallback row is hidden until asked for (or one is set).
+  const [addingFallback, setAddingFallback] = useState(false);
+  const showFallback = addingFallback || value.fallback !== null;
+
+  return (
+    <div className="card ai-use">
+      <h3 style={{ marginTop: 0 }}>{label}</h3>
+      <p className="hint">{hint}</p>
+      <ModelChoice
+        id={id}
+        label="Model"
+        models={models}
+        value={value.model}
+        effort={value.effort}
+        onChange={(model, effort) => onChange({ ...value, model, effort })}
+      />
+      {showFallback ? (
+        <div className="ai-fallback">
+          <ModelChoice
+            id={`${id}-fallback`}
+            label="Fallback model"
+            models={models.filter((m) => !sameModel(m, value.model))}
+            value={value.fallback?.model ?? null}
+            effort={value.fallback?.effort ?? null}
+            onChange={(model, effort) =>
+              onChange({ ...value, fallback: model ? { model, effort } : null })
+            }
+          />
+          <button
+            className="ghost-btn"
+            onClick={() => {
+              setAddingFallback(false);
+              onChange({ ...value, fallback: null });
+            }}
+          >
+            Remove fallback
+          </button>
+        </div>
+      ) : (
+        <button className="ghost-btn" onClick={() => setAddingFallback(true)}>
+          + Add fallback model
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A model picker (grouped by provider, ranked) and its reasoning effort. */
+function ModelChoice({
+  id,
+  label,
+  models,
+  value,
+  effort,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  models: ModelInfo[];
+  value: ModelRef | null;
+  effort: string | null;
+  onChange: (model: ModelRef | null, effort: string | null) => void;
+}) {
+  const chosen = models.find((m) => sameModel(m, value)) ?? null;
+  const hint = chosen ? priceHint(chosen) : null;
+  return (
+    <div className="ai-use-fields">
+      <div className="field">
+        <label htmlFor={`${id}-model`}>{label}</label>
+        <select
+          id={`${id}-model`}
+          value={value ? modelKey(value) : ''}
+          onChange={(e) => onChange(parseModelKey(e.target.value), effort)}
+        >
+          <option value="">{models.length ? 'Choose a model…' : 'No model can do this'}</option>
+          {value && !chosen && (
+            <option value={modelKey(value)}>{value.model} (not available)</option>
+          )}
+          {groupByProvider(models).map((g) => (
+            <optgroup key={g.provider} label={g.provider}>
+              {g.models.map((m) => (
+                <option key={modelKey(m)} value={modelKey(m)}>
+                  {modelLabel(m)}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        {hint && <p className="hint">{hint}</p>}
+      </div>
+      {value && chosen ? (
+        <EffortField id={id} model={value} effort={effort} onChange={(e) => onChange(value, e)} />
+      ) : (
+        <div className="field" />
+      )}
+    </div>
+  );
+}
+
+function EffortField({
+  id,
+  model,
+  effort: value,
+  onChange,
+}: {
+  id: string;
+  model: ModelRef;
+  effort: string | null;
+  onChange: (effort: string | null) => void;
+}) {
   const [effort, setEffort] = useState<CardEffort | null>(null);
   const [checking, setChecking] = useState(false);
+  const key = modelKey(model);
 
   useEffect(() => {
     let live = true;
     setEffort(null);
+    const m = parseModelKey(key);
+    if (!m) return;
     void ipc
-      .cardEffortOptions(cardId)
+      .cardEffortOptions(m)
       .then((e) => live && setEffort(e))
       .catch(() => live && setEffort(null));
     return () => {
       live = false;
     };
-  }, [cardId]);
+  }, [key]);
 
   const recheck = async () => {
     setChecking(true);
     try {
-      setEffort(await ipc.redetectEffort(cardId));
+      setEffort(await ipc.redetectEffort(model));
     } catch {
       // Keep what was shown.
     } finally {
@@ -122,70 +289,41 @@ function UseRow({
   const max = effort?.options.filter((o) => o.stars > 0).length ?? 0;
   const offered = effort?.options ?? [];
   // A saved level this model does not offer still shows, marked as such.
-  const missing = value.effort && !offered.some((o) => o.value === value.effort);
+  const missing = value && !offered.some((o) => o.value === value);
   const defaultName = offered.find((o) => o.value === effort?.default_value)?.name ?? null;
 
   return (
-    <div className="card ai-use">
-      <h3 style={{ marginTop: 0 }}>{label}</h3>
-      <p className="hint">{hint}</p>
-      <div className="ai-use-fields">
-        <div className="field">
-          <label htmlFor={`${id}-model`}>Model</label>
-          <select
-            id={`${id}-model`}
-            value={value.provider_id ?? ''}
-            onChange={(e) =>
-              onChange({ provider_id: e.target.value || null, effort: value.effort })
-            }
-          >
-            <option value="">First in your ranking ({providers[0].name})</option>
-            {providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-effort`}>Reasoning effort</label>
-          {effort === null ? (
-            <p className="hint">Looking up this model&apos;s levels…</p>
-          ) : offered.length === 0 ? (
-            <p className="hint">
-              {effort.detected
-                ? 'This model has no reasoning setting.'
-                : 'This model’s reasoning levels could not be found; it uses its own default.'}
-            </p>
-          ) : (
-            <select
-              id={`${id}-effort`}
-              value={value.effort ?? ''}
-              onChange={(e) =>
-                onChange({ provider_id: value.provider_id, effort: e.target.value || null })
-              }
-            >
-              <option value="">
-                The model&apos;s default{defaultName ? ` (${defaultName})` : ''}
-              </option>
-              {offered.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {levelLabel(o, max)}
-                </option>
-              ))}
-              {missing && (
-                <option value={value.effort!}>{value.effort} (not offered; closest is used)</option>
-              )}
-            </select>
-          )}
-          <p className="hint">
-            {effort?.source_label ? `Levels from ${effort.source_label}. ` : ''}
-            <button className="ghost-btn" onClick={() => void recheck()} disabled={checking}>
-              {checking ? 'Looking up…' : 'Look up again'}
-            </button>
-          </p>
-        </div>
-      </div>
+    <div className="field">
+      <label htmlFor={`${id}-effort`}>Reasoning effort</label>
+      {effort === null ? (
+        <p className="hint">Looking up this model&apos;s levels…</p>
+      ) : offered.length === 0 ? (
+        <p className="hint">
+          {effort.detected
+            ? 'This model has no reasoning setting.'
+            : 'This model’s reasoning levels could not be found; it uses its own default.'}
+        </p>
+      ) : (
+        <select
+          id={`${id}-effort`}
+          value={value ?? ''}
+          onChange={(e) => onChange(e.target.value || null)}
+        >
+          <option value="">The model&apos;s default{defaultName ? ` (${defaultName})` : ''}</option>
+          {offered.map((o) => (
+            <option key={o.value} value={o.value}>
+              {levelLabel(o, max)}
+            </option>
+          ))}
+          {missing && <option value={value!}>{value} (not offered; closest is used)</option>}
+        </select>
+      )}
+      <p className="hint">
+        {effort?.source_label ? `Levels from ${effort.source_label}. ` : ''}
+        <button className="ghost-btn" onClick={() => void recheck()} disabled={checking}>
+          {checking ? 'Looking up…' : 'Look up again'}
+        </button>
+      </p>
     </div>
   );
 }

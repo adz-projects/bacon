@@ -1,11 +1,12 @@
-//! Provider card CRUD. Metadata in config, keys in the secret store, rows in
-//! the engine — the three tiers stay in step through `sync_all_providers`.
+//! Provider CRUD. Metadata in config, keys in the secret store, rows in the
+//! engine — the three tiers stay in step through `sync_all_providers`.
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::ai_models::{self, defaults};
 use crate::config::providers::{self, get_secret_checked, set_secret_async, ProviderProfile};
-use crate::config::{self, Config};
+use crate::config::{self, Config, ModelUse};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,35 +16,61 @@ pub struct ProviderView {
     pub network_tier: providers::NetworkTier,
     pub requires_key: bool,
     pub has_secret: bool,
-    pub active: bool,
 }
 
-async fn views(cfg: &Config) -> Vec<ProviderView> {
-    let mut out = Vec::with_capacity(cfg.providers.len());
-    for profile in &cfg.providers {
-        let has_secret = get_secret_checked(&profile.id)
+async fn view(profile: &ProviderProfile) -> ProviderView {
+    ProviderView {
+        network_tier: profile.network_tier(),
+        requires_key: profile.requires_key(),
+        has_secret: get_secret_checked(&profile.id)
             .await
             .map(|s| s.is_some())
-            .unwrap_or(false);
-        out.push(ProviderView {
-            network_tier: profile.network_tier(),
-            requires_key: profile.requires_key(),
-            has_secret,
-            active: cfg.active_provider_id.as_deref() == Some(profile.id.as_str()),
-            profile: profile.clone(),
-        });
+            .unwrap_or(false),
+        profile: profile.clone(),
     }
-    out
 }
 
 #[tauri::command]
 pub async fn list_providers(app: AppHandle) -> Result<Vec<ProviderView>, String> {
     let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-    Ok(views(&cfg).await)
+    let mut out = Vec::with_capacity(cfg.providers.len());
+    for profile in &cfg.providers {
+        out.push(view(profile).await);
+    }
+    Ok(out)
+}
+
+/// The settings after saving `profile`: switched-off models that are no
+/// longer listed are forgotten, uses whose model went are cleared, and on the
+/// very first provider every use gets a starting model.
+fn with_provider(
+    current: &Config,
+    mut profile: ProviderProfile,
+    picked: Option<defaults::Picked>,
+) -> Config {
+    let mut cfg = current.clone();
+    profile
+        .disabled_models
+        .retain(|m| profile.models.contains(m));
+    profile.vision_models.retain(|m| profile.models.contains(m));
+    match cfg.providers.iter_mut().find(|p| p.id == profile.id) {
+        Some(existing) => *existing = profile,
+        None => cfg.providers.push(profile),
+    }
+    if let Some(picked) = picked.filter(|_| cfg.ai_defaults.none_chosen()) {
+        for use_ in [ModelUse::Comments, ModelUse::Partner, ModelUse::Ask] {
+            cfg.ai_defaults.get_mut(use_).model = picked.main.clone();
+        }
+        cfg.ai_defaults.organize.model = picked.organize;
+    }
+    cfg.drop_missing_models();
+    cfg.refresh_app_default();
+    cfg
 }
 
 /// `secret`: `None` keeps the stored key, `Some("")` clears it, `Some(key)`
-/// replaces it. The key never touches config.json.
+/// replaces it. The key never touches config.json. A provider saved without a
+/// model list has its models fetched first.
 #[tauri::command]
 pub async fn upsert_provider(
     app: AppHandle,
@@ -65,65 +92,49 @@ pub async fn upsert_provider(
         Some(key) => set_secret_async(&profile.id, key).await?,
         None => {}
     }
+    if profile.models.is_empty() {
+        let key = get_secret_checked(&profile.id).await?;
+        profile.models =
+            providers::discover_models(&profile.provider_type, &profile.base_url, key.as_deref())
+                .await
+                .map_err(|e| format!("Bacon could not list this provider's models: {e}"))?;
+    }
+    if profile.enabled_models().next().is_none() {
+        return Err("Switch on at least one model".to_string());
+    }
+
+    // The first provider: pick each use's starting model from its models.
+    let first = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .ai_defaults
+        .none_chosen();
+    let picked = if first {
+        let catalog = ai_models::catalog(&app).await;
+        let models = ai_models::provider_models(&profile, &catalog, ai_models::now_unix());
+        Some(defaults::pick(
+            &profile.provider_type,
+            &profile.base_url,
+            &models,
+            ai_models::now_unix(),
+        ))
+    } else {
+        None
+    };
 
     let state = app.state::<AppState>();
     let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        match cfg.providers.iter_mut().find(|p| p.id == profile.id) {
-            Some(existing) => *existing = profile.clone(),
-            None => cfg.providers.push(profile.clone()),
-        }
-        cfg.clone()
+        let mut current = state.config.lock().unwrap();
+        *current = with_provider(&current, profile.clone(), picked);
+        current.clone()
     };
     config::save(&cfg)?;
     if let Err(e) = crate::bigtiny::providers::sync_all_providers(&app).await {
         tracing::warn!("provider sync after upsert: {e}");
     }
-    Ok(ProviderView {
-        network_tier: profile.network_tier(),
-        requires_key: profile.requires_key(),
-        has_secret: get_secret_checked(&profile.id)
-            .await
-            .map(|s| s.is_some())
-            .unwrap_or(false),
-        active: cfg.active_provider_id.as_deref() == Some(profile.id.as_str()),
-        profile,
-    })
-}
-
-#[tauri::command]
-pub async fn duplicate_provider(app: AppHandle, id: String) -> Result<ProviderView, String> {
-    let state = app.state::<AppState>();
-    let source = {
-        let cfg = state.config.lock().unwrap();
-        cfg.providers
-            .iter()
-            .find(|p| p.id == id)
-            .cloned()
-            .ok_or("That provider does not exist")?
-    };
-    let mut copy = source.clone();
-    copy.id = format!("prof_{}", chrono::Utc::now().timestamp_millis());
-    copy.name = format!("{} (copy)", source.name);
-    copy.created_at = crate::db::now();
-    let source_secret = get_secret_checked(&source.id).await?;
-    if let Some(key) = source_secret.clone() {
-        set_secret_async(&copy.id, &key).await?;
-    }
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.providers.push(copy.clone());
-        cfg.clone()
-    };
-    config::save(&cfg)?;
-    let _ = crate::bigtiny::providers::sync_all_providers(&app).await;
-    Ok(ProviderView {
-        network_tier: copy.network_tier(),
-        requires_key: copy.requires_key(),
-        has_secret: source_secret.is_some(),
-        active: false,
-        profile: copy,
-    })
+    Ok(view(&profile).await)
 }
 
 #[tauri::command]
@@ -138,102 +149,10 @@ pub async fn delete_provider(app: AppHandle, id: String) -> Result<(), String> {
             .position(|p| p.id == id)
             .ok_or("That provider does not exist")?;
         cfg.providers.remove(index);
-        if cfg.active_provider_id.as_deref() == Some(id.as_str()) {
-            // The default is the top-ranked card, so the next-ranked one takes over.
-            cfg.active_provider_id = cfg.providers.first().map(|p| p.id.clone());
-            cfg.needs_default_provider = cfg.active_provider_id.is_none();
-        }
-        cfg.clone()
-    };
-    config::save(&cfg)?;
-    crate::bigtiny::providers::sync_all_providers(&app).await
-}
-
-/// Set the ranking: `ids` is the new order, first tried first. Every card must
-/// appear exactly once. The first becomes the default provider.
-#[tauri::command]
-pub async fn reorder_providers(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.providers = ranked_by(cfg.providers.clone(), &ids)?;
-        cfg.active_provider_id = cfg.providers.first().map(|p| p.id.clone());
-        cfg.needs_default_provider = cfg.active_provider_id.is_none();
-        cfg.clone()
-    };
-    config::save(&cfg)?;
-    crate::bigtiny::providers::sync_all_providers(&app).await
-}
-
-/// `cards` arranged in the order of `ids`. Refuses a list that drops, repeats
-/// or invents a card, so a stale view of the list can never lose one.
-fn ranked_by(cards: Vec<ProviderProfile>, ids: &[String]) -> Result<Vec<ProviderProfile>, String> {
-    const CHANGED: &str = "The provider list changed; reopen Providers and try again";
-    let mut remaining = cards;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        let at = remaining
-            .iter()
-            .position(|p| &p.id == id)
-            .ok_or_else(|| CHANGED.to_string())?;
-        out.push(remaining.remove(at));
-    }
-    if !remaining.is_empty() {
-        return Err(CHANGED.to_string());
-    }
-    Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn card(id: &str) -> ProviderProfile {
-        ProviderProfile {
-            id: id.into(),
-            ..Default::default()
-        }
-    }
-
-    fn ids(cards: &[ProviderProfile]) -> Vec<&str> {
-        cards.iter().map(|c| c.id.as_str()).collect()
-    }
-
-    #[test]
-    fn the_new_order_is_applied() {
-        let order = ["c", "a", "b"].map(String::from);
-        let ranked = ranked_by(vec![card("a"), card("b"), card("c")], &order).unwrap();
-        assert_eq!(ids(&ranked), ["c", "a", "b"]);
-    }
-
-    #[test]
-    fn a_list_that_drops_repeats_or_invents_a_card_is_refused() {
-        let cards = || vec![card("a"), card("b")];
-        assert!(ranked_by(cards(), &["a".to_string()]).is_err());
-        assert!(ranked_by(cards(), &["a", "a", "b"].map(String::from)).is_err());
-        assert!(ranked_by(cards(), &["a", "zzz"].map(String::from)).is_err());
-    }
-}
-
-#[tauri::command]
-pub async fn set_default_provider(app: AppHandle, id: String) -> Result<(), String> {
-    let profile = {
-        let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
-        cfg.providers
-            .iter()
-            .find(|p| p.id == id)
-            .cloned()
-            .ok_or("That provider does not exist")?
-    };
-    providers::test_connection(&profile).await?;
-    let state = app.state::<AppState>();
-    let cfg = {
-        let mut cfg = state.config.lock().unwrap();
-        cfg.active_provider_id = Some(id);
-        cfg.needs_default_provider = false;
-        // The default is the top-ranked card.
-        cfg.normalize_ranking();
+        cfg.effort_caps
+            .retain(|key, _| !key.starts_with(&format!("{id}\u{0}")));
+        cfg.drop_missing_models();
+        cfg.refresh_app_default();
         cfg.clone()
     };
     config::save(&cfg)?;
@@ -266,16 +185,96 @@ pub async fn test_provider_draft(
     providers::test_connection_with_key(&profile, key.as_deref()).await
 }
 
+/// The models a provider lists (Settings → Providers → Fetch models). The
+/// key typed into the form wins over the stored one.
 #[tauri::command]
 pub async fn discover_provider_models(
-    app: AppHandle,
+    provider_type: String,
     base_url: String,
     provider_id: Option<String>,
+    secret: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let key = match provider_id {
-        Some(id) => get_secret_checked(&id).await?,
-        None => None,
+    let key = match (secret.filter(|s| !s.is_empty()), provider_id) {
+        (Some(typed), _) => Some(typed),
+        (None, Some(id)) => get_secret_checked(&id).await?,
+        (None, None) => None,
     };
-    let _ = app;
-    providers::discover_models(&base_url, key.as_deref()).await
+    providers::discover_models(&provider_type, &base_url, key.as_deref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ModelRef;
+
+    fn provider(id: &str, models: &[&str]) -> ProviderProfile {
+        ProviderProfile {
+            id: id.into(),
+            name: id.into(),
+            provider_type: "openrouter".into(),
+            base_url: "x".into(),
+            models: models.iter().map(|m| m.to_string()).collect(),
+            ..ProviderProfile::default()
+        }
+    }
+
+    fn picked(main: &str, organize: &str) -> defaults::Picked {
+        defaults::Picked {
+            main: Some(ModelRef::new("a", main)),
+            organize: Some(ModelRef::new("a", organize)),
+        }
+    }
+
+    #[test]
+    fn the_first_provider_fills_every_use_and_no_fallback() {
+        let cfg = with_provider(
+            &Config::default(),
+            provider("a", &["big", "small"]),
+            Some(picked("big", "small")),
+        );
+        let ai = &cfg.ai_defaults;
+        for m in [&ai.comments.model, &ai.partner.model, &ai.ask.model] {
+            assert_eq!(m.as_ref(), Some(&ModelRef::new("a", "big")));
+        }
+        assert_eq!(ai.organize.model, Some(ModelRef::new("a", "small")));
+        assert!(ai.ask.fallback.is_none());
+        // Comments keep their low effort.
+        assert_eq!(ai.comments.effort.as_deref(), Some("low"));
+        assert_eq!(cfg.active_provider_id.as_deref(), Some("a"));
+        assert!(!cfg.needs_default_provider);
+    }
+
+    #[test]
+    fn a_later_provider_never_overrides_the_choices() {
+        let cfg = with_provider(
+            &Config::default(),
+            provider("a", &["big", "small"]),
+            Some(picked("big", "small")),
+        );
+        let next = with_provider(
+            &cfg,
+            provider("b", &["other"]),
+            Some(defaults::Picked {
+                main: Some(ModelRef::new("b", "other")),
+                organize: None,
+            }),
+        );
+        assert_eq!(next.ai_defaults.ask.model, Some(ModelRef::new("a", "big")));
+    }
+
+    #[test]
+    fn switching_a_chosen_model_off_clears_that_use() {
+        let cfg = with_provider(
+            &Config::default(),
+            provider("a", &["big", "small"]),
+            Some(picked("big", "small")),
+        );
+        let mut edited = provider("a", &["big", "small"]);
+        edited.disabled_models = vec!["small".into(), "unlisted".into()];
+        let next = with_provider(&cfg, edited, None);
+        assert!(next.ai_defaults.organize.model.is_none());
+        assert_eq!(next.ai_defaults.ask.model, Some(ModelRef::new("a", "big")));
+        // Marks for models no longer listed are not kept.
+        assert_eq!(next.providers[0].disabled_models, ["small"]);
+    }
 }

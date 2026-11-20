@@ -1,18 +1,19 @@
-//! Reasoning effort, the way Kitty does it: each provider card's model has a
+//! Reasoning effort, the way Kitty does it: each provider's model has a
 //! detected **ladder** (which levels it takes, whether reasoning can be
 //! switched off), and every level Bacon sends is checked against the ladder of
-//! the card the turn actually runs on.
+//! the model the turn actually runs on.
 //!
 //! * [`ladder`] and [`detect`] are copied from Kitty (keep them in step).
-//! * This module stores detections in `Config::effort_caps`, runs them (at
-//!   startup for cards without one, when a card is saved, and again when a
-//!   model rejects a level), and resolves the level for a turn.
+//! * This module stores detections in `Config::effort_caps` (by provider +
+//!   model), runs them (at startup for the chosen models without one, when
+//!   providers are saved, when Settings shows a model, and again when a model
+//!   rejects a level), and resolves the level for a turn.
 //!
-//! Each AI use (comments, partner, Ask/folder chat) has a default card and
-//! effort in `Config::ai_defaults`. The effort is a level name (`low`,
-//! `high`, `off`…) or none for "the ladder's default" (`medium` when offered,
-//! else the middle). When a turn fails over to another card, the level is
-//! re-resolved against that card's ladder ([`level_for`]).
+//! Each AI use has a model, an effort and optionally a fallback in
+//! `Config::ai_defaults`. The effort is a level name (`low`, `high`, `off`…)
+//! or none for "the ladder's default" (`medium` when offered, else the
+//! middle). Each model's level is resolved against its own ladder
+//! ([`level_for`]).
 
 pub mod detect;
 mod hf_search;
@@ -35,36 +36,45 @@ pub use ladder::EffortCaps;
 /// A detection older than this is refreshed in the background on next use.
 const STALE_AFTER_SECS: i64 = 30 * 24 * 60 * 60;
 
-/// Cards being detected right now (one detection per card at a time).
+/// Models being detected right now (one detection per model at a time).
 static DETECTING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Key for `Config::effort_caps`: card id + model, as in Kitty.
-pub fn effort_key(card_id: &str, model: &str) -> String {
-    format!("{card_id}\u{0}{model}")
+/// Key for `Config::effort_caps`: provider id + model, as in Kitty.
+pub fn effort_key(provider_id: &str, model: &str) -> String {
+    format!("{provider_id}\u{0}{model}")
 }
 
 fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn card_model(cfg: &Config, card_id: &str) -> Option<String> {
-    let p = cfg.providers.iter().find(|p| p.id == card_id)?;
-    Some(p.models.first().cloned().unwrap_or_default())
+fn caps_for<'a>(cfg: &'a Config, provider_id: &str, model: &str) -> Option<&'a EffortCaps> {
+    cfg.effort_caps.get(&effort_key(provider_id, model))
 }
 
-fn caps_for<'a>(cfg: &'a Config, card_id: &str) -> Option<&'a EffortCaps> {
-    let model = card_model(cfg, card_id)?;
-    cfg.effort_caps.get(&effort_key(card_id, &model))
+/// Every model a use runs on (main and fallback), once each.
+pub fn models_in_use(cfg: &Config) -> Vec<crate::config::ModelRef> {
+    let mut out: Vec<crate::config::ModelRef> = Vec::new();
+    for use_ in crate::config::ModelUse::ALL {
+        let d = cfg.ai_defaults.get(use_);
+        for m in d.model.iter().chain(d.fallback.as_ref().map(|f| &f.model)) {
+            if cfg.model_available(m) && !out.contains(m) {
+                out.push(m.clone());
+            }
+        }
+    }
+    out
 }
 
-/// The `thinking_effort` to pin for a turn on `card_id` when the use asks for
-/// `wanted` (`""` = the ladder's default). `""` on the wire means the model's
-/// own default — sent for a model with no control, or one not detected yet
-/// when no particular level was asked for. A level the card does not offer
-/// falls to the nearest one it does (by rank), else its default.
-pub fn level_for(cfg: &Config, card_id: &str, wanted: &str) -> String {
+/// The `thinking_effort` to pin for a turn on `model` at `provider_id` when
+/// the use asks for `wanted` (`""` = the ladder's default). `""` on the wire
+/// means the model's own default — sent for a model with no control, or one
+/// not detected yet when no particular level was asked for. A level the
+/// model does not offer falls to the nearest one it does (by rank), else its
+/// default.
+pub fn level_for(cfg: &Config, provider_id: &str, model: &str, wanted: &str) -> String {
     let wanted = wanted.trim().to_ascii_lowercase();
-    let Some(caps) = caps_for(cfg, card_id) else {
+    let Some(caps) = caps_for(cfg, provider_id, model) else {
         // Not detected yet: pass a named level through (a rejection comes back
         // as `effort_rejected` and is retried at the model's default).
         return if wanted == "default" {
@@ -103,14 +113,14 @@ fn nearest(levels: &[String], wanted: &str) -> Option<String> {
 
 // ------------------------------------------------------------- detection
 
-/// Make sure a card has a ladder: detect now when it has none, or in the
+/// Make sure a model has a ladder: detect now when it has none, or in the
 /// background when the one it has is stale.
-pub async fn ensure_caps(app: &AppHandle, card_id: &str) {
+pub async fn ensure_caps(app: &AppHandle, provider_id: &str, model: &str) {
     let (missing, stale) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        match caps_for(&cfg, card_id) {
-            None => (card_model(&cfg, card_id).is_some(), false),
+        match caps_for(&cfg, provider_id, model) {
+            None => (cfg.providers.iter().any(|p| p.id == provider_id), false),
             Some(c) => (
                 false,
                 c.stale
@@ -120,33 +130,34 @@ pub async fn ensure_caps(app: &AppHandle, card_id: &str) {
         }
     };
     if missing {
-        detect_card(app, card_id).await;
+        detect_model(app, provider_id, model).await;
     } else if stale {
-        spawn_detect(app, card_id);
+        spawn_detect(app, provider_id, model);
     }
 }
 
-/// Detect one card's ladder and store it; whether it changed. A detection
-/// that learns nothing keeps what the card had. One at a time per card.
-pub async fn detect_card(app: &AppHandle, card_id: &str) -> bool {
+/// Detect one model's ladder and store it; whether it changed. A detection
+/// that learns nothing keeps what the model had. One at a time per model.
+pub async fn detect_model(app: &AppHandle, provider_id: &str, model: &str) -> bool {
+    let key = effort_key(provider_id, model);
     let claimed = DETECTING
         .lock()
         .unwrap()
         .get_or_insert_with(HashSet::new)
-        .insert(card_id.to_string());
+        .insert(key.clone());
     if !claimed {
         return false;
     }
     let card = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        cfg.providers.iter().find(|p| p.id == card_id).map(|p| {
+        cfg.providers.iter().find(|p| p.id == provider_id).map(|p| {
             let base_url = with_scheme(&p.base_url);
             CardSnapshot {
                 id: p.id.clone(),
                 provider_type: detection_type(&p.provider_type, &base_url),
                 base_url,
-                model: p.models.first().cloned().unwrap_or_default(),
+                model: model.to_string(),
             }
         })
     };
@@ -155,11 +166,11 @@ pub async fn detect_card(app: &AppHandle, card_id: &str) -> bool {
         None => false,
     };
     if let Some(set) = DETECTING.lock().unwrap().as_mut() {
-        set.remove(card_id);
+        set.remove(&key);
     }
     let _ = app.emit(
         "provider://effort-detected",
-        json!({ "provider_id": card_id, "changed": changed }),
+        json!({ "provider_id": provider_id, "model": model, "changed": changed }),
     );
     changed
 }
@@ -244,11 +255,12 @@ async fn run_detection(app: &AppHandle, card: &CardSnapshot) -> bool {
     changed
 }
 
-pub fn spawn_detect(app: &AppHandle, card_id: &str) {
+pub fn spawn_detect(app: &AppHandle, provider_id: &str, model: &str) {
     let app = app.clone();
-    let card_id = card_id.to_string();
+    let provider_id = provider_id.to_string();
+    let model = model.to_string();
     tauri::async_runtime::spawn(async move {
-        detect_card(&app, &card_id).await;
+        detect_model(&app, &provider_id, &model).await;
     });
 }
 
@@ -275,23 +287,23 @@ fn with_scheme(base_url: &str) -> String {
     }
 }
 
-/// Detect every card (or only those without a ladder), one after another.
+/// Detect every model in use (or only those without a ladder), one after
+/// another. Models no use runs on are detected when Settings shows them.
 pub async fn detect_all(app: &AppHandle, only_missing: bool) {
-    let ids: Vec<String> = {
+    let models: Vec<crate::config::ModelRef> = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        cfg.providers
-            .iter()
-            .filter(|p| !only_missing || caps_for(&cfg, &p.id).is_none())
-            .map(|p| p.id.clone())
+        models_in_use(&cfg)
+            .into_iter()
+            .filter(|m| !only_missing || caps_for(&cfg, &m.provider_id, &m.model).is_none())
             .collect()
     };
-    for id in ids {
-        detect_card(app, &id).await;
+    for m in models {
+        detect_model(app, &m.provider_id, &m.model).await;
     }
 }
 
-/// [`detect_all`] for cards without a ladder, in the background. A plain fn
+/// [`detect_all`] for models without a ladder, in the background. A plain fn
 /// returning nothing, so provider sync (which calls it) and detection (which
 /// may re-sync providers) do not form one recursive future type.
 pub fn spawn_detect_missing(app: &AppHandle) {
@@ -302,29 +314,29 @@ pub fn spawn_detect_missing(app: &AppHandle) {
 }
 
 /// A model refused the level it was sent: its ladder is re-detected.
-pub fn on_effort_rejected(app: &AppHandle, card_id: &str) {
+pub fn on_effort_rejected(app: &AppHandle, provider_id: &str, model: &str) {
     {
         let state = app.state::<AppState>();
         let mut cfg = state.config.lock().unwrap();
-        if let Some(model) = card_model(&cfg, card_id) {
-            if let Some(c) = cfg.effort_caps.get_mut(&effort_key(card_id, &model)) {
-                c.stale = true;
-                let _ = crate::config::save(&cfg);
-            }
+        if let Some(c) = cfg.effort_caps.get_mut(&effort_key(provider_id, model)) {
+            c.stale = true;
+            let _ = crate::config::save(&cfg);
         }
     }
-    spawn_detect(app, card_id);
+    spawn_detect(app, provider_id, model);
 }
 
-/// The Anthropic wire mode to put on a card's engine row, if detected.
+/// The Anthropic wire mode to put on a provider's engine row (the mode of
+/// `model`, the row's default model), if detected.
 pub fn anthropic_thinking_for(
     cfg: &Config,
     profile: &crate::config::providers::ProviderProfile,
+    model: &str,
 ) -> Option<String> {
     if profile.provider_type != "anthropic" {
         return None;
     }
-    caps_for(cfg, &profile.id).and_then(|c| c.anthropic_thinking.clone())
+    caps_for(cfg, &profile.id, model).and_then(|c| c.anthropic_thinking.clone())
 }
 
 // --------------------------------------------------------------- Settings
@@ -337,7 +349,7 @@ pub struct EffortOption {
     pub stars: u8,
 }
 
-/// What Settings shows for one card's reasoning control.
+/// What Settings shows for one model's reasoning control.
 #[derive(Debug, Clone, Serialize)]
 pub struct CardEffort {
     /// Empty when the model has no control (or none was detected).
@@ -349,8 +361,8 @@ pub struct CardEffort {
     pub detected: bool,
 }
 
-pub fn card_effort(cfg: &Config, card_id: &str) -> CardEffort {
-    let Some(caps) = caps_for(cfg, card_id) else {
+pub fn card_effort(cfg: &Config, provider_id: &str, model: &str) -> CardEffort {
+    let Some(caps) = caps_for(cfg, provider_id, model) else {
         return CardEffort {
             options: Vec::new(),
             default_value: None,
@@ -373,22 +385,30 @@ pub fn card_effort(cfg: &Config, card_id: &str) -> CardEffort {
     }
 }
 
-/// The reasoning levels a card's model offers (detected first if need be).
+/// The reasoning levels a model offers (detected first if need be).
 #[tauri::command]
-pub async fn card_effort_options(app: AppHandle, card_id: String) -> Result<CardEffort, String> {
-    ensure_caps(&app, &card_id).await;
+pub async fn card_effort_options(
+    app: AppHandle,
+    provider_id: String,
+    model: String,
+) -> Result<CardEffort, String> {
+    ensure_caps(&app, &provider_id, &model).await;
     let state = app.state::<AppState>();
     let cfg = state.config.lock().unwrap();
-    Ok(card_effort(&cfg, &card_id))
+    Ok(card_effort(&cfg, &provider_id, &model))
 }
 
-/// Look a card's levels up again (Settings → AI models).
+/// Look a model's levels up again (Settings → AI models).
 #[tauri::command]
-pub async fn redetect_effort(app: AppHandle, card_id: String) -> Result<CardEffort, String> {
-    detect_card(&app, &card_id).await;
+pub async fn redetect_effort(
+    app: AppHandle,
+    provider_id: String,
+    model: String,
+) -> Result<CardEffort, String> {
+    detect_model(&app, &provider_id, &model).await;
     let state = app.state::<AppState>();
     let cfg = state.config.lock().unwrap();
-    Ok(card_effort(&cfg, &card_id))
+    Ok(card_effort(&cfg, &provider_id, &model))
 }
 
 #[cfg(test)]
@@ -424,21 +444,21 @@ mod tests {
     #[test]
     fn a_level_is_checked_against_the_cards_own_ladder() {
         let cfg = cfg_with(&["low", "medium", "high"], true);
-        assert_eq!(level_for(&cfg, "c1", "high"), "high");
-        assert_eq!(level_for(&cfg, "c1", "off"), "off");
+        assert_eq!(level_for(&cfg, "c1", "m", "high"), "high");
+        assert_eq!(level_for(&cfg, "c1", "m", "off"), "off");
         // Not offered: the nearest level it does take.
-        assert_eq!(level_for(&cfg, "c1", "max"), "high");
-        assert_eq!(level_for(&cfg, "c1", "minimal"), "low");
+        assert_eq!(level_for(&cfg, "c1", "m", "max"), "high");
+        assert_eq!(level_for(&cfg, "c1", "m", "minimal"), "low");
         // No choice: the ladder's default.
-        assert_eq!(level_for(&cfg, "c1", ""), "medium");
+        assert_eq!(level_for(&cfg, "c1", "m", ""), "medium");
     }
 
     #[test]
     fn a_model_without_control_gets_its_own_default() {
         let cfg = cfg_with(&[], false);
-        assert_eq!(level_for(&cfg, "c1", "high"), "");
+        assert_eq!(level_for(&cfg, "c1", "m", "high"), "");
         let off_only = cfg_with(&["high", "xhigh"], false);
-        assert_eq!(level_for(&off_only, "c1", "off"), "high");
+        assert_eq!(level_for(&off_only, "c1", "m", "off"), "high");
     }
 
     #[test]
@@ -469,7 +489,7 @@ mod tests {
             models: vec!["x".into()],
             ..ProviderProfile::default()
         });
-        assert_eq!(level_for(&cfg, "c2", "low"), "low");
-        assert_eq!(level_for(&cfg, "c2", ""), "");
+        assert_eq!(level_for(&cfg, "c2", "x", "low"), "low");
+        assert_eq!(level_for(&cfg, "c2", "x", ""), "");
     }
 }

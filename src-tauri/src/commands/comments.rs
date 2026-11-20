@@ -4,7 +4,7 @@
 //! action (commands below), and it snapshots a version first.
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::bigtiny::chat;
 use crate::db::{comments, notes};
@@ -324,24 +324,14 @@ pub async fn run_comment(
     let app3 = app.clone();
     let tid = thread_id.to_string();
     // The model and effort chosen for comments in Settings → AI models (low
-    // effort unless changed); the ranked cards follow as fallbacks.
-    let defaults = app
-        .state::<crate::state::AppState>()
-        .config
-        .lock()
-        .unwrap()
-        .ai_defaults
-        .comments
-        .clone();
-    let outcome = crate::bigtiny::failover::send_turn_preferring(
+    // effort unless changed), then its fallback.
+    let outcome = crate::bigtiny::failover::send_turn(
         app,
         &client,
         &session_id,
         serde_json::json!({ "message": prompt }),
-        false,
+        crate::config::ModelUse::Comments,
         crate::approvals::ToolScope::LibraryAndWeb,
-        Some(defaults.effort_wanted()),
-        defaults.provider_id.as_deref(),
         move |delta| {
             let _ = app3.emit(
                 "comment://delta",

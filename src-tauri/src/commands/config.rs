@@ -17,12 +17,46 @@ pub async fn get_config(app: AppHandle) -> Result<Config, String> {
 #[tauri::command]
 pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String> {
     let state = app.state::<AppState>();
-    let next = {
+    let catalog = crate::ai_models::cached_catalog(&app);
+    let (next, models_changed) = {
         let current = state.config.lock().unwrap();
-        config::patched(&current, &patch)?
+        let mut next = config::patched(&current, &patch)?;
+        // Tagging and organizing also reads images: only such a model.
+        for m in [
+            next.ai_defaults.organize.model.as_ref(),
+            next.ai_defaults
+                .organize
+                .fallback
+                .as_ref()
+                .map(|f| &f.model),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !crate::ai_models::is_vision(&next, m, &catalog) {
+                return Err(format!(
+                    "{} cannot read images, so it cannot tag and organize",
+                    m.model
+                ));
+            }
+        }
+        next.drop_missing_models();
+        next.refresh_app_default();
+        let changed = next.ai_defaults != current.ai_defaults;
+        (next, changed)
     };
     config::save(&next)?;
     *state.config.lock().unwrap() = next.clone();
+    if models_changed {
+        // The engine's app default, row models and the filer's pin follow
+        // the choices; new models get their reasoning levels looked up.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = crate::bigtiny::providers::sync_all_providers(&app).await {
+                tracing::warn!("provider sync after an AI model change: {e}");
+            }
+        });
+    }
     Ok(next)
 }
 

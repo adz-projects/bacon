@@ -111,7 +111,7 @@ pub async fn cancel(client: &BigTinyClient, session_id: &str) {
 
 /// Send one turn, accumulating the assistant text; `on_delta` receives each
 /// text chunk as it arrives. Callers go through `failover::send_turn`, which
-/// walks the ranked providers. With `first_response_limit`, a provider that has not begun
+/// walks a use's main and fallback models. With `first_response_limit`, a model that has not begun
 /// answering by then is treated as down (`outcome.failover`), so the caller can
 /// move on; once text flows only the idle limit applies.
 pub async fn stream_send(

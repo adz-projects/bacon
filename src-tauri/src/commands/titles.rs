@@ -59,7 +59,7 @@ async fn ask_model(app: &AppHandle, line: &str) -> Result<String, String> {
         &client,
         &session,
         json!({ "message": prompt }),
-        false,
+        crate::config::ModelUse::Organize,
         crate::approvals::ToolScope::Library,
         |_| {},
     )

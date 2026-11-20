@@ -1,6 +1,7 @@
-//! Keep the daemon's provider registry in step with Bacon's provider cards.
-//! Every usable card is registered (not just the default); a deleted card's
-//! row is removed with its key; the default is set per-app via
+//! Keep the daemon's provider registry in step with Bacon's providers. One
+//! engine row per provider; its `config.model` is only a default (every Bacon
+//! turn pins its own model on its session). A deleted provider's row is
+//! removed with its key; the app default (the Ask model) is set per-app via
 //! `PATCH /api/apps/me` — never by touching another app's rows.
 
 use serde_json::{json, Value};
@@ -34,19 +35,48 @@ fn normalize_scheme(base_url: &str) -> String {
     }
 }
 
+/// The model a provider's row names: the first model a use runs on there,
+/// else its first switched-on model.
+fn row_model(cfg: &crate::config::Config, profile: &ProviderProfile) -> Option<String> {
+    crate::effort::models_in_use(cfg)
+        .into_iter()
+        .find(|m| m.provider_id == profile.id)
+        .map(|m| m.model)
+        .or_else(|| profile.enabled_models().next().cloned())
+}
+
 pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
-    let (profiles, default_id, anthropic_thinking) = {
+    let catalog = crate::ai_models::cached_catalog(app);
+    let (profiles, default, row_info) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        // Anthropic cards carry the detected thinking mode (adaptive / budget).
-        let modes: std::collections::HashMap<String, String> = cfg
+        // Per provider: its row model, whether any switched-on model reads
+        // images, and (Anthropic) the row model's thinking mode.
+        let info: Vec<(Option<String>, bool, Option<String>)> = cfg
             .providers
             .iter()
-            .filter_map(|p| {
-                crate::effort::anthropic_thinking_for(&cfg, p).map(|m| (p.id.clone(), m))
+            .map(|p| {
+                let model = row_model(&cfg, p);
+                let vision = p
+                    .enabled_models()
+                    .any(|m| crate::ai_models::describe(p, m, &catalog).vision);
+                let thinking = model
+                    .as_deref()
+                    .and_then(|m| crate::effort::anthropic_thinking_for(&cfg, p, m));
+                (model, vision, thinking)
             })
             .collect();
-        (cfg.providers.clone(), cfg.active_provider_id.clone(), modes)
+        let default = AppDefault {
+            provider_id: cfg.active_provider_id.clone(),
+            model: cfg
+                .ai_defaults
+                .ask
+                .model
+                .as_ref()
+                .filter(|m| Some(&m.provider_id) == cfg.active_provider_id.as_ref())
+                .map(|m| m.model.clone()),
+        };
+        (cfg.providers.clone(), default, info)
     };
     // Keys are read in parallel (each is a blocking Credential Manager
     // round-trip). A read that FAILED is not "no key": that card's PATCH
@@ -54,26 +84,28 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
     let keys =
         futures_util::future::join_all(profiles.iter().map(|p| get_secret_checked(&p.id))).await;
     let mut cards = Vec::with_capacity(profiles.len());
-    for (rank, (profile, key)) in profiles.iter().zip(keys).enumerate() {
+    for (rank, ((profile, key), (model, vision, thinking))) in
+        profiles.iter().zip(keys).zip(row_info).enumerate()
+    {
         let mut card = match key {
-            Ok(api_key) => provider_body(profile, api_key),
+            Ok(api_key) => provider_body(profile, model.as_deref(), vision, api_key),
             Err(e) => {
                 tracing::warn!("could not read the key for provider {}: {e}", profile.id);
-                let mut card = provider_body(profile, None);
+                let mut card = provider_body(profile, model.as_deref(), vision, None);
                 card.key_known = false;
                 card
             }
         };
-        // The engine's own tie-breaker (when nothing pins a provider) follows
-        // the ranking too: lower is preferred.
+        // The engine's own tie-breaker (when nothing pins a provider): list
+        // order, lower preferred.
         card.priority = rank as i64 + 1;
-        card.config["anthropic_thinking"] = json!(anthropic_thinking.get(&profile.id));
+        card.config["anthropic_thinking"] = json!(thinking);
         cards.push(card);
     }
     let client = ensure_client(app)?;
     super::failover::forget_effort_rejections();
-    let result = sync_cards(&client, &cards, default_id.as_deref()).await;
-    // A new card, or a card's new model, gets its reasoning levels looked up.
+    let result = sync_cards(&client, &cards, &default).await;
+    // A newly chosen model gets its reasoning levels looked up.
     crate::effort::spawn_detect_missing(app);
     result
 }
@@ -89,16 +121,28 @@ pub(crate) struct ProviderCard {
     /// False when the key could not be read: the engine's stored key is then
     /// left untouched rather than cleared.
     pub key_known: bool,
-    /// Rank, 1 = first. The engine's `fallback_priority`.
+    /// List position, 1 = first. The engine's `fallback_priority`.
     pub priority: i64,
+}
+
+/// Bacon's app default in the engine: the Ask model.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AppDefault {
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
 }
 
 /// Every optional setting is present, `null` when unset: the daemon merges
 /// `config` key by key, so an omitted key would leave a stale value behind.
-pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) -> ProviderCard {
+pub(crate) fn provider_body(
+    profile: &ProviderProfile,
+    model: Option<&str>,
+    vision: bool,
+    api_key: Option<String>,
+) -> ProviderCard {
     let (provider_type, base_url) = bigtiny_provider_target(profile);
     let config = json!({
-        "model": profile.models.first(),
+        "model": model,
         // The wire `provider_type` column is DB-constrained to
         // openai_compat|anthropic; the granular dialect rides in the blob.
         "provider_dialect": profile.provider_type,
@@ -112,7 +156,7 @@ pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) 
         "context_length": profile.context_length,
         "parallel_slots": profile.parallel_slots,
         "supports_tools": profile.tools_supported(),
-        "supports_vision": profile.supports_vision,
+        "supports_vision": vision,
         "hosted": crate::config::providers::is_hosted_endpoint(&base_url),
     });
     ProviderCard {
@@ -130,7 +174,7 @@ pub(crate) fn provider_body(profile: &ProviderProfile, api_key: Option<String>) 
 pub(crate) async fn sync_cards(
     client: &super::client::BigTinyClient,
     cards: &[ProviderCard],
-    default_id: Option<&str>,
+    default: &AppDefault,
 ) -> Result<(), String> {
     let (rows, result) = upsert_rows(client, cards).await?;
     for stale in stale_rows(&rows, cards) {
@@ -138,8 +182,12 @@ pub(crate) async fn sync_cards(
             tracing::warn!("could not remove provider {stale} from the engine: {e}");
         }
     }
-    if let Some(id) = default_id.filter(|id| cards.iter().any(|c| c.id == *id)) {
-        set_app_default(client, id).await;
+    if let Some(id) = default
+        .provider_id
+        .as_deref()
+        .filter(|id| cards.iter().any(|c| c.id == *id))
+    {
+        set_app_default(client, id, default.model.as_deref()).await;
     }
     result
 }
@@ -224,9 +272,16 @@ fn stale_rows(rows: &[Value], cards: &[ProviderCard]) -> Vec<String> {
         .collect()
 }
 
-async fn set_app_default(client: &super::client::BigTinyClient, active_id: &str) {
+async fn set_app_default(
+    client: &super::client::BigTinyClient,
+    active_id: &str,
+    model: Option<&str>,
+) {
     if let Err(e) = client
-        .patch_json("/api/apps/me", &json!({ "default_provider_id": active_id }))
+        .patch_json(
+            "/api/apps/me",
+            &json!({ "default_provider_id": active_id, "default_model": model }),
+        )
         .await
     {
         tracing::warn!("could not set Bacon's default provider to {active_id}: {e}");
@@ -251,7 +306,7 @@ mod tests {
     fn every_optional_setting_is_sent_even_when_unset() {
         let mut p = profile("openrouter", "https://openrouter.ai/api/v1");
         p.models = vec!["a/b".into()];
-        let card = provider_body(&p, None);
+        let card = provider_body(&p, Some("a/b"), false, None);
         let config = card.config.as_object().unwrap();
         for key in [
             "temperature",
@@ -270,7 +325,10 @@ mod tests {
         assert_eq!(config["model"], "a/b");
         assert_eq!(config["supports_tools"], true);
         p.supports_tools = Some(false);
-        assert_eq!(provider_body(&p, None).config["supports_tools"], false);
+        assert_eq!(
+            provider_body(&p, None, false, None).config["supports_tools"],
+            false
+        );
     }
 
     #[test]
@@ -286,6 +344,8 @@ mod tests {
                 id: "keep".into(),
                 ..profile("anthropic", "x")
             },
+            None,
+            false,
             None,
         )];
         assert_eq!(stale_rows(&rows, &cards), ["gone"]);
@@ -329,7 +389,7 @@ mod tests {
         let default = server
             .mock("PATCH", "/api/apps/me")
             .match_body(mockito::Matcher::Json(
-                json!({"default_provider_id": "new"}),
+                json!({"default_provider_id": "new", "default_model": "m"}),
             ))
             .with_body("{}")
             .create_async()
@@ -345,11 +405,15 @@ mod tests {
             ..profile("custom_openai", "http://box:1")
         };
         let cards = vec![
-            provider_body(&edited, None),
-            provider_body(&new, Some("sk".into())),
+            provider_body(&edited, None, false, None),
+            provider_body(&new, Some("m"), false, Some("sk".into())),
         ];
         let client = crate::bigtiny::client::BigTinyClient::new(server.url(), None);
-        sync_cards(&client, &cards, Some("new")).await.unwrap();
+        let app_default = AppDefault {
+            provider_id: Some("new".into()),
+            model: Some("m".into()),
+        };
+        sync_cards(&client, &cards, &app_default).await.unwrap();
 
         patched.assert_async().await;
         created.assert_async().await;

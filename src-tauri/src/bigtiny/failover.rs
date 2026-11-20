@@ -1,18 +1,20 @@
-//! Ranked providers. The cards in Settings are an ordered list; a turn goes to
-//! the first, and when it fails or stays silent for too long, to the second,
-//! and so on. The engine's own failover is daemon-wide and off, and Bacon must
-//! not reconfigure a shared daemon, so the walk down the ranking happens here:
-//! before each attempt Bacon pins the candidate on the turn's own session
-//! (`PATCH /api/chat/{id}/config`, which the engine prefers over the app
-//! default) — never another app's rows, and never a setting that a concurrent
-//! turn (ask, comments, vision, filing) could see change under it.
+//! Main and fallback models. Each AI use (comments, partner, Ask, tagging and
+//! organizing) has a model and, optionally, a fallback model (Settings → AI
+//! models). A turn goes to the main model; when it fails or stays silent for
+//! too long, to the fallback; when that fails too, the turn reports both. No
+//! other model is ever tried. The engine's own failover is daemon-wide and
+//! off, and Bacon must not reconfigure a shared daemon, so the walk happens
+//! here: before each attempt Bacon pins the provider and model on the turn's
+//! own session (`PATCH /api/chat/{id}/config`, which the engine prefers over
+//! the app default) — never another app's rows, and never a setting that a
+//! concurrent turn could see change under it.
 //!
 //! Only a turn that produced nothing is retried. Once text has reached the
-//! screen the answer stands (a second provider would repeat it).
+//! screen the answer stands (a second model would repeat it).
 //!
-//! A provider that fails is put on a short cooldown, so the next question does
-//! not wait out the same timeout again; it is tried last until the cooldown
-//! passes, then first again.
+//! A model that fails is put on a short cooldown, so the next question does
+//! not wait out the same timeout again: while it cools, the fallback goes
+//! first.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -27,6 +29,7 @@ use crate::approvals::ToolScope;
 use crate::bigtiny::chat::{self, TurnOutcome, BUSY};
 use crate::bigtiny::client::BigTinyClient;
 use crate::config::providers::get_secret_async;
+use crate::config::{Config, ModelRef, ModelUse};
 use crate::state::AppState;
 
 /// How long a provider that just failed is tried last.
@@ -79,40 +82,97 @@ fn recovered(id: &str) {
     }
 }
 
-/// One provider that may be tried.
+/// One model that may be tried.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
+    /// Provider + model (`crate::effort::effort_key`): the cooldown key.
     pub id: String,
+    pub provider_id: String,
+    pub model: String,
+    /// "model (Provider)", for messages.
     pub name: String,
+    /// The effort asked for (`""` = the ladder's default), resolved against
+    /// this model's own ladder when pinned.
+    pub effort: String,
 }
 
-/// The order to try providers in: ranked, with any on cooldown moved behind
-/// the rest (still tried, last — better a slow answer than none).
-/// Move the card the user chose for this conversation to the front (even if
-/// it is cooling down: it was asked for by name). The rest stay behind it
-/// as fallbacks. An unknown id changes nothing.
-pub fn prefer(mut plan: Vec<Candidate>, preferred: Option<&str>) -> Vec<Candidate> {
-    if let Some(at) = preferred.and_then(|id| plan.iter().position(|c| c.id == id)) {
-        let chosen = plan.remove(at);
-        plan.insert(0, chosen);
+impl Candidate {
+    fn new(cfg: &Config, m: &ModelRef, effort: Option<&str>) -> Self {
+        let provider = cfg
+            .providers
+            .iter()
+            .find(|p| p.id == m.provider_id)
+            .map(|p| p.name.as_str())
+            .unwrap_or(m.provider_id.as_str());
+        Candidate {
+            id: crate::effort::effort_key(&m.provider_id, &m.model),
+            provider_id: m.provider_id.clone(),
+            model: m.model.clone(),
+            name: format!("{} ({provider})", m.model),
+            effort: effort.unwrap_or_default().to_string(),
+        }
     }
-    plan
 }
 
-pub fn order(ranked: Vec<Candidate>, cooled: &HashSet<String>) -> Vec<Candidate> {
+/// A conversation's own choice of model (the partner picker): it replaces
+/// the use's main model; the use's fallback stays behind it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chosen {
+    pub model: Option<ModelRef>,
+    pub effort: Option<String>,
+}
+
+/// The models a turn of `use_` may use, main first: the conversation's own
+/// choice or the use's model, then the use's fallback. Models that were
+/// removed or switched off are left out; with no main model the turn is
+/// refused with where to choose one.
+pub fn plan(
+    cfg: &Config,
+    use_: ModelUse,
+    chosen: Option<&Chosen>,
+) -> Result<Vec<Candidate>, String> {
+    let d = cfg.ai_defaults.get(use_);
+    let own = chosen
+        .and_then(|c| c.model.as_ref())
+        .filter(|m| cfg.model_available(m));
+    let main = own
+        .or(d.model.as_ref().filter(|m| cfg.model_available(m)))
+        .ok_or_else(|| {
+            format!(
+                "Choose a model for {} in Settings → AI models",
+                use_.label().to_lowercase()
+            )
+        })?;
+    let effort = chosen
+        .and_then(|c| c.effort.as_deref())
+        .or(d.effort.as_deref());
+    let mut out = vec![Candidate::new(cfg, main, effort)];
+    if let Some(f) = d
+        .fallback
+        .as_ref()
+        .filter(|f| cfg.model_available(&f.model) && &f.model != main)
+    {
+        out.push(Candidate::new(cfg, &f.model, f.effort.as_deref()));
+    }
+    Ok(out)
+}
+
+/// While the main model is cooling down, the fallback goes first (the main
+/// one is still tried, last — better a slow answer than none).
+pub fn order(planned: Vec<Candidate>, cooled: &HashSet<String>) -> Vec<Candidate> {
     let (fresh, tired): (Vec<_>, Vec<_>) =
-        ranked.into_iter().partition(|c| !cooled.contains(&c.id));
+        planned.into_iter().partition(|c| !cooled.contains(&c.id));
     fresh.into_iter().chain(tired).collect()
 }
 
 /// What an attempt came to.
 pub enum Step<T> {
     Done(T),
-    /// This provider gave nothing; the text says why.
+    /// This model gave nothing; the text says why.
     Failover(String),
 }
 
-/// A switch from one provider to the next, for the UI to mention.
+/// A switch from one model to the next, for the UI to mention.
 #[derive(Debug, Clone, Serialize)]
 pub struct Switched {
     pub from: String,
@@ -122,7 +182,7 @@ pub struct Switched {
 
 /// Walk the candidates in order until one produces an answer. `select` makes a
 /// candidate the one the engine uses; `attempt(is_last)` runs the work on it.
-/// `Err` from either is not a provider failing — the engine itself is
+/// `Err` from either is not a model failing — the engine itself is
 /// unreachable — and stops the walk.
 pub async fn run_ranked<T, S, SF, A, AF>(
     candidates: &[Candidate],
@@ -147,7 +207,7 @@ where
             }
             Step::Failover(reason) => {
                 cool(&candidate.id);
-                tracing::warn!("provider “{}” did not answer: {reason}", candidate.name);
+                tracing::warn!("model “{}” did not answer: {reason}", candidate.name);
                 if let Some(next) = candidates.get(i + 1) {
                     on_switch(&Switched {
                         from: candidate.name.clone(),
@@ -164,99 +224,103 @@ where
         }
     }
     match failures.len() {
-        0 => Err("No provider is set up".to_string()),
+        0 => Err("No model is set up".to_string()),
         1 => Err(failures.remove(0)),
         _ => Err(format!(
-            "None of your providers answered. {}",
+            "Neither the model nor its fallback answered. {}",
             failures.join("; ")
         )),
     }
 }
 
-/// The providers a turn may use, in rank order: those with a key where one is
-/// needed (and, for vision, those marked as seeing images).
-async fn candidates(app: &AppHandle, need_vision: bool) -> Vec<Candidate> {
-    let profiles = app
-        .state::<AppState>()
-        .config
-        .lock()
-        .unwrap()
-        .providers
-        .clone();
-    let profiles: Vec<_> = profiles
-        .into_iter()
-        .filter(|p| !need_vision || p.supports_vision)
-        .collect();
-    // Only cards that need a key are asked for one, all at once.
-    let has_key = futures_util::future::join_all(
-        profiles
+/// `plan`, less the models whose provider needs a key it does not have.
+async fn candidates(
+    app: &AppHandle,
+    use_: ModelUse,
+    chosen: Option<&Chosen>,
+) -> Result<Vec<Candidate>, String> {
+    let (planned, needs_key) = {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().unwrap();
+        let planned = plan(&cfg, use_, chosen)?;
+        let needs_key: Vec<(bool, String)> = planned
             .iter()
-            .map(|p| async move { !p.requires_key() || get_secret_async(&p.id).await.is_some() }),
+            .map(|c| {
+                let p = cfg.providers.iter().find(|p| p.id == c.provider_id);
+                (
+                    p.is_some_and(|p| p.requires_key()),
+                    p.map(|p| p.name.clone()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        (planned, needs_key)
+    };
+    let has_key = futures_util::future::join_all(
+        planned
+            .iter()
+            .zip(&needs_key)
+            .map(|(c, (needs, _))| async move {
+                !*needs || get_secret_async(&c.provider_id).await.is_some()
+            }),
     )
     .await;
-    profiles
+    let missing = needs_key
+        .iter()
+        .zip(&has_key)
+        .find(|(_, ok)| !**ok)
+        .map(|((_, name), _)| name.clone());
+    let usable: Vec<Candidate> = planned
         .into_iter()
         .zip(has_key)
         .filter(|(_, ok)| *ok)
-        .map(|(p, _)| Candidate {
-            id: p.id,
-            name: p.name,
-        })
-        .collect()
+        .map(|(c, _)| c)
+        .collect();
+    if usable.is_empty() {
+        return Err(format!(
+            "{} has no API key; add it in Settings → Providers",
+            missing.unwrap_or_else(|| "The provider".to_string())
+        ));
+    }
+    Ok(usable)
 }
 
 /// Pin `candidate` on this session, so this turn (and only this turn's
-/// session) uses it. The model is cleared with it: a model name belongs to the
-/// provider it came from. With `effort`, the session's reasoning effort is set
-/// too (`""` = the model's default; always that for a card that refused one).
+/// session) uses its provider and model, at its effort checked against the
+/// model's own ladder (`""` = the model's default; always that for a model
+/// that refused one).
 async fn pin(
     app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     candidate: &Candidate,
-    effort: Option<&str>,
 ) -> Result<(), String> {
-    let mut body = json!({ "provider": candidate.id, "model": Value::Null });
-    if let Some(wanted) = effort {
-        // Checked against this card's own detected ladder (crate::effort):
-        // a fallback card gets the nearest level it takes.
-        let level = if effort_rejected(&candidate.id) {
-            String::new()
-        } else {
-            let state = app.state::<AppState>();
-            let cfg = state.config.lock().unwrap();
-            crate::effort::level_for(&cfg, &candidate.id, wanted)
-        };
-        body["thinking_effort"] = json!(level);
-    }
+    let level = if effort_rejected(&candidate.id) {
+        String::new()
+    } else {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().unwrap();
+        crate::effort::level_for(
+            &cfg,
+            &candidate.provider_id,
+            &candidate.model,
+            &candidate.effort,
+        )
+    };
     client
-        .patch_json(&format!("/api/chat/{session_id}/config"), &body)
+        .patch_json(
+            &format!("/api/chat/{session_id}/config"),
+            &pin_body(candidate, &level),
+        )
         .await
         .map(|_| ())
 }
 
-/// Send one turn through the ranked providers. Same result as a plain turn,
-/// except that a provider that fails or stays silent hands over to the next.
-pub async fn send_turn(
-    app: &AppHandle,
-    client: &BigTinyClient,
-    session_id: &str,
-    body: Value,
-    need_vision: bool,
-    tools: ToolScope,
-    on_delta: impl FnMut(&str) + Send,
-) -> Result<TurnOutcome, String> {
-    send_turn_with_effort(
-        app,
-        client,
-        session_id,
-        body,
-        need_vision,
-        tools,
-        None,
-        on_delta,
-    )
-    .await
+fn pin_body(candidate: &Candidate, level: &str) -> Value {
+    json!({
+        "provider": candidate.provider_id,
+        "model": candidate.model,
+        "thinking_effort": level,
+    })
 }
 
 /// Pin the session's tool allow-list before its turn. Done on every turn,
@@ -288,76 +352,55 @@ pub async fn pin_tools(
         })
 }
 
-/// `send_turn` with a reasoning effort for this session (`Some("")` = the
-/// model's default). A provider that refuses the effort is asked again,
-/// once, at its default, and is not asked for an effort again.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_turn_with_effort(
+/// Send one turn of `use_` on its model, falling back to its fallback model.
+pub async fn send_turn(
     app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
-    need_vision: bool,
+    use_: ModelUse,
     tools: ToolScope,
-    effort: Option<String>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
-    send_turn_preferring(
-        app,
-        client,
-        session_id,
-        body,
-        need_vision,
-        tools,
-        effort,
-        None,
-        on_delta,
-    )
-    .await
+    send_turn_choosing(app, client, session_id, body, use_, tools, None, on_delta).await
 }
 
-/// `send_turn_with_effort`, trying the card `preferred` first (a model the
-/// user chose for this conversation); the ranked rest follow as fallbacks.
+/// `send_turn` with the conversation's own model choice (`chosen`) in place
+/// of the use's main model. A model that refuses the effort is asked again,
+/// once, at its default, and is not asked for an effort again.
 #[allow(clippy::too_many_arguments)]
-pub async fn send_turn_preferring(
+pub async fn send_turn_choosing(
     app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
-    need_vision: bool,
+    use_: ModelUse,
     tools: ToolScope,
-    effort: Option<String>,
-    preferred: Option<&str>,
+    chosen: Option<&Chosen>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
     pin_tools(app, client, session_id, tools).await?;
-    let effort = effort.as_deref();
     let timeout = app
         .state::<AppState>()
         .config
         .lock()
         .unwrap()
         .provider_timeout();
-    let ranked = candidates(app, need_vision).await;
-    if ranked.is_empty() {
-        // No usable card: let the engine answer with whatever it has.
-        return chat::stream_send(client, session_id, body, None, on_delta).await;
-    }
-    let plan = prefer(order(ranked, &cooled_now()), preferred);
+    let plan = order(candidates(app, use_, chosen).await?, &cooled_now());
     let app2 = app.clone();
     let sink = Mutex::new(on_delta);
     run_ranked(
         &plan,
         |c| {
             let c = c.clone();
-            async move { pin(app, client, session_id, &c, effort).await }
+            async move { pin(app, client, session_id, &c).await }
         },
         |c, is_last| {
             let body = body.clone();
             let sink = &sink;
             let c = c.clone();
             async move {
-                // Only a provider with another behind it is hurried along.
+                // Only a model with another behind it is hurried along.
                 let limit = (!is_last).then_some(timeout);
                 let mut forward = |delta: &str| {
                     let mut f = sink.lock().unwrap_or_else(|p| p.into_inner());
@@ -365,15 +408,12 @@ pub async fn send_turn_preferring(
                 };
                 let mut outcome =
                     send_when_free(client, session_id, body.clone(), limit, &mut forward).await?;
-                if outcome.effort_rejected
-                    && effort.is_some_and(|e| !e.is_empty())
-                    && !effort_rejected(&c.id)
-                {
+                if outcome.effort_rejected && !effort_rejected(&c.id) {
                     // The model takes no effort setting: ask again at its default.
                     tracing::info!("{} refused the reasoning effort; using its default", c.name);
                     mark_effort_rejected(&c.id);
-                    crate::effort::on_effort_rejected(app, &c.id);
-                    pin(app, client, session_id, &c, effort).await?;
+                    crate::effort::on_effort_rejected(app, &c.provider_id, &c.model);
+                    pin(app, client, session_id, &c).await?;
                     outcome = send_when_free(client, session_id, body, limit, &mut forward).await?;
                 }
                 if outcome.failover {
@@ -425,16 +465,19 @@ mod tests {
     fn cand(id: &str) -> Candidate {
         Candidate {
             id: id.into(),
+            provider_id: "p".into(),
+            model: id.into(),
             name: id.to_uppercase(),
+            effort: String::new(),
         }
     }
 
     #[test]
-    fn a_provider_on_cooldown_is_tried_last_not_dropped() {
-        let ranked = vec![cand("a"), cand("b"), cand("c")];
+    fn a_model_on_cooldown_is_tried_last_not_dropped() {
+        let planned = vec![cand("a"), cand("b")];
         let cooled: HashSet<String> = ["a".to_string()].into();
-        let ids: Vec<_> = order(ranked, &cooled).into_iter().map(|c| c.id).collect();
-        assert_eq!(ids, ["b", "c", "a"]);
+        let ids: Vec<_> = order(planned, &cooled).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["b", "a"]);
     }
 
     #[test]
@@ -508,7 +551,10 @@ mod tests {
     async fn when_none_answer_the_error_says_so_for_each() {
         let (result, _, _) = walk(&[cand("a"), cand("b")], &["a", "b"]).await;
         let err = result.unwrap_err();
-        assert!(err.starts_with("None of your providers answered."), "{err}");
+        assert!(
+            err.starts_with("Neither the model nor its fallback answered."),
+            "{err}"
+        );
         assert!(err.contains("A: timed out") && err.contains("B: timed out"));
     }
 
@@ -555,16 +601,82 @@ mod tests {
         );
     }
 
+    use crate::config::providers::ProviderProfile;
+    use crate::config::FallbackChoice;
+
+    fn cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.providers.push(ProviderProfile {
+            id: "or".into(),
+            name: "OpenRouter".into(),
+            models: vec!["a".into(), "b".into(), "c".into(), "off".into()],
+            disabled_models: vec!["off".into()],
+            ..ProviderProfile::default()
+        });
+        cfg.ai_defaults.ask.model = Some(ModelRef::new("or", "a"));
+        cfg.ai_defaults.ask.effort = Some("high".into());
+        cfg.ai_defaults.ask.fallback = Some(FallbackChoice {
+            model: ModelRef::new("or", "b"),
+            effort: Some("low".into()),
+        });
+        cfg
+    }
+
+    fn models(plan: &[Candidate]) -> Vec<(&str, &str)> {
+        plan.iter()
+            .map(|c| (c.model.as_str(), c.effort.as_str()))
+            .collect()
+    }
+
     #[test]
-    fn the_chosen_card_goes_first_and_the_rest_stay_as_fallbacks() {
-        let c = |id: &str| Candidate {
-            id: id.into(),
-            name: id.into(),
+    fn a_turn_tries_the_main_model_then_its_fallback_only() {
+        let plan = plan(&cfg(), ModelUse::Ask, None).unwrap();
+        assert_eq!(models(&plan), [("a", "high"), ("b", "low")]);
+        assert_eq!(plan[0].name, "a (OpenRouter)");
+    }
+
+    #[test]
+    fn a_conversations_own_choice_replaces_the_main_model() {
+        let chosen = Chosen {
+            model: Some(ModelRef::new("or", "c")),
+            effort: None,
         };
-        let ids = |plan: Vec<Candidate>| plan.into_iter().map(|c| c.id).collect::<Vec<_>>();
-        let plan = vec![c("a"), c("b"), c("c")];
-        assert_eq!(ids(prefer(plan.clone(), Some("c"))), ["c", "a", "b"]);
-        assert_eq!(ids(prefer(plan.clone(), None)), ["a", "b", "c"]);
-        assert_eq!(ids(prefer(plan, Some("gone"))), ["a", "b", "c"]);
+        let planned = plan(&cfg(), ModelUse::Ask, Some(&chosen)).unwrap();
+        assert_eq!(models(&planned), [("c", "high"), ("b", "low")]);
+        // A switched-off choice falls back to the use's model.
+        let off = Chosen {
+            model: Some(ModelRef::new("or", "off")),
+            effort: Some("max".into()),
+        };
+        let planned = plan(&cfg(), ModelUse::Ask, Some(&off)).unwrap();
+        assert_eq!(models(&planned), [("a", "max"), ("b", "low")]);
+    }
+
+    #[test]
+    fn a_use_without_a_model_says_where_to_choose_one() {
+        let err = plan(&cfg(), ModelUse::Organize, None).unwrap_err();
+        assert_eq!(
+            err,
+            "Choose a model for tagging and organizing in Settings → AI models"
+        );
+        let mut c = cfg();
+        c.providers[0].disabled_models.push("a".into());
+        // The main model switched off: refused, never silently replaced.
+        assert!(plan(&c, ModelUse::Ask, None).is_err());
+        let mut c = cfg();
+        c.providers[0].disabled_models.push("b".into());
+        assert_eq!(
+            models(&plan(&c, ModelUse::Ask, None).unwrap()),
+            [("a", "high")]
+        );
+    }
+
+    #[test]
+    fn the_pin_names_the_provider_and_the_model() {
+        let c = &plan(&cfg(), ModelUse::Ask, None).unwrap()[0];
+        assert_eq!(
+            pin_body(c, "high"),
+            json!({"provider": "or", "model": "a", "thinking_effort": "high"})
+        );
     }
 }

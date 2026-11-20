@@ -80,7 +80,17 @@ pub async fn install_handle(app: &AppHandle, handle: DaemonHandle) {
     app_events::ensure_running(app);
     crate::bigtiny::embeddings::spawn_index_sweep(app);
     if let Ok(client) = crate::bigtiny::client::ensure_client(app) {
-        if let Err(e) = crate::bigtiny::specialists::ensure_filer(&client).await {
+        let organize = app
+            .state::<AppState>()
+            .config
+            .lock()
+            .unwrap()
+            .ai_defaults
+            .organize
+            .model
+            .clone();
+        if let Err(e) = crate::bigtiny::specialists::ensure_filer(&client, organize.as_ref()).await
+        {
             tracing::warn!("could not register the filing specialist: {e}");
         }
     }

@@ -1,4 +1,4 @@
-//! Connection testing for provider cards: one cheap, authenticated probe per
+//! Connection testing and model listing for providers: one cheap, authenticated probe per
 //! provider dialect, with errors said in words a user can act on.
 
 use std::time::Duration;
@@ -34,25 +34,10 @@ pub async fn test_connection_with_key(
             if !resp.status().is_success() {
                 return Err(format!("Ollama answered {}", resp.status()));
             }
-            if let Some(model) = profile.models.first() {
-                let tags = http
-                    .get(format!("{base}/api/tags"))
-                    .timeout(PROBE_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|e| endpoint::humanize(&e))?;
-                let body: serde_json::Value = tags.json().await.map_err(|e| e.to_string())?;
-                let found = body["models"]
-                    .as_array()
-                    .map(|models| {
-                        models
-                            .iter()
-                            .any(|m| m["name"].as_str() == Some(model.as_str()))
-                    })
-                    .unwrap_or(false);
-                if !found {
-                    return Err(format!("Ollama is up but does not have the model {model}"));
-                }
+            // Every switched-on model must still be pulled.
+            let pulled = discover_ollama(&base).await?;
+            if let Some(gone) = profile.enabled_models().find(|m| !pulled.contains(m)) {
+                return Err(format!("Ollama is up but does not have the model {gone}"));
             }
             Ok("Connected to Ollama".to_string())
         }
@@ -127,9 +112,85 @@ pub async fn test_connection_with_key(
     }
 }
 
-/// List the models an OpenAI-compatible endpoint advertises, for the model
-/// picker. Never fabricates entries.
-pub async fn discover_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+fn with_https(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.contains("://") {
+        base.to_string()
+    } else {
+        format!("https://{base}")
+    }
+}
+
+/// List the models a provider offers, for its model checklist: Anthropic's
+/// `/v1/models`, Ollama's `/api/tags`, else the OpenAI-compatible `/models`.
+/// Never fabricates entries.
+pub async fn discover_models(
+    provider_type: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut models = match provider_type {
+        "anthropic" => discover_anthropic(base_url, key).await?,
+        "ollama" => discover_ollama(base_url).await?,
+        _ => discover_openai(base_url, key).await?,
+    };
+    models.sort();
+    models.dedup();
+    Ok(models)
+}
+
+async fn discover_anthropic(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let key = key
+        .filter(|k| !k.is_empty())
+        .ok_or("Anthropic needs an API key to list its models")?;
+    let resp = crate::util::http_client()
+        .get(format!("{}/v1/models?limit=1000", with_https(base_url)))
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .timeout(PROBE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| endpoint::humanize(&e))?;
+    match resp.status().as_u16() {
+        200 => {}
+        401 | 403 => return Err("Anthropic rejected the API key".to_string()),
+        code => return Err(format!("Anthropic answered {code}")),
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(ids_of(&body["data"], "id"))
+}
+
+async fn discover_ollama(base_url: &str) -> Result<Vec<String>, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = if base.contains("://") {
+        base.to_string()
+    } else {
+        format!("http://{base}")
+    };
+    let resp = crate::util::http_client()
+        .get(format!("{base}/api/tags"))
+        .timeout(PROBE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| endpoint::humanize(&e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Ollama answered {}", resp.status()));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(ids_of(&body["models"], "name"))
+}
+
+fn ids_of(list: &serde_json::Value, field: &str) -> Vec<String> {
+    list.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m[field].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn discover_openai(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
     let http = crate::util::http_client();
     let candidates = endpoint::candidates(base_url);
     let mut attempts: Vec<(String, String)> = Vec::new();
@@ -141,17 +202,7 @@ pub async fn discover_models(base_url: &str, key: Option<&str>) -> Result<Vec<St
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
                 let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-                let mut models: Vec<String> = body["data"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|m| m["id"].as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                models.sort();
-                models.dedup();
-                return Ok(models);
+                return Ok(ids_of(&body["data"], "id"));
             }
             Ok(resp) => attempts.push((base, format!("it answered {}", resp.status()))),
             Err(e) => attempts.push((base, endpoint::humanize(&e))),

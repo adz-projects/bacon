@@ -35,14 +35,15 @@ async fn decision_model(app: &AppHandle) -> Option<Decider> {
     Decider::from_settings(&settings, key)
 }
 
-/// Whether a provider is set up at all.
+/// Whether a tagging and organizing model is chosen.
 fn has_provider(app: &AppHandle) -> bool {
-    app.state::<AppState>()
-        .config
-        .lock()
-        .unwrap()
-        .active_provider_id
-        .is_some()
+    let state = app.state::<AppState>();
+    let cfg = state.config.lock().unwrap();
+    cfg.ai_defaults
+        .organize
+        .model
+        .as_ref()
+        .is_some_and(|m| cfg.model_available(m))
 }
 
 /// Whether a provider is set and the engine can be reached.
@@ -305,7 +306,16 @@ async fn run_filer(
     let request = build_request(pool, note, max_new_tags)
         .await
         .map_err(FilerError::Failed)?;
-    specialists::ensure_filer(client)
+    let organize = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .ai_defaults
+        .organize
+        .model
+        .clone();
+    specialists::ensure_filer(client, organize.as_ref())
         .await
         .map_err(FilerError::Offline)?;
     let session_id = chat::create_session(client, "bacon-filing")
@@ -393,7 +403,7 @@ async fn fallback_turn(
             client,
             session_id,
             json!({ "message": prompt }),
-            false,
+            crate::config::ModelUse::Organize,
             crate::approvals::ToolScope::Library,
             |_| {},
         )

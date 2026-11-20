@@ -8,10 +8,12 @@ export interface FilingConfig {
 }
 
 export interface Config {
+  schema: number;
   providers: ProviderProfile[];
+  /** The engine's app default: the provider of the Ask model. */
   active_provider_id: string | null;
   needs_default_provider: boolean;
-  /** Seconds a provider may stay silent before the next-ranked one is tried. */
+  /** Seconds a model may stay silent before its use's fallback is tried. */
   provider_timeout_secs: number;
   /** Minutes of vault inactivity before it locks itself (0 = only when asked). */
   vault_autolock_minutes: number;
@@ -21,7 +23,7 @@ export interface Config {
   ribbon_position: string;
   decision_model: DecisionModelSettings;
   citation_style: string;
-  /** The model and reasoning effort each interactive AI use starts from. */
+  /** The model, effort and optional fallback of each AI use. */
   ai_defaults: AiDefaults;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
@@ -33,21 +35,56 @@ export interface Config {
   filing: FilingConfig;
 }
 
-/** One AI use's starting card and effort. `provider_id: null` = the
-    first-ranked card; `effort: null` = that model's default level. */
-export interface UseDefault {
-  provider_id: string | null;
+/** One model at one provider. */
+export interface ModelRef {
+  provider_id: string;
+  model: string;
+}
+
+export interface FallbackChoice {
+  model: ModelRef;
+  /** null = the model's default level. */
   effort: string | null;
 }
+
+/** One AI use's model, effort and fallback. `model: null` = not chosen
+    (the use refuses to run); `effort: null` = that model's default level. */
+export interface UseDefault {
+  model: ModelRef | null;
+  effort: string | null;
+  fallback: FallbackChoice | null;
+}
+
+export type ModelUse = 'comments' | 'partner' | 'ask' | 'organize';
 
 export interface AiDefaults {
   comments: UseDefault;
   partner: UseDefault;
   /** Ask everything and folder chat. */
   ask: UseDefault;
+  /** Tagging, filing, titles and reading images: image-reading models only. */
+  organize: UseDefault;
 }
 
-/** A card's detected reasoning levels (`effort/mod.rs`, after Kitty). */
+/** A provider's model, described from OpenRouter's catalog
+    (`ai_models/mod.rs`). Lists arrive already ranked. */
+export interface ModelInfo {
+  provider_id: string;
+  provider_name: string;
+  provider_type: string;
+  model: string;
+  name: string;
+  enabled: boolean;
+  vision: boolean;
+  in_catalog: boolean;
+  created: number | null;
+  price_out_per_m: number | null;
+  /** '$' ≤ $3, '$$' ≤ $8, '$$$' above (per million output tokens). */
+  price_tier: '$' | '$$' | '$$$' | 'free' | null;
+  intelligence: number | null;
+}
+
+/** A model's detected reasoning levels (`effort/mod.rs`, after Kitty). */
 export interface CardEffort {
   /** Lowest first, Off (0 stars) first when offered; empty = no control. */
   options: { value: string; name: string; stars: number }[];
@@ -61,7 +98,12 @@ export interface ProviderProfile {
   name: string;
   provider_type: string;
   base_url: string;
+  /** Every model the provider listed. */
   models: string[];
+  /** Switched off: shown nowhere else in Bacon. */
+  disabled_models: string[];
+  /** Marked as reading images (for models the catalog does not know). */
+  vision_models: string[];
   is_trusted: boolean;
   temperature: number | null;
   top_p: number | null;
@@ -73,7 +115,6 @@ export interface ProviderProfile {
   context_length: number | null;
   parallel_slots: number | null;
   supports_tools: boolean | null;
-  supports_vision: boolean;
   created_at: string;
 }
 
@@ -81,7 +122,6 @@ export interface ProviderView extends ProviderProfile {
   network_tier: NetworkTier;
   requires_key: boolean;
   has_secret: boolean;
-  active: boolean;
 }
 
 export interface McpServer {
@@ -347,10 +387,10 @@ export interface CommentDone {
   citations: Citation[];
 }
 
-/** A partner chat's own model and effort; null = the app default. Both
-    revert with every new chat. */
+/** A partner chat's own model and effort; null = the Writing partner
+    choice in Settings → AI models. Both revert with every new chat. */
 export interface PartnerSettings {
-  provider_id: string | null;
+  model: ModelRef | null;
   effort: string | null;
 }
 

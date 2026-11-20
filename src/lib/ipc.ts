@@ -27,6 +27,8 @@ import type {
   ImportResult,
   IndexStatus,
   McpServer,
+  ModelInfo,
+  ModelRef,
   Note,
   NoteSummary,
   PartnerDone,
@@ -54,16 +56,22 @@ export const ipc = {
   listProviders: () => invoke<ProviderView[]>('list_providers'),
   upsertProvider: (profile: ProviderProfile, secret: string | null) =>
     invoke<ProviderView>('upsert_provider', { profile, secret }),
-  duplicateProvider: (id: string) => invoke<ProviderView>('duplicate_provider', { id }),
   deleteProvider: (id: string) => invoke<void>('delete_provider', { id }),
-  setDefaultProvider: (id: string) => invoke<void>('set_default_provider', { id }),
-  /** The new ranking, first tried first. Every card id, once. */
-  reorderProviders: (ids: string[]) => invoke<void>('reorder_providers', { ids }),
   testProviderConnection: (id: string) => invoke<string>('test_provider_connection', { id }),
   testProviderDraft: (profile: ProviderProfile, secret: string | null) =>
     invoke<string>('test_provider_draft', { profile, secret }),
-  discoverProviderModels: (baseUrl: string, providerId: string | null) =>
-    invoke<string[]>('discover_provider_models', { baseUrl, providerId }),
+  /** The models a provider lists; a key typed into the form wins. */
+  discoverProviderModels: (
+    providerType: string,
+    baseUrl: string,
+    providerId: string | null,
+    secret: string | null
+  ) => invoke<string[]>('discover_provider_models', { providerType, baseUrl, providerId, secret }),
+  /** A provider's models (switched off ones too), described and ranked. */
+  describeProviderModels: (profile: ProviderProfile) =>
+    invoke<ModelInfo[]>('describe_provider_models', { profile }),
+  /** Every switched-on model of every provider, ranked. */
+  listModels: () => invoke<ModelInfo[]>('list_models'),
 
   listMcpServers: () => invoke<McpServer[]>('list_mcp_servers'),
   addMcpServer: (spec: Record<string, unknown>) => invoke<string>('add_mcp_server', { spec }),
@@ -105,9 +113,11 @@ export const ipc = {
   updateNote: (id: string, title: string | null, bodyMd: string | null) =>
     invoke<Note>('update_note', { id, title, bodyMd }),
   deleteNote: (id: string) => invoke<void>('delete_note', { id }),
-  /** The reasoning levels a card's model offers (detected first if need be). */
-  cardEffortOptions: (cardId: string) => invoke<CardEffort>('card_effort_options', { cardId }),
-  redetectEffort: (cardId: string) => invoke<CardEffort>('redetect_effort', { cardId }),
+  /** The reasoning levels a model offers (detected first if need be). */
+  cardEffortOptions: (m: ModelRef) =>
+    invoke<CardEffort>('card_effort_options', { providerId: m.provider_id, model: m.model }),
+  redetectEffort: (m: ModelRef) =>
+    invoke<CardEffort>('redetect_effort', { providerId: m.provider_id, model: m.model }),
   /** Put back the library changes Ask everything made from one answer. */
   undoChanges: (batchId: string) => invoke<void>('undo_changes', { batchId }),
   /** A title made from an untitled note's opening heading/bold line. */
@@ -213,10 +223,10 @@ export const ipc = {
   writeWithPartner: (noteId: string, message: string | null, asNewNote = false) =>
     invoke<void>('write_with_partner', { noteId, message, asNewNote }),
   resetPartner: (noteId: string) => invoke<void>('reset_partner', { noteId }),
-  /** This partner chat's model (provider card) and effort; null = the default. */
+  /** This partner chat's model and effort; null = the default. */
   partnerSettings: (noteId: string) => invoke<PartnerSettings>('partner_settings', { noteId }),
-  setPartnerSettings: (noteId: string, providerId: string | null, effort: string | null) =>
-    invoke<void>('set_partner_settings', { noteId, providerId, effort }),
+  setPartnerSettings: (noteId: string, model: ModelRef | null, effort: string | null) =>
+    invoke<void>('set_partner_settings', { noteId, model, effort }),
 
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>

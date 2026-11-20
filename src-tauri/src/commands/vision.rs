@@ -38,20 +38,23 @@ fn original_file(source_id: &str) -> Result<std::path::PathBuf, String> {
     Err("The original file for this source is not available".to_string())
 }
 
+/// Reading images runs on the tagging and organizing model, which is always
+/// one that reads images.
 fn require_vision_provider(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let cfg = state.config.lock().unwrap();
-    // Any ranked provider that sees images will do: the turn goes to the first
-    // of those that answers.
     if cfg.providers.is_empty() {
         return Err(
-            "No provider is set; vision reading needs a vision-capable provider".to_string(),
+            "No provider is set; reading images needs one (Settings → Providers)".to_string(),
         );
     }
-    if cfg.providers.iter().any(|p| p.supports_vision) {
-        return Ok(());
+    match &cfg.ai_defaults.organize.model {
+        Some(m) if cfg.model_available(m) => Ok(()),
+        _ => Err(
+            "Choose a model for tagging and organizing (Settings → AI models); it reads images too"
+                .to_string(),
+        ),
     }
-    Err("None of your providers is marked as vision-capable. Enable “Supports vision” on a provider card first.".to_string())
 }
 
 /// Read the image-only pages of a PDF source with a vision provider, up to
@@ -131,7 +134,7 @@ pub async fn read_source_vision(
                  Output only the transcribed text, with no commentary or description.",
                 &[("image/png".to_string(), b64)],
             ),
-            true,
+            crate::config::ModelUse::Organize,
             crate::approvals::ToolScope::Library,
             |_| {},
         )
@@ -192,7 +195,7 @@ pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, Str
              for a screen reader. Output only the alt text, no quotes or preamble.",
             &[(mime.to_string(), base64_encode(&bytes))],
         ),
-        true,
+        crate::config::ModelUse::Organize,
         crate::approvals::ToolScope::Library,
         |_| {},
     )

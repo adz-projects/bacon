@@ -70,14 +70,21 @@ impl DecisionModelSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The provider cards, **in rank order**: the first is tried first, and when
-    /// it does not answer the next takes over, and so on. `active_provider_id`
-    /// is always the first (see `normalize_ranking`).
+    /// Settings layout version. Files written before providers held many
+    /// models read as 0 (a fresh config is [`CONFIG_SCHEMA`]); the startup
+    /// migration (`crate::models::migrate`) brings them up.
+    #[serde(default)]
+    pub schema: u32,
+    /// The providers (Settings → Providers), each with its models. Order is
+    /// only display order: which model a use runs on is `ai_defaults`.
     pub providers: Vec<ProviderProfile>,
+    /// The engine's app default (`PATCH /api/apps/me`): the provider of the
+    /// Ask model. Every Bacon turn pins its own model, so this only matters
+    /// to engine paths that pin nothing.
     pub active_provider_id: Option<String>,
     pub needs_default_provider: bool,
-    /// How long a provider may stay silent before the next one is tried, when
-    /// more than one is set up.
+    /// How long a model may stay silent before its use's fallback model is
+    /// tried (only when a fallback is set).
     pub provider_timeout_secs: u32,
     /// How the vault locks itself: minutes without use (0 = only when asked).
     pub vault_autolock_minutes: u32,
@@ -95,11 +102,10 @@ pub struct Config {
     pub decision_model: DecisionModelSettings,
     /// Bibliography style the Cite action formats in: `apa` | `mla` | `chicago`.
     pub citation_style: String,
-    /// The model (card) and reasoning effort each interactive AI use starts
-    /// from (Settings → AI models). Auto-filing and the other background work
-    /// keep to the ranked cards.
+    /// The model, reasoning effort and optional fallback model of each AI use
+    /// (Settings → AI models).
     pub ai_defaults: AiDefaults,
-    /// Detected reasoning ladders, by card + model (`crate::effort`).
+    /// Detected reasoning ladders, by provider + model (`crate::effort`).
     pub effort_caps: std::collections::BTreeMap<String, crate::effort::EffortCaps>,
     /// Before `ai_defaults`: the comment effort. Read once and moved over.
     #[serde(skip_serializing)]
@@ -127,6 +133,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            schema: CONFIG_SCHEMA,
             providers: Vec::new(),
             active_provider_id: None,
             needs_default_provider: true,
@@ -155,13 +162,47 @@ impl Default for Config {
 
 pub const DEFAULT_PROVIDER_TIMEOUT_SECS: u32 = 45;
 
-/// The card and effort one AI use starts from. `provider_id: None` = the
-/// first-ranked card; `effort: None` = the card's ladder default.
+/// The current settings layout (see `Config::schema`).
+pub const CONFIG_SCHEMA: u32 = 2;
+
+/// One model at one provider.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model: String,
+}
+
+impl ModelRef {
+    pub fn new(provider_id: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            model: model.into(),
+        }
+    }
+}
+
+/// A use's fallback: the model tried when the main one does not answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbackChoice {
+    pub model: ModelRef,
+    /// `None` = the model's ladder default.
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// The model and effort one AI use runs on, and what takes over when that
+/// model does not answer. `model: None` = not chosen yet (the use refuses to
+/// run and says where to choose); `effort: None` = the ladder default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UseDefault {
-    pub provider_id: Option<String>,
+    pub model: Option<ModelRef>,
     pub effort: Option<String>,
+    pub fallback: Option<FallbackChoice>,
+    /// Before providers held many models: the chosen card. Read once by the
+    /// migration.
+    #[serde(skip_serializing)]
+    pub provider_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +212,9 @@ pub struct AiDefaults {
     pub partner: UseDefault,
     /// Ask everything and folder chat.
     pub ask: UseDefault,
+    /// Tagging and organizing: filing, tagging, titles, and reading images
+    /// (vision). Only image-reading models may be chosen.
+    pub organize: UseDefault,
 }
 
 impl Default for AiDefaults {
@@ -178,19 +222,67 @@ impl Default for AiDefaults {
         Self {
             // Comments are quick exchanges: low effort unless changed.
             comments: UseDefault {
-                provider_id: None,
                 effort: Some("low".to_string()),
+                ..UseDefault::default()
             },
             partner: UseDefault::default(),
             ask: UseDefault::default(),
+            organize: UseDefault::default(),
         }
     }
 }
 
-impl UseDefault {
-    /// The effort to pin for a turn (`""` = the ladder's default).
-    pub fn effort_wanted(&self) -> String {
-        self.effort.clone().unwrap_or_default()
+impl AiDefaults {
+    pub fn get(&self, use_: ModelUse) -> &UseDefault {
+        match use_ {
+            ModelUse::Comments => &self.comments,
+            ModelUse::Partner => &self.partner,
+            ModelUse::Ask => &self.ask,
+            ModelUse::Organize => &self.organize,
+        }
+    }
+
+    pub fn get_mut(&mut self, use_: ModelUse) -> &mut UseDefault {
+        match use_ {
+            ModelUse::Comments => &mut self.comments,
+            ModelUse::Partner => &mut self.partner,
+            ModelUse::Ask => &mut self.ask,
+            ModelUse::Organize => &mut self.organize,
+        }
+    }
+
+    /// No use has a model yet (a fresh setup: the first provider fills them).
+    pub fn none_chosen(&self) -> bool {
+        ModelUse::ALL.iter().all(|u| self.get(*u).model.is_none())
+    }
+}
+
+/// The four things a model is chosen for (Settings → AI models).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelUse {
+    Comments,
+    Partner,
+    Ask,
+    Organize,
+}
+
+impl ModelUse {
+    pub const ALL: [ModelUse; 4] = [
+        ModelUse::Comments,
+        ModelUse::Partner,
+        ModelUse::Ask,
+        ModelUse::Organize,
+    ];
+
+    /// The card's name in Settings → AI models.
+    pub fn label(self) -> &'static str {
+        match self {
+            ModelUse::Comments => "Comments",
+            ModelUse::Partner => "Writing partner",
+            ModelUse::Ask => "Ask everything and folder chat",
+            ModelUse::Organize => "Tagging and organizing",
+        }
     }
 }
 
@@ -202,37 +294,51 @@ impl Config {
             let old = old.trim().to_string();
             self.ai_defaults.comments.effort = (!old.is_empty() && old != "default").then_some(old);
         }
-        // A default card that was deleted falls back to the ranking.
-        let ids: Vec<String> = self.providers.iter().map(|p| p.id.clone()).collect();
-        for use_ in [
-            &mut self.ai_defaults.comments,
-            &mut self.ai_defaults.partner,
-            &mut self.ai_defaults.ask,
-        ] {
-            if use_
-                .provider_id
+        self.drop_missing_models();
+    }
+
+    /// Whether `m` is a listed, switched-on model of an existing provider.
+    pub fn model_available(&self, m: &ModelRef) -> bool {
+        self.providers
+            .iter()
+            .any(|p| p.id == m.provider_id && p.is_enabled(&m.model))
+    }
+
+    /// A use whose model (or fallback) was removed or switched off forgets
+    /// it; it is never silently replaced with another.
+    pub fn drop_missing_models(&mut self) {
+        if self.schema < CONFIG_SCHEMA {
+            // The migration still has to read the old card choices.
+            return;
+        }
+        for use_ in ModelUse::ALL {
+            let d = self.ai_defaults.get(use_);
+            let keep_main = d.model.as_ref().map_or(true, |m| self.model_available(m));
+            let keep_fallback = d
+                .fallback
                 .as_ref()
-                .is_some_and(|id| !ids.contains(id))
-            {
-                use_.provider_id = None;
+                .map_or(true, |f| self.model_available(&f.model));
+            let d = self.ai_defaults.get_mut(use_);
+            if !keep_main {
+                d.model = None;
+            }
+            if !keep_fallback {
+                d.fallback = None;
             }
         }
     }
 
-    /// Keep the ranking and the default in step: the default provider is the
-    /// first-ranked one. A config from before ranking existed may have a
-    /// default further down the list; it moves to the top, so nothing changes
-    /// for anyone who has one provider or already used the first.
-    pub fn normalize_ranking(&mut self) {
-        let Some(id) = self.active_provider_id.clone() else {
-            return;
-        };
-        if let Some(at) = self.providers.iter().position(|p| p.id == id) {
-            if at > 0 {
-                let card = self.providers.remove(at);
-                self.providers.insert(0, card);
-            }
-        }
+    /// The engine's app default follows the Ask model's provider (else the
+    /// first provider).
+    pub fn refresh_app_default(&mut self) {
+        self.active_provider_id = self
+            .ai_defaults
+            .ask
+            .model
+            .as_ref()
+            .map(|m| m.provider_id.clone())
+            .or_else(|| self.providers.first().map(|p| p.id.clone()));
+        self.needs_default_provider = self.providers.is_empty();
     }
 
     /// The silence allowed before failing over to the next provider.
@@ -279,7 +385,6 @@ pub fn load_with_recovery() -> (Config, bool) {
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
             Ok(mut cfg) => {
-                cfg.normalize_ranking();
                 cfg.migrate_legacy();
                 (cfg, false)
             }

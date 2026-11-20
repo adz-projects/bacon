@@ -12,8 +12,10 @@ pub struct NotePartner {
     pub note_id: String,
     pub session_id: Option<String>,
     pub created_at: String,
-    /// The provider card chosen for this chat; `None` = the app default.
+    /// The provider and model chosen for this chat; `None` = the Writing
+    /// partner model from Settings → AI models.
     pub provider_id: Option<String>,
+    pub model: Option<String>,
     /// The reasoning effort chosen for this chat; `None` = the model's own.
     pub effort: Option<String>,
 }
@@ -22,6 +24,7 @@ type Row = (
     String,
     Option<String>,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -33,12 +36,13 @@ fn from_row(r: Row) -> NotePartner {
         created_at: r.2,
         provider_id: r.3,
         effort: r.4,
+        model: r.5,
     }
 }
 
 pub async fn get(pool: &SqlitePool, note_id: &str) -> Result<Option<NotePartner>, String> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT note_id, session_id, created_at, provider_id, effort
+        "SELECT note_id, session_id, created_at, provider_id, effort, model
          FROM note_partners WHERE note_id = ?",
     )
     .bind(note_id)
@@ -79,11 +83,12 @@ pub async fn set_session(pool: &SqlitePool, note_id: &str, session_id: &str) -> 
 }
 
 /// Choose this chat's model and effort (`None` = the default). Kept until
-/// the chat is reset, which deletes the row.
+/// the chat is reset, which deletes the row. A provider without a model (or
+/// the reverse) is no choice.
 pub async fn set_choice(
     pool: &SqlitePool,
     note_id: &str,
-    provider_id: Option<&str>,
+    model: Option<&crate::config::ModelRef>,
     effort: Option<&str>,
 ) -> Result<(), String> {
     ensure(pool, note_id).await?;
@@ -91,14 +96,48 @@ pub async fn set_choice(
         v.map(str::trim)
             .filter(|v| !v.is_empty() && *v != "default")
     }
-    sqlx::query("UPDATE note_partners SET provider_id = ?, effort = ? WHERE note_id = ?")
-        .bind(clean(provider_id))
-        .bind(clean(effort))
-        .bind(note_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let model = model.filter(|m| !m.provider_id.trim().is_empty() && !m.model.trim().is_empty());
+    sqlx::query(
+        "UPDATE note_partners SET provider_id = ?, model = ?, effort = ? WHERE note_id = ?",
+    )
+    .bind(model.map(|m| m.provider_id.as_str()))
+    .bind(model.map(|m| m.model.as_str()))
+    .bind(clean(effort))
+    .bind(note_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Settings migration: chats that chose an old one-model card now name the
+/// provider and model that card became.
+pub async fn remap_provider(
+    pool: &SqlitePool,
+    old_card: &str,
+    to: &crate::config::ModelRef,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE note_partners SET provider_id = ?, model = ?
+         WHERE provider_id = ? AND model IS NULL",
+    )
+    .bind(&to.provider_id)
+    .bind(&to.model)
+    .bind(old_card)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+impl NotePartner {
+    /// This chat's own model choice, when it made one.
+    pub fn chosen_model(&self) -> Option<crate::config::ModelRef> {
+        match (&self.provider_id, &self.model) {
+            (Some(p), Some(m)) => Some(crate::config::ModelRef::new(p, m)),
+            _ => None,
+        }
+    }
 }
 
 /// Drop the row, returning the engine session so the caller can delete it.
@@ -198,12 +237,13 @@ mod tests {
     async fn the_model_choice_is_kept_until_the_chat_is_reset() {
         let pool = test_pool().await;
         let note = notes::create_note(&pool, None, "A note").await.unwrap();
-        set_choice(&pool, &note.id, Some("prof_b"), Some("high"))
+        let chosen = crate::config::ModelRef::new("prof_b", "m");
+        set_choice(&pool, &note.id, Some(&chosen), Some("high"))
             .await
             .unwrap();
         set_session(&pool, &note.id, "s1").await.unwrap();
         let p = get(&pool, &note.id).await.unwrap().unwrap();
-        assert_eq!(p.provider_id.as_deref(), Some("prof_b"));
+        assert_eq!(p.chosen_model(), Some(chosen.clone()));
         assert_eq!(p.effort.as_deref(), Some("high"));
         // "Default" stores nothing.
         set_choice(&pool, &note.id, None, Some("default"))
@@ -212,12 +252,28 @@ mod tests {
         let p = get(&pool, &note.id).await.unwrap().unwrap();
         assert_eq!((p.provider_id, p.effort), (None, None));
         // A new chat reverts to the defaults.
-        set_choice(&pool, &note.id, Some("prof_b"), Some("low"))
+        set_choice(&pool, &note.id, Some(&chosen), Some("low"))
             .await
             .unwrap();
         delete(&pool, &note.id).await.unwrap();
         let p = ensure(&pool, &note.id).await.unwrap();
         assert_eq!((p.provider_id, p.effort), (None, None));
+    }
+
+    #[tokio::test]
+    async fn chats_on_an_old_card_move_to_its_provider_and_model() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "A note").await.unwrap();
+        ensure(&pool, &note.id).await.unwrap();
+        sqlx::query("UPDATE note_partners SET provider_id = 'old' WHERE note_id = ?")
+            .bind(&note.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let to = crate::config::ModelRef::new("prov", "model-x");
+        remap_provider(&pool, "old", &to).await.unwrap();
+        let p = get(&pool, &note.id).await.unwrap().unwrap();
+        assert_eq!(p.chosen_model(), Some(to));
     }
 
     #[tokio::test]

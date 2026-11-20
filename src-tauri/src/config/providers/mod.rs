@@ -15,8 +15,9 @@ pub use network::{is_hosted_endpoint, network_tier_for, NetworkTier};
 
 use serde::{Deserialize, Serialize};
 
-/// A named provider card. Mirrors Kitty's card shape minus the chat-client
-/// specifics (personas, effort ladders, delegate roles).
+/// A provider: one endpoint and key (OpenAI, Anthropic, OpenRouter, a local
+/// server…) and the models it offers. Which model each AI use runs on is
+/// chosen in `Config::ai_defaults`, never here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderProfile {
@@ -27,8 +28,15 @@ pub struct ProviderProfile {
     /// OpenAI-compatible dialect needs no type change here.
     pub provider_type: String,
     pub base_url: String,
-    /// Exactly one model per card.
+    /// Every model the provider listed when last fetched (Settings →
+    /// Providers → Fetch models).
     pub models: Vec<String>,
+    /// Models the user switched off: they appear nowhere else in Bacon. A
+    /// model fetched later starts switched on.
+    pub disabled_models: Vec<String>,
+    /// Models the user marked as reading images, for models OpenRouter's
+    /// catalog does not know (self-hosted). Catalog matches need no mark.
+    pub vision_models: Vec<String>,
     pub is_trusted: bool,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
@@ -41,10 +49,9 @@ pub struct ProviderProfile {
     pub parallel_slots: Option<u32>,
     /// User override for tool support; `None` = assume yes.
     pub supports_tools: Option<bool>,
-    /// User declaration that this provider's model accepts image content
-    /// (vision reading). The engine still decides at send time; this is the
-    /// UI hint that gates the vision-read affordance.
-    #[serde(default)]
+    /// Before providers held many models: the one-model card's vision flag.
+    /// Read once by the migration (`crate::models::migrate`).
+    #[serde(skip_serializing)]
     pub supports_vision: bool,
     pub created_at: String,
 }
@@ -57,6 +64,8 @@ impl Default for ProviderProfile {
             provider_type: "openai".to_string(),
             base_url: String::new(),
             models: Vec::new(),
+            disabled_models: Vec::new(),
+            vision_models: Vec::new(),
             is_trusted: false,
             temperature: None,
             top_p: None,
@@ -87,6 +96,18 @@ impl ProviderProfile {
     pub fn tools_supported(&self) -> bool {
         self.supports_tools.unwrap_or(true)
     }
+
+    /// Whether `model` is listed and switched on.
+    pub fn is_enabled(&self, model: &str) -> bool {
+        self.models.iter().any(|m| m == model) && !self.disabled_models.iter().any(|m| m == model)
+    }
+
+    /// The listed models that are switched on, in listed order.
+    pub fn enabled_models(&self) -> impl Iterator<Item = &String> {
+        self.models
+            .iter()
+            .filter(|m| !self.disabled_models.contains(m))
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +128,16 @@ mod tests {
         assert!(!p.requires_key());
         p.provider_type = "openrouter".into();
         assert!(p.requires_key());
+    }
+
+    #[test]
+    fn a_switched_off_model_is_not_enabled() {
+        let mut p = card("p");
+        p.models = vec!["a".into(), "b".into()];
+        p.disabled_models = vec!["b".into(), "gone".into()];
+        assert!(p.is_enabled("a"));
+        assert!(!p.is_enabled("b"));
+        assert!(!p.is_enabled("unlisted"));
+        assert_eq!(p.enabled_models().collect::<Vec<_>>(), ["a"]);
     }
 }

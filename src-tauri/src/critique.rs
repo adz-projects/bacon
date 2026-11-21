@@ -3,12 +3,15 @@
 //!
 //! Two turns, both explicit clicks: **Critique** asks for the brief (genre,
 //! reader, purpose, stage, preservation lock) with the playbook attached, and
-//! **Run critique** runs it. The run's reply has three parts: the working in
-//! a hidden `critique-notes` fence, the editorial memo (shown in the chat),
-//! and a `bacon-critique` JSON block that Bacon reads to mark the note — one
-//! comment thread per fix or nice-to-have, anchored on the quoted span, with
-//! each sketch as a labelled suggestion (Accept takes a version snapshot
-//! first, as every suggestion does). The model never changes the note.
+//! **Run critique** runs it. The run's reply has two parts: the editorial
+//! memo (shown in the chat) and a `bacon-critique` JSON block that Bacon reads
+//! to mark the note — one comment thread per fix or nice-to-have, anchored on
+//! the quoted span, with each sketch as a labelled suggestion (Accept takes a
+//! version snapshot first, as every suggestion does). The model never changes
+//! the note. The working (map, lenses, triage) is not written out: it doubled
+//! the reply, and a thinking model does it while thinking anyway. A model
+//! that writes it regardless puts it in a `critique-notes` fence, which is
+//! hidden.
 //!
 //! Bacon has no specialists, so the editor always works alone
 //! (`Delegation::Solo`) with the guides inlined.
@@ -21,7 +24,8 @@ use crate::db::{comments, notes};
 
 /// The fence the run's machine-readable findings come in.
 pub const FENCE: &str = "bacon-critique";
-/// The fence the run's working (map, lenses, triage) goes in; never shown.
+/// The fence a run's working (map, lenses, triage) goes in when a model
+/// writes it out after all; never shown, never saved with the memo.
 pub const NOTES_FENCE: &str = "critique-notes";
 
 /// How the playbook names the draft: it is the note in the prompt.
@@ -35,11 +39,10 @@ pub const RUN_RULES: &str = "\
 The draft is the user's note, in <note>. You cannot write files, and you never change the note: \
 Bacon marks your findings in it as comments, and the user decides what to take.
 
-Your reply to Run critique has three parts, in this order:
-1. Your working - the map, each lens's findings, the triage - inside ONE fenced code block \
-labelled `critique-notes`. The user does not see it; keep it terse.
-2. The memo, as ordinary markdown (not inside a code block), in the shape above.
-3. ONE fenced code block labelled `bacon-critique` holding only JSON of this shape:
+Do the working - the map, each lens, the triage - in your head: do NOT write it out. Your reply \
+to Run critique has exactly two parts, in this order:
+1. The memo, as ordinary markdown (not inside a code block), in the shape above.
+2. ONE fenced code block labelled `bacon-critique` holding only JSON of this shape:
 {\"findings\": [{\"bucket\": \"fix\", \"title\": \"...\", \"type\": \"MECHANICAL_REWRITE\", \
 \"quote\": \"...\", \"issue\": \"...\", \"sketches\": [{\"label\": \"Structural - ...\", \"text\": \"...\"}]}]}
 One entry for each high-priority fix (bucket \"fix\", in the memo's order) and each nice-to-have \
@@ -401,7 +404,11 @@ mod tests {
         assert!(!text.contains("call_specialist"));
         assert!(text.contains("<guide file=\"memo.md\">"));
         assert!(text.contains("labelled `bacon-critique`"));
-        assert!(text.contains("labelled `critique-notes`"));
+        // The working stays in the model's head: only the memo and the block
+        // are written, which keeps a long critique inside a reply's cap.
+        assert!(text.contains("do NOT write it out"));
+        assert!(text.contains("exactly two parts"));
+        assert!(!text.contains("labelled `critique-notes`"));
         // Nothing to save to: no outputs folder.
         assert!(!text.contains("outputs/"));
     }

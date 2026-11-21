@@ -45,14 +45,19 @@ fn row_model(cfg: &crate::config::Config, profile: &ProviderProfile) -> Option<S
         .or_else(|| profile.enabled_models().next().cloned())
 }
 
+/// A provider row's model, whether it reads images, its Anthropic thinking
+/// mode and its context window.
+type RowInfo = (Option<String>, bool, Option<String>, Option<u32>);
+
 pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
     let catalog = crate::ai_models::cached_catalog(app);
     let (profiles, default, row_info) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
         // Per provider: its row model, whether any switched-on model reads
-        // images, and (Anthropic) the row model's thinking mode.
-        let info: Vec<(Option<String>, bool, Option<String>)> = cfg
+        // images, (Anthropic) the row model's thinking mode, and the row
+        // model's context window (set or discovered).
+        let info: Vec<RowInfo> = cfg
             .providers
             .iter()
             .map(|p| {
@@ -63,7 +68,10 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
                 let thinking = model
                     .as_deref()
                     .and_then(|m| crate::effort::anthropic_thinking_for(&cfg, p, m));
-                (model, vision, thinking)
+                let window = model
+                    .as_deref()
+                    .and_then(|m| crate::context_window::window_for(&cfg, p, m));
+                (model, vision, thinking, window)
             })
             .collect();
         let default = AppDefault {
@@ -84,7 +92,7 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
     let keys =
         futures_util::future::join_all(profiles.iter().map(|p| get_secret_checked(&p.id))).await;
     let mut cards = Vec::with_capacity(profiles.len());
-    for (rank, ((profile, key), (model, vision, thinking))) in
+    for (rank, ((profile, key), (model, vision, thinking, window))) in
         profiles.iter().zip(keys).zip(row_info).enumerate()
     {
         let mut card = match key {
@@ -100,13 +108,18 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
         // order, lower preferred.
         card.priority = rank as i64 + 1;
         card.config["anthropic_thinking"] = json!(thinking);
+        // The user's Context length, else the discovered window: the engine
+        // sizes compaction and a self-hosted model's reply cap from it.
+        card.config["context_length"] = json!(window);
         cards.push(card);
     }
     let client = ensure_client(app)?;
     super::failover::forget_effort_rejections();
     let result = sync_cards(&client, &cards, &default).await;
-    // A newly chosen model gets its reasoning levels looked up.
+    // A newly chosen model gets its reasoning levels and its context window
+    // looked up.
     crate::effort::spawn_detect_missing(app);
+    crate::context_window::spawn_detect_missing(app);
     result
 }
 

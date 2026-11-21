@@ -8,6 +8,7 @@ mod bigtiny;
 mod commands;
 mod config;
 mod context_menu;
+mod context_window;
 mod critique;
 mod db;
 mod decider;

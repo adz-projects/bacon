@@ -107,6 +107,9 @@ pub struct Config {
     pub ai_defaults: AiDefaults,
     /// Detected reasoning ladders, by provider + model (`crate::effort`).
     pub effort_caps: std::collections::BTreeMap<String, crate::effort::EffortCaps>,
+    /// Discovered context windows (tokens), by provider + model
+    /// (`crate::context_window`). A provider's own Context length wins.
+    pub context_windows: std::collections::BTreeMap<String, u32>,
     /// Before `ai_defaults`: the comment effort. Read once and moved over.
     #[serde(skip_serializing)]
     pub comment_effort: Option<String>,
@@ -147,6 +150,7 @@ impl Default for Config {
             citation_style: "apa".to_string(),
             ai_defaults: AiDefaults::default(),
             effort_caps: std::collections::BTreeMap::new(),
+            context_windows: std::collections::BTreeMap::new(),
             comment_effort: None,
             bigtiny_command: None,
             bigtiny_args: None,

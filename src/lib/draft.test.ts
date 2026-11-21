@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitDrafts } from './draft';
+import { critiqueFindingCount, splitDrafts, streamingProse } from './draft';
 
 describe('splitDrafts', () => {
   it('returns plain prose as one segment', () => {
@@ -78,5 +78,30 @@ describe('new-note blocks', () => {
   it('are their own kind, apart from drafts written into the note', () => {
     const segs = splitDrafts('Here.\n```newnote\n# Plan\nBody\n```\nDone.');
     expect(segs.map((s) => s.kind)).toEqual(['prose', 'newnote', 'prose']);
+  });
+});
+
+describe('a critique run', () => {
+  const run =
+    '```critique-notes\nP1 | map\n```\n# Editorial memo: Essay\n\nStrong.\n\n' +
+    '```bacon-critique\n{"findings":[{"bucket":"fix"},{"bucket":"nice"}]}\n```\n';
+
+  it('splits into hidden working, the memo, and the findings', () => {
+    const segs = splitDrafts(run);
+    expect(segs.map((s) => s.kind)).toEqual(['notes', 'prose', 'critique']);
+    expect(segs[1].text).toContain('# Editorial memo: Essay');
+    expect(critiqueFindingCount(segs[2].text)).toBe(2);
+    expect(critiqueFindingCount('[{"a":1}]')).toBe(1);
+    expect(critiqueFindingCount('{oops')).toBe(0);
+  });
+
+  it('streams as prose only: working, findings and half-written fences hidden', () => {
+    expect(streamingProse('```critique-notes\nP1 | map, still')).toBe('');
+    expect(streamingProse(run)).toBe('# Editorial memo: Essay\n\nStrong.\n\n');
+    expect(streamingProse('Memo text.\n```bacon-crit')).toBe('Memo text.\n');
+    expect(streamingProse('Memo.\n```bacon-critique\n{"findings":')).toBe('Memo.\n');
+    // A draft still streaming is hidden too, as before.
+    expect(streamingProse('Plan.\n```draft\n# Title')).toBe('Plan.\n');
+    expect(streamingProse('Plain prose.')).toBe('Plain prose.');
   });
 });

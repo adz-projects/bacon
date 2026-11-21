@@ -401,6 +401,12 @@ export default function ThreadPanel({
             </button>
           </span>
         </div>
+        {thread.finding && (
+          // What the critique found here: the thread's first card.
+          <div className="thread-msg assistant critique-finding">
+            <AnswerText text={thread.finding} citations={[]} onCite={() => {}} />
+          </div>
+        )}
         {(histories[thread.id] ?? []).map((m, i, all) =>
           m.role === 'assistant' ? (
             <CollapsibleReply
@@ -434,10 +440,18 @@ export default function ThreadPanel({
             .filter((s) => s.status === 'pending')
             .map((s) => (
               <div key={s.id} className="suggestion-card">
-                <div className="card-sub">Proposed edit</div>
+                <div className="card-sub">{s.label ?? 'Proposed edit'}</div>
                 <pre className="suggestion-preview">{s.replacement}</pre>
                 <div className="form-actions" style={{ marginTop: '0.4rem' }}>
-                  <button className="primary-btn" onClick={() => void accept(s.id)}>
+                  <button
+                    className="primary-btn"
+                    onClick={() => void accept(s.id)}
+                    title={
+                      s.label
+                        ? 'Put this sketch into the note in place of the passage; the previous text is kept in History and any other sketch is set aside'
+                        : undefined
+                    }
+                  >
                     Accept
                   </button>
                   <button className="ghost-btn" onClick={() => void reject(s.id)}>
@@ -535,6 +549,7 @@ export default function ThreadPanel({
             focusTick={partnerFocusTick}
             onBeforeSend={onBeforeSend}
             onChanged={onChanged}
+            onShowComments={() => onTabChange('comments')}
           />
         )}
       </>

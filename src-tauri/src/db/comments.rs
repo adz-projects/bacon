@@ -19,6 +19,9 @@ pub struct CommentThread {
     pub anchor_quote: String,
     pub session_id: Option<String>,
     pub status: String, // open | detached | resolved
+    /// Set when a partner critique opened the thread: what it found here
+    /// (markdown). `None` for the user's own comments.
+    pub finding: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,7 +32,21 @@ pub struct Suggestion {
     pub range_end: i64,
     pub replacement: String,
     pub status: String, // pending | accepted | rejected
+    /// A critique sketch's label ("Structural - ..."); `None` = a proposed edit.
+    pub label: Option<String>,
 }
+
+type ThreadRow = (
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+);
+type SuggestionRow = (String, String, i64, i64, String, String, Option<String>);
 
 pub async fn create_thread(
     pool: &SqlitePool,
@@ -37,6 +54,19 @@ pub async fn create_thread(
     start: i64,
     end: i64,
     quote: &str,
+) -> Result<CommentThread, String> {
+    create_thread_with(pool, note_id, start, end, quote, None).await
+}
+
+/// A thread a partner critique opens: `finding` is what it said about the
+/// passage, shown as the thread's first card.
+pub async fn create_thread_with(
+    pool: &SqlitePool,
+    note_id: &str,
+    start: i64,
+    end: i64,
+    quote: &str,
+    finding: Option<&str>,
 ) -> Result<CommentThread, String> {
     if quote.is_empty() || start < 0 || end <= start {
         return Err("Select some text to comment on".to_string());
@@ -52,16 +82,18 @@ pub async fn create_thread(
         anchor_quote: quote.to_string(),
         session_id: None,
         status: "open".to_string(),
+        finding: finding.map(str::to_string),
     };
     sqlx::query(
-        "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status)
-         VALUES (?, ?, ?, ?, ?, NULL, 'open')",
+        "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding)
+         VALUES (?, ?, ?, ?, ?, NULL, 'open', ?)",
     )
     .bind(&thread.id)
     .bind(&thread.note_id)
     .bind(thread.anchor_start)
     .bind(thread.anchor_end)
     .bind(&thread.anchor_quote)
+    .bind(&thread.finding)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -69,8 +101,8 @@ pub async fn create_thread(
 }
 
 pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<CommentThread>, String> {
-    let rows = sqlx::query_as::<_, (String, String, i64, i64, String, Option<String>, String)>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status
+    let rows = sqlx::query_as::<_, ThreadRow>(
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding
          FROM comment_threads WHERE note_id = ? ORDER BY anchor_start",
     )
     .bind(note_id)
@@ -87,13 +119,14 @@ pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<Commen
             anchor_quote: r.4,
             session_id: r.5,
             status: r.6,
+            finding: r.7,
         })
         .collect())
 }
 
 pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, String> {
-    let row = sqlx::query_as::<_, (String, String, i64, i64, String, Option<String>, String)>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status
+    let row = sqlx::query_as::<_, ThreadRow>(
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding
          FROM comment_threads WHERE id = ?",
     )
     .bind(id)
@@ -108,6 +141,7 @@ pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, St
         anchor_quote: r.4,
         session_id: r.5,
         status: r.6,
+        finding: r.7,
     })
     .ok_or_else(|| "That thread does not exist".to_string())
 }
@@ -130,8 +164,8 @@ pub async fn suggestions_for(
     pool: &SqlitePool,
     thread_id: &str,
 ) -> Result<Vec<Suggestion>, String> {
-    let rows = sqlx::query_as::<_, (String, String, i64, i64, String, String)>(
-        "SELECT id, thread_id, range_start, range_end, replacement, status
+    let rows = sqlx::query_as::<_, SuggestionRow>(
+        "SELECT id, thread_id, range_start, range_end, replacement, status, label
          FROM suggestions WHERE thread_id = ? ORDER BY rowid",
     )
     .bind(thread_id)
@@ -147,6 +181,7 @@ pub async fn suggestions_for(
             range_end: r.3,
             replacement: r.4,
             status: r.5,
+            label: r.6,
         })
         .collect())
 }
@@ -157,8 +192,8 @@ pub async fn suggestions_for_note(
     pool: &SqlitePool,
     note_id: &str,
 ) -> Result<std::collections::HashMap<String, Vec<Suggestion>>, String> {
-    let rows = sqlx::query_as::<_, (String, String, i64, i64, String, String)>(
-        "SELECT s.id, s.thread_id, s.range_start, s.range_end, s.replacement, s.status
+    let rows = sqlx::query_as::<_, SuggestionRow>(
+        "SELECT s.id, s.thread_id, s.range_start, s.range_end, s.replacement, s.status, s.label
          FROM suggestions s JOIN comment_threads t ON t.id = s.thread_id
          WHERE t.note_id = ? ORDER BY s.rowid",
     )
@@ -176,6 +211,7 @@ pub async fn suggestions_for_note(
             range_end: r.3,
             replacement: r.4,
             status: r.5,
+            label: r.6,
         });
     }
     Ok(out)
@@ -188,6 +224,18 @@ pub async fn add_suggestion(
     end: i64,
     replacement: &str,
 ) -> Result<Suggestion, String> {
+    add_labelled_suggestion(pool, thread_id, start, end, replacement, None).await
+}
+
+/// A suggestion with a label (a critique's sketch).
+pub async fn add_labelled_suggestion(
+    pool: &SqlitePool,
+    thread_id: &str,
+    start: i64,
+    end: i64,
+    replacement: &str,
+    label: Option<&str>,
+) -> Result<Suggestion, String> {
     let suggestion = Suggestion {
         id: new_id("sugg"),
         thread_id: thread_id.to_string(),
@@ -195,16 +243,18 @@ pub async fn add_suggestion(
         range_end: end,
         replacement: replacement.to_string(),
         status: "pending".to_string(),
+        label: label.map(str::to_string),
     };
     sqlx::query(
-        "INSERT INTO suggestions (id, thread_id, range_start, range_end, replacement, status)
-         VALUES (?, ?, ?, ?, ?, 'pending')",
+        "INSERT INTO suggestions (id, thread_id, range_start, range_end, replacement, status, label)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)",
     )
     .bind(&suggestion.id)
     .bind(&suggestion.thread_id)
     .bind(suggestion.range_start)
     .bind(suggestion.range_end)
     .bind(&suggestion.replacement)
+    .bind(&suggestion.label)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -212,8 +262,8 @@ pub async fn add_suggestion(
 }
 
 pub async fn get_suggestion(pool: &SqlitePool, id: &str) -> Result<Suggestion, String> {
-    let row = sqlx::query_as::<_, (String, String, i64, i64, String, String)>(
-        "SELECT id, thread_id, range_start, range_end, replacement, status FROM suggestions WHERE id = ?",
+    let row = sqlx::query_as::<_, SuggestionRow>(
+        "SELECT id, thread_id, range_start, range_end, replacement, status, label FROM suggestions WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -226,6 +276,7 @@ pub async fn get_suggestion(pool: &SqlitePool, id: &str) -> Result<Suggestion, S
         range_end: r.3,
         replacement: r.4,
         status: r.5,
+        label: r.6,
     })
     .ok_or_else(|| "That suggestion does not exist".to_string())
 }
@@ -348,6 +399,24 @@ pub async fn reopen_thread(pool: &SqlitePool, id: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Before a new critique marks the note: resolve (archive, never delete) the
+/// previous critique's threads the user has not taken up - no reply, no
+/// accepted sketch. Returns how many were put away.
+pub async fn retire_critique_threads(pool: &SqlitePool, note_id: &str) -> Result<u64, String> {
+    let done = sqlx::query(
+        "UPDATE comment_threads SET status = 'resolved'
+         WHERE note_id = ? AND finding IS NOT NULL AND status != 'resolved'
+           AND session_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM suggestions s
+                           WHERE s.thread_id = comment_threads.id AND s.status = 'accepted')",
+    )
+    .bind(note_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(done.rows_affected())
 }
 
 /// Delete a comment and its proposed edits (they cascade). Returns the engine

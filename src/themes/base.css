@@ -2604,6 +2604,25 @@ kbd {
   font-size: 0.8rem;
 }
 
+/* Under a critique's memo: where the findings went, and the memo's actions. */
+.partner-critique-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+/* A thread a critique opened: its finding is the first card. */
+.thread-msg.critique-finding {
+  border-left: 2px solid var(--accent);
+}
+
+/* Send, Revise, Save as new note and Critique share a narrow pane. */
+.partner-input .form-actions {
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
 /* Compact buttons in the comment and partner panes: the room is for the
    work. 4px smaller than the body text, 5px above and below. */
 .thread-panel :is(.primary-btn, .ghost-btn, .danger-btn) {

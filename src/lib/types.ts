@@ -306,6 +306,9 @@ export interface CommentThread {
   anchor_quote: string;
   session_id: string | null;
   status: 'open' | 'detached' | 'resolved';
+  /** Set when a partner critique opened the thread: what it found here
+      (markdown), shown as the thread's first card. */
+  finding: string | null;
 }
 
 export interface Suggestion {
@@ -315,6 +318,8 @@ export interface Suggestion {
   range_end: number;
   replacement: string;
   status: 'pending' | 'accepted' | 'rejected';
+  /** A critique sketch's label ("Structural - …"); null = a proposed edit. */
+  label: string | null;
 }
 
 /** The user's note on a passage of an imported source (never sent to a model). */
@@ -392,6 +397,18 @@ export interface CommentDone {
 export interface PartnerSettings {
   model: ModelRef | null;
   effort: string | null;
+  /** A critique brief waits for Run critique. */
+  critique_brief: boolean;
+}
+
+/** What a critique run marked in the note. */
+export interface CritiqueMarked {
+  /** Findings anchored as comment threads. */
+  marked: number;
+  /** Titles of findings whose passage could not be found in the note. */
+  missed: string[];
+  /** Earlier critique threads put away (resolved) to make room. */
+  retired: number;
 }
 
 export interface PartnerDone {
@@ -403,6 +420,8 @@ export interface PartnerDone {
   note: Note | null;
   /** Set when "Save as new note" made a note from the draft. */
   new_note: Note | null;
+  /** Set when a critique run marked the note. */
+  critique: CritiqueMarked | null;
 }
 
 /** A comment's live position as the editor sees it (UTF-8 byte offsets). */

@@ -44,6 +44,10 @@ bigtiny2-protocol = { path = "../../Kitty/BigTinyV2/protocol" }
 # extraction. Linked directly (no MCP machinery); changes to it are made in
 # the Kitty repo and must be additive.
 kitty-doc = { path = "../../Kitty/plugins/kitty-doc" }
+# The writing critique behind Kitty's /critique (genre packs, options, the
+# editor's playbook): Bacon's partner pane runs it from its Critique button.
+# Pure text, no dependencies; changes are made in the Kitty repo, additively.
+kitty-critique = { path = "../../Kitty/plugins/kitty-critique" }
 # Web-page import: HTML parsing for the article extractor (same crate and
 # version kitty-web uses).
 scraper = "0.24"

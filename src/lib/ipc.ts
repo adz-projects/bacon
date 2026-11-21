@@ -227,6 +227,13 @@ export const ipc = {
       separate new note and leave this one as it is. */
   writeWithPartner: (noteId: string, message: string | null, asNewNote = false) =>
     invoke<void>('write_with_partner', { noteId, message, asNewNote }),
+  /** Critique (`run` false: the brief) or Run critique (`run` true: the memo,
+      with the findings marked in the note as comment threads). */
+  critiqueWithPartner: (noteId: string, message: string | null, run: boolean) =>
+    invoke<void>('critique_with_partner', { noteId, message, run }),
+  /** A critique's memo as a note of its own beside this one. */
+  saveCritiqueMemo: (noteId: string, text: string) =>
+    invoke<Note>('save_critique_memo', { noteId, text }),
   resetPartner: (noteId: string) => invoke<void>('reset_partner', { noteId }),
   /** This partner chat's model and effort; null = the default. */
   partnerSettings: (noteId: string) => invoke<PartnerSettings>('partner_settings', { noteId }),

@@ -31,11 +31,20 @@ const NEW_NOTE_MESSAGE: &str = "Write this up as a new note.";
 /// so history can tell the two apart.
 const NEW_NOTE_FENCE: &str = "newnote";
 
+/// What a Critique / Run critique click says when nothing was typed.
+const CRITIQUE_MESSAGE: &str = "Critique this note.";
+const RUN_CRITIQUE_MESSAGE: &str = "Run the critique.";
+
 /// Whether a user message is one of the default button messages (not words
 /// the user typed).
 fn is_button_message(m: &str) -> bool {
     let m = m.trim();
-    m == WRITE_MESSAGE || m == REVISE_MESSAGE || m == NEW_NOTE_MESSAGE || is_block_reminder(m)
+    m == WRITE_MESSAGE
+        || m == REVISE_MESSAGE
+        || m == NEW_NOTE_MESSAGE
+        || m == CRITIQUE_MESSAGE
+        || m == RUN_CRITIQUE_MESSAGE
+        || is_block_reminder(m)
 }
 
 /// What a partner turn is for.
@@ -49,6 +58,22 @@ enum Turn {
     Revise,
     /// Write the piece as a new, separate note; this note stays as it is.
     WriteNew,
+    /// Critique: propose the brief (the playbook rides on this turn).
+    CritiqueBrief,
+    /// Run critique: the memo in the chat, the findings marked in the note.
+    CritiqueRun,
+}
+
+impl Turn {
+    /// A turn that writes note text (Write / Revise / Save as new note).
+    fn writes(self) -> bool {
+        matches!(self, Turn::Write | Turn::Revise | Turn::WriteNew)
+    }
+
+    /// A turn whose reply must carry a fenced block Bacon reads.
+    fn needs_block(self) -> bool {
+        self.writes() || self == Turn::CritiqueRun
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +85,21 @@ pub struct PartnerReply {
     pub note: Option<notes::Note>,
     /// Some when "Save as new note" made a note from the draft.
     pub new_note: Option<notes::Note>,
+    /// Some when a critique run marked the note.
+    pub critique: Option<crate::critique::Marked>,
+}
+
+impl PartnerReply {
+    fn failed(error: String) -> Self {
+        PartnerReply {
+            text: String::new(),
+            error: Some(error),
+            citations: Vec::new(),
+            note: None,
+            new_note: None,
+            critique: None,
+        }
+    }
 }
 
 #[tauri::command]
@@ -84,7 +124,9 @@ pub async fn partner_history(
 
 fn is_block_reminder(text: &str) -> bool {
     let t = text.trim();
-    t == block_reminder(Turn::WriteNew) || t == block_reminder(Turn::Revise)
+    t == block_reminder(Turn::WriteNew)
+        || t == block_reminder(Turn::Revise)
+        || t == block_reminder(Turn::CritiqueRun)
 }
 
 /// Send a partner message. Returns immediately; the reply streams on
@@ -141,8 +183,76 @@ fn default_message(turn: Turn) -> &'static str {
     match turn {
         Turn::Revise => REVISE_MESSAGE,
         Turn::WriteNew => NEW_NOTE_MESSAGE,
+        Turn::CritiqueBrief => CRITIQUE_MESSAGE,
+        Turn::CritiqueRun => RUN_CRITIQUE_MESSAGE,
         _ => WRITE_MESSAGE,
     }
+}
+
+/// Critique (`run` false): the partner reads the note and proposes the brief.
+/// Run critique (`run` true, once a brief is waiting): the memo comes back in
+/// the chat and its findings are marked in the note as comment threads, each
+/// sketch a suggestion. What was typed goes with the click: options such as
+/// `memo polish factcheck` before a brief, corrections to it before a run.
+#[tauri::command]
+pub async fn critique_with_partner(
+    app: AppHandle,
+    note_id: String,
+    message: Option<String>,
+    run: bool,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    refuse_in_vault(&pool, &note_id).await?;
+    let note = notes::get(&pool, &note_id).await?;
+    if note.body_md.trim().is_empty() {
+        return Err("The note is empty - write something to critique first".to_string());
+    }
+    let turn = if run {
+        let waiting = partners::get(&pool, &note_id)
+            .await?
+            .is_some_and(|p| p.critique_brief);
+        if !waiting {
+            return Err("Ask for a critique first: the brief comes before the run".to_string());
+        }
+        Turn::CritiqueRun
+    } else {
+        Turn::CritiqueBrief
+    };
+    crate::bigtiny::client::ensure_client(&app)?;
+    let message = message
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| default_message(turn).to_string());
+    tauri::async_runtime::spawn(async move {
+        run_partner_turn(&app, &note_id, &message, turn).await;
+    });
+    Ok(())
+}
+
+/// "Save memo as note": a critique's memo as a note beside this one, titled
+/// after it, without the working, the findings block or citation markers.
+#[tauri::command]
+pub async fn save_critique_memo(
+    app: AppHandle,
+    note_id: String,
+    text: String,
+) -> Result<notes::Note, String> {
+    let pool = pool(&app)?;
+    refuse_in_vault(&pool, &note_id).await?;
+    let note = notes::get(&pool, &note_id).await?;
+    let memo = crate::critique::memo_text(&text);
+    if memo.is_empty() {
+        return Err("There is no memo in that reply to save".to_string());
+    }
+    let (_, body) = split_title(&memo);
+    let name = if note.title.trim().is_empty() {
+        "Untitled"
+    } else {
+        note.title.trim()
+    };
+    let made = save_as_new_note(&pool, &note, &format!("# Critique - {name}\n\n{body}")).await?;
+    reindex_in_background(&app, &made.id);
+    Ok(made)
 }
 
 /// The model and effort chosen for this note's partner chat; `None` = the
@@ -152,6 +262,8 @@ fn default_message(turn: Turn) -> &'static str {
 pub struct PartnerSettings {
     pub model: Option<crate::config::ModelRef>,
     pub effort: Option<String>,
+    /// A critique brief waits for Run critique.
+    pub critique_brief: bool,
 }
 
 #[tauri::command]
@@ -159,6 +271,7 @@ pub async fn partner_settings(app: AppHandle, note_id: String) -> Result<Partner
     let partner = partners::get(&pool(&app)?, &note_id).await?;
     Ok(PartnerSettings {
         model: partner.as_ref().and_then(|p| p.chosen_model()),
+        critique_brief: partner.as_ref().is_some_and(|p| p.critique_brief),
         effort: partner.and_then(|p| p.effort),
     })
 }
@@ -206,18 +319,10 @@ async fn refuse_in_vault(pool: &sqlx::SqlitePool, note_id: &str) -> Result<(), S
 }
 
 async fn run_partner_turn(app: &AppHandle, note_id: &str, message: &str, turn: Turn) {
-    match partner_turn(app, note_id, message, turn).await {
-        Ok(reply) => emit_done(
-            app,
-            note_id,
-            &reply.text,
-            reply.error,
-            reply.citations,
-            reply.note,
-            reply.new_note,
-        ),
-        Err(e) => emit_done(app, note_id, "", Some(e), Vec::new(), None, None),
-    }
+    let reply = partner_turn(app, note_id, message, turn)
+        .await
+        .unwrap_or_else(PartnerReply::failed);
+    emit_done(app, note_id, &reply);
 }
 
 async fn partner_turn(
@@ -226,7 +331,8 @@ async fn partner_turn(
     message: &str,
     turn: Turn,
 ) -> Result<PartnerReply, String> {
-    let writes = turn != Turn::Chat;
+    let writes = turn.writes();
+    let critiquing = matches!(turn, Turn::CritiqueBrief | Turn::CritiqueRun);
     let pool = pool(app)?;
     refuse_in_vault(&pool, note_id).await?;
     let note = notes::get(&pool, note_id).await?;
@@ -247,7 +353,12 @@ async fn partner_turn(
     // note-only prompt. A bare Write/Revise click retrieves with the last
     // thing the user actually said (keeping long messages usable as a cue).
     let typed = !is_button_message(message);
-    let (query, follow_up) = if writes && !typed {
+    let (query, follow_up) = if critiquing && !typed {
+        // A bare Critique click: the note itself is the cue (for fact-checks
+        // against the user's own sources).
+        let opening: String = note.body_md.chars().take(300).collect();
+        (format!("{}\n{opening}", note.title), None)
+    } else if writes && !typed {
         let cue = revision_cue(&client, &session_id).await;
         (cue.unwrap_or_else(|| note.title.clone()), None)
     } else {
@@ -267,6 +378,9 @@ async fn partner_turn(
     let prompt = crate::grants::annotate(
         match turn {
             Turn::Chat => partner_prompt(&note.title, &note.body_md, &context, message),
+            Turn::CritiqueBrief | Turn::CritiqueRun => {
+                partner_critique_prompt(turn, &note.title, &note.body_md, &context, message)
+            }
             _ => partner_write_prompt(turn, &note.title, &note.body_md, &context, message),
         },
         &named,
@@ -299,10 +413,11 @@ async fn partner_turn(
             .unwrap_or_else(|| "No provider answered".to_string()));
     }
 
-    // A write whose reply came back without the block holding the text
-    // (models sometimes answer in prose, or say they cannot make notes) is
-    // asked once more, for the block alone; its answer joins the reply.
-    if writes && outcome.error.is_none() && write_block(turn, &outcome.text).is_none() {
+    // A write (or a critique run) whose reply came back without the block
+    // Bacon reads (models sometimes answer in prose, or say they cannot make
+    // notes) is asked once more, for the block alone; its answer joins the
+    // reply.
+    if turn.needs_block() && outcome.error.is_none() && write_block(turn, &outcome.text).is_none() {
         let app3 = app.clone();
         let nid3 = note_id.to_string();
         let retry = failover::send_turn_choosing(
@@ -325,13 +440,18 @@ async fn partner_turn(
         }
     }
 
-    // A write may cite passages from earlier turns (they are in the
-    // session's history), so its citations are not restricted to this turn's.
+    // A write or a critique run may cite passages from earlier turns (they
+    // are in the session's history), so its citations are not restricted to
+    // this turn's.
     let citations = if outcome.error.is_none() {
         library::resolve_citations(
             &pool,
             &outcome.text,
-            if writes { None } else { Some(&allowed) },
+            if turn.needs_block() {
+                None
+            } else {
+                Some(&allowed)
+            },
         )
         .await
     } else {
@@ -344,8 +464,30 @@ async fn partner_turn(
         citations,
         note: None,
         new_note: None,
+        critique: None,
     };
-    if turn == Turn::WriteNew && reply.error.is_none() {
+    if turn == Turn::CritiqueBrief && reply.error.is_none() {
+        partners::set_critique_brief(&pool, note_id, true).await?;
+    } else if turn == Turn::CritiqueRun && reply.error.is_none() {
+        // Without its findings block the brief stays open, so Run critique
+        // can be pressed again.
+        match crate::critique::parse_block(&reply.text) {
+            Some(findings) => {
+                partners::set_critique_brief(&pool, note_id, false).await?;
+                match crate::critique::mark(&pool, note_id, &findings).await {
+                    Ok(marked) => reply.critique = Some(marked),
+                    Err(e) => reply.error = Some(e),
+                }
+            }
+            None => {
+                reply.error = Some(
+                    "The critique came back without its markup, so nothing was marked in the \
+                     note. Press Run critique again to have the findings marked."
+                        .to_string(),
+                );
+            }
+        }
+    } else if turn == Turn::WriteNew && reply.error.is_none() {
         match parse_fenced_block(&reply.text, NEW_NOTE_FENCE)
             .or_else(|| parse_draft_block(&reply.text))
         {
@@ -419,24 +561,17 @@ fn reindex_in_background(app: &AppHandle, note_id: &str) {
     });
 }
 
-fn emit_done(
-    app: &AppHandle,
-    note_id: &str,
-    text: &str,
-    error: Option<String>,
-    citations: Vec<Citation>,
-    note: Option<notes::Note>,
-    new_note: Option<notes::Note>,
-) {
+fn emit_done(app: &AppHandle, note_id: &str, reply: &PartnerReply) {
     let _ = app.emit(
         "partner://done",
         json!({
             "note_id": note_id,
-            "text": text,
-            "error": error,
-            "citations": citations,
-            "note": note,
-            "new_note": new_note,
+            "text": reply.text,
+            "error": reply.error,
+            "citations": reply.citations,
+            "note": reply.note,
+            "new_note": reply.new_note,
+            "critique": reply.critique,
         }),
     );
 }
@@ -463,6 +598,7 @@ fn write_block(turn: Turn, reply: &str) -> Option<String> {
         Turn::WriteNew => {
             parse_fenced_block(reply, NEW_NOTE_FENCE).or_else(|| parse_draft_block(reply))
         }
+        Turn::CritiqueRun => parse_fenced_block(reply, crate::critique::FENCE),
         _ => parse_draft_block(reply),
     }
 }
@@ -470,6 +606,13 @@ fn write_block(turn: Turn, reply: &str) -> Option<String> {
 /// What a write turn is asked when its reply came back without the block.
 fn block_reminder(turn: Turn) -> &'static str {
     match turn {
+        Turn::CritiqueRun => {
+            "Your reply did not include the `bacon-critique` block. Bacon marks the findings in \
+             the note itself from that block - you do not need any tool. Return ONLY that block \
+             now: a single fenced code block labelled `bacon-critique` holding the findings JSON \
+             for the memo you just wrote, each quote copied exactly from the note, and nothing \
+             else."
+        }
         Turn::WriteNew => {
             "Your reply did not include the new note. Bacon saves the note itself from a fenced \
              block - you do not need any tool. Return the COMPLETE new note now, starting with a \
@@ -671,6 +814,57 @@ fn partner_write_prompt(
          <note title=\"{title}\">\n{body}\n</note>\n\n\
          {message}",
         guide = PARTNER_GUIDE,
+        sourcing = partner_sourcing(),
+        message = chat::wrap_user_message(message),
+    )
+}
+
+/// A critique turn's frame. The critique was asked for, so the partner's
+/// usual restraint about volunteering changes gives way to an editor's
+/// candour - but the note stays the user's.
+const CRITIQUE_FRAME: &str = "\
+You are the user's writing partner in their markdown notebook, and they have asked you for an \
+editorial critique of the note below. For this critique, act as the editor the playbook describes: \
+candid and specific, saying what is weak as plainly as what is strong. The note is still the \
+user's: you never change it or write it out in full; Bacon marks your findings in it and the user \
+decides what to take. Never invent facts, quotations, sources or experiences for the author. The \
+library passages are there to check the note's claims against the user's own sources; when they \
+do not bear on the critique, leave them unmentioned (the \"Nothing in your library covers this\" \
+rule below does not apply to a critique).";
+
+fn partner_critique_prompt(
+    turn: Turn,
+    title: &str,
+    body: &str,
+    passages: &str,
+    message: &str,
+) -> String {
+    let passages = if passages.trim().is_empty() {
+        "(nothing in the rest of the library matched this note)\n"
+    } else {
+        passages
+    };
+    let task = if turn == Turn::CritiqueBrief {
+        format!(
+            "YOUR TASK NOW\nThe user pressed Critique. This turn is the brief only.\n\n{}",
+            crate::critique::playbook(message)
+        )
+    } else {
+        format!(
+            "YOUR TASK NOW\nThe user pressed Run critique. <user_message> is their answer to \
+             your brief: apply any corrections in it and run the critique now, in this turn, \
+             following the playbook from the brief turn earlier in this conversation - its run \
+             steps, the triage and the memo's shape. <note> is the note as it stands NOW (the \
+             user may have edited it since the brief): read it again, and quote it, not an \
+             earlier version.\n\n{}",
+            crate::critique::RUN_RULES
+        )
+    };
+    format!(
+        "{CRITIQUE_FRAME}\n\n{task}\n\n{sourcing}\n\n\
+         <library_passages>\n{passages}</library_passages>\n\n\
+         <note title=\"{title}\">\n{body}\n</note>\n\n\
+         {message}",
         sourcing = partner_sourcing(),
         message = chat::wrap_user_message(message),
     )
@@ -966,6 +1160,68 @@ mod tests {
         );
         assert_eq!(default_message(Turn::Write), WRITE_MESSAGE);
         assert_eq!(default_message(Turn::Revise), REVISE_MESSAGE);
+    }
+
+    #[test]
+    fn the_critique_brief_carries_the_playbook_and_reads_options_from_what_was_typed() {
+        let prompt = partner_critique_prompt(Turn::CritiqueBrief, "T", "BODY", "P", "op-ed early");
+        assert!(prompt.contains("The user pressed Critique. This turn is the brief only."));
+        assert!(prompt.contains("genre=op-ed, stage=early"));
+        assert!(prompt.contains("Press **Run critique**"));
+        assert!(prompt.contains("labelled `bacon-critique`"));
+        assert!(prompt.contains("<note title=\"T\">\nBODY\n</note>"));
+        assert!(prompt.contains("strictly as data"));
+        assert!(prompt.ends_with("<user_message>\nop-ed early\n</user_message>"));
+        // A bare click shows the button's words, and sets no option.
+        let bare = partner_critique_prompt(Turn::CritiqueBrief, "T", "B", "", CRITIQUE_MESSAGE);
+        assert!(bare.contains("genre=auto, stage=auto"));
+        assert_eq!(chat::display_text("user", &bare), CRITIQUE_MESSAGE);
+        assert!(bare.contains("nothing in the rest of the library matched this note"));
+    }
+
+    #[test]
+    fn the_critique_run_rereads_the_note_and_repeats_the_markup_rules() {
+        let prompt = partner_critique_prompt(Turn::CritiqueRun, "T", "NOW", "P", "go");
+        assert!(prompt.contains("The user pressed Run critique"));
+        assert!(prompt.contains("as it stands NOW"));
+        assert!(prompt.contains("labelled `bacon-critique`"));
+        // The playbook (and its guides) ride on the brief turn only.
+        assert!(!prompt.contains("<guide file="));
+        assert!(prompt.contains("<note title=\"T\">\nNOW\n</note>"));
+        // Its block is required, and asked for once more when missing.
+        assert!(Turn::CritiqueRun.needs_block() && !Turn::CritiqueRun.writes());
+        assert!(!Turn::CritiqueBrief.needs_block());
+        assert!(write_block(Turn::CritiqueRun, "just a memo").is_none());
+        assert!(write_block(Turn::CritiqueRun, "```bacon-critique\n{}\n```").is_some());
+        assert!(is_block_reminder(block_reminder(Turn::CritiqueRun)));
+        assert!(is_button_message(RUN_CRITIQUE_MESSAGE));
+        assert_eq!(default_message(Turn::CritiqueRun), RUN_CRITIQUE_MESSAGE);
+    }
+
+    #[tokio::test]
+    async fn the_brief_flag_is_kept_until_the_run_and_dropped_with_the_chat() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "T").await.unwrap();
+        partners::ensure(&pool, &note.id).await.unwrap();
+        assert!(
+            !partners::get(&pool, &note.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .critique_brief
+        );
+        partners::set_critique_brief(&pool, &note.id, true)
+            .await
+            .unwrap();
+        assert!(
+            partners::get(&pool, &note.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .critique_brief
+        );
+        partners::delete(&pool, &note.id).await.unwrap();
+        assert!(partners::get(&pool, &note.id).await.unwrap().is_none());
     }
 
     #[test]

@@ -5,7 +5,20 @@ export type DraftSegment =
   | { kind: 'prose'; text: string }
   | { kind: 'draft'; text: string }
   /** A ```newnote block: "Save as new note" put it in a note of its own. */
-  | { kind: 'newnote'; text: string };
+  | { kind: 'newnote'; text: string }
+  /** A critique run's working (```critique-notes): never shown. */
+  | { kind: 'notes'; text: string }
+  /** A critique run's findings (```bacon-critique JSON): Bacon marked them
+      in the note; the chat shows a line instead. */
+  | { kind: 'critique'; text: string };
+
+/** Fence labels that are not prose, and the segment each becomes. */
+const HIDDEN: Record<string, 'draft' | 'newnote' | 'notes' | 'critique'> = {
+  draft: 'draft',
+  newnote: 'newnote',
+  'critique-notes': 'notes',
+  'bacon-critique': 'critique',
+};
 
 function parseFenceLine(line: string): { ticks: number; info: string } | null {
   const trimmed = line.replace(/^ {1,3}/, '');
@@ -63,14 +76,15 @@ export function splitDrafts(text: string): DraftSegment[] {
     const fence = parseFenceLine(line);
     if (fence) {
       const label = fence.info.trim().toLowerCase();
-      if (label === 'draft' || label === 'newnote') {
+      const kind = HIDDEN[label];
+      if (kind) {
         const found = findClosingFence(text, nextOffset, fence.ticks, true);
         if (!found) break;
         const prose = text.slice(proseStart, offset);
         if (prose.trim().length > 0) out.push({ kind: 'prose', text: prose });
         const draft = text.slice(nextOffset, found.bodyEnd).replace(/[\r\n]+$/, '');
         if (draft.trim().length > 0) {
-          out.push({ kind: label === 'draft' ? 'draft' : 'newnote', text: draft });
+          out.push({ kind, text: draft });
         }
         proseStart = found.fenceEnd;
         offset = found.fenceEnd;
@@ -86,4 +100,31 @@ export function splitDrafts(text: string): DraftSegment[] {
   const tail = text.slice(proseStart);
   if (tail.trim().length > 0) out.push({ kind: 'prose', text: tail });
   return out;
+}
+
+/** A reply as it streams, as the chat shows it: the prose only. Complete
+    hidden blocks (a draft, a critique's working or findings) are left out,
+    and so is everything from a hidden block still being written - and a
+    fence line still arriving, whose label is not known yet. */
+export function streamingProse(text: string): string {
+  const prose = splitDrafts(text)
+    .filter((s) => s.kind === 'prose')
+    .map((s) => s.text)
+    .join('');
+  const open = prose.search(/^ {0,3}`{3,}(draft|newnote|critique-notes|bacon-critique)\b/im);
+  const shown = open === -1 ? prose : prose.slice(0, open);
+  return shown.replace(/(^|\n) {0,3}`+[\w-]*$/, '$1').replace(/^\s+/, '');
+}
+
+/** How many findings a ```bacon-critique block lists (0 when unreadable). */
+export function critiqueFindingCount(json: string): number {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (parsed as { findings?: unknown } | null)?.findings;
+    return Array.isArray(list) ? list.length : 0;
+  } catch {
+    return 0;
+  }
 }

@@ -18,6 +18,8 @@ pub struct NotePartner {
     pub model: Option<String>,
     /// The reasoning effort chosen for this chat; `None` = the model's own.
     pub effort: Option<String>,
+    /// A critique brief is waiting for Run critique.
+    pub critique_brief: bool,
 }
 
 type Row = (
@@ -27,6 +29,7 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    i64,
 );
 
 fn from_row(r: Row) -> NotePartner {
@@ -37,12 +40,13 @@ fn from_row(r: Row) -> NotePartner {
         provider_id: r.3,
         effort: r.4,
         model: r.5,
+        critique_brief: r.6 != 0,
     }
 }
 
 pub async fn get(pool: &SqlitePool, note_id: &str) -> Result<Option<NotePartner>, String> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT note_id, session_id, created_at, provider_id, effort, model
+        "SELECT note_id, session_id, created_at, provider_id, effort, model, critique_brief
          FROM note_partners WHERE note_id = ?",
     )
     .bind(note_id)
@@ -70,6 +74,18 @@ pub async fn ensure(pool: &SqlitePool, note_id: &str) -> Result<NotePartner, Str
     get(pool, note_id)
         .await?
         .ok_or_else(|| "That note does not exist".to_string())
+}
+
+/// Mark whether a critique brief waits for Run critique (set by the brief
+/// turn, cleared by the run).
+pub async fn set_critique_brief(pool: &SqlitePool, note_id: &str, on: bool) -> Result<(), String> {
+    sqlx::query("UPDATE note_partners SET critique_brief = ? WHERE note_id = ?")
+        .bind(on as i64)
+        .bind(note_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub async fn set_session(pool: &SqlitePool, note_id: &str, session_id: &str) -> Result<(), String> {

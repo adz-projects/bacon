@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { onPartnerDelta, onPartnerDone } from '@/lib/ipc';
+import type { CritiqueMarked } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
-export type PartnerBusy = 'chat' | 'write';
+export type PartnerBusy = 'chat' | 'write' | 'critique';
 
 interface PartnerState {
   streaming: Record<string, string>;
@@ -20,6 +21,21 @@ interface PartnerState {
   setError: (noteId: string, error: string | null) => void;
   setInput: (noteId: string, text: string) => void;
   clearNote: (noteId: string) => void;
+}
+
+/** One line on what a critique run marked in the note. */
+export function critiqueSummary(c: CritiqueMarked): string {
+  const marked =
+    c.marked === 0
+      ? 'No findings could be marked in the note.'
+      : `${c.marked} finding${c.marked === 1 ? '' : 's'} marked in the note as comments.`;
+  const missed =
+    c.missed.length === 0
+      ? ''
+      : ` ${c.missed.length} could not be found in the text (the memo still has ${
+          c.missed.length === 1 ? 'it' : 'them'
+        }).`;
+  return marked + missed;
 }
 
 function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -68,6 +84,8 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
         void useNotesStore.getState().refreshLists();
         const title = p.new_note.title || 'Untitled';
         useToastStore.getState().show(`Saved as a new note: “${title}”`, 'info');
+      } else if (p.critique) {
+        useToastStore.getState().show(critiqueSummary(p.critique), 'info');
       } else if (p.error && !visible) {
         useToastStore.getState().show(p.error, 'warn');
       }

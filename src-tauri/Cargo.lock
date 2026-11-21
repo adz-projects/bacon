@@ -10,7 +10,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "adaptive-pathway"
-version = "1.0.12"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -496,6 +496,7 @@ dependencies = [
  "futures-util",
  "htmd 0.1.6",
  "keyring",
+ "kitty-critique",
  "kitty-doc",
  "mockito",
  "rand 0.8.8",
@@ -579,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "bigtiny2_daemon"
-version = "2.6.1"
+version = "2.8.0"
 dependencies = [
  "adaptive-pathway",
  "aes-gcm",
@@ -4068,6 +4069,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kitty-critique"
+version = "1.0.0"
+
+[[package]]
 name = "kitty-doc"
 version = "1.0.8"
 dependencies = [
@@ -4089,7 +4094,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-tools"
-version = "1.0.12"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4112,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-wasm"
-version = "1.0.12"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4130,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-web"
-version = "1.0.12"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4573,7 +4578,7 @@ dependencies = [
 
 [[package]]
 name = "memorabilia"
-version = "1.0.12"
+version = "1.1.1"
 dependencies = [
  "async-trait",
  "chrono",

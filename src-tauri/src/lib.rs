@@ -8,6 +8,7 @@ mod bigtiny;
 mod commands;
 mod config;
 mod context_menu;
+mod critique;
 mod db;
 mod decider;
 mod effort;
@@ -239,6 +240,8 @@ pub fn run() {
             commands::partner::partner_history,
             commands::partner::send_partner,
             commands::partner::write_with_partner,
+            commands::partner::critique_with_partner,
+            commands::partner::save_critique_memo,
             commands::partner::reset_partner,
             commands::partner::partner_settings,
             commands::partner::set_partner_settings,

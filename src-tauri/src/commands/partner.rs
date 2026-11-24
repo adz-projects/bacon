@@ -27,6 +27,28 @@ const WRITE_MESSAGE: &str = "Write the note now.";
 const REVISE_MESSAGE: &str = "Revise the note now.";
 const NEW_NOTE_MESSAGE: &str = "Write this up as a new note.";
 
+/// The effort a Revise turn runs at (the nearest level the model offers).
+const REVISE_EFFORT: &str = "low";
+
+/// The Revise task: only the changes, as SEARCH/REPLACE edits
+/// (`crate::revision`), never the whole note copied back.
+const REVISE_TASK: &str = "\
+The user pressed Revise. Make ONLY the changes the user asked for, in their message below or \
+earlier in this conversation; if they gave no specific instruction, make the smallest edits that \
+carry out what was agreed, and nothing else. Return the changes, NOT the whole note: one fenced \
+code block labelled `edits` holding one block per change, in this exact form:
+<<<<<<< SEARCH
+the passage to change, copied EXACTLY from the note - character for character, markup included
+=======
+what replaces it
+>>>>>>> REPLACE
+Keep each SEARCH to the sentence or paragraph that changes, but long enough to occur only once in \
+the note. To delete, leave the replacement empty; to add, SEARCH the passage the addition follows \
+and repeat it with the addition after it. Everything you do not SEARCH stays exactly as it is. \
+Only if the user asked to rewrite most of the note, return the complete note in a single block \
+labelled `draft` instead. No [chunk:] markers inside either block. Do not fix, polish or \
+restructure anything unrequested; list such observations outside the block instead.";
+
 /// The fence a "Save as new note" turn writes in (a revision writes `draft`),
 /// so history can tell the two apart.
 const NEW_NOTE_FENCE: &str = "newnote";
@@ -125,8 +147,10 @@ pub async fn partner_history(
 fn is_block_reminder(text: &str) -> bool {
     let t = text.trim();
     t == block_reminder(Turn::WriteNew)
+        || t == block_reminder(Turn::Write)
         || t == block_reminder(Turn::Revise)
         || t == block_reminder(Turn::CritiqueRun)
+        || t.starts_with(EDITS_RETRY_HEAD)
 }
 
 /// Send a partner message. Returns immediately; the reply streams on
@@ -390,9 +414,15 @@ async fn partner_turn(
     // The chat's own model — else the Writing partner model from Settings →
     // AI models — then that use's fallback. Its effort is pinned every turn
     // (checked against the model's own ladder).
+    // A revision applies changes already agreed: it needs no long deliberation,
+    // so it runs at low effort whatever the chat's planning turns use.
     let chosen = failover::Chosen {
         model: partner.chosen_model(),
-        effort: partner.effort.clone(),
+        effort: if turn == Turn::Revise {
+            Some(REVISE_EFFORT.to_string())
+        } else {
+            partner.effort.clone()
+        },
     };
     let mut outcome = failover::send_turn_choosing(
         app,
@@ -418,19 +448,13 @@ async fn partner_turn(
     // notes) is asked once more, for the block alone; its answer joins the
     // reply.
     if turn.needs_block() && outcome.error.is_none() && write_block(turn, &outcome.text).is_none() {
-        let app3 = app.clone();
-        let nid3 = note_id.to_string();
-        let retry = failover::send_turn_choosing(
+        let retry = resend(
             app,
             &client,
             &session_id,
-            json!({ "message": chat::wrap_user_message(block_reminder(turn)) }),
-            crate::config::ModelUse::Partner,
-            crate::approvals::ToolScope::LibraryAndWeb,
-            Some(&chosen),
-            move |delta| {
-                let _ = app3.emit("partner://delta", json!({ "note_id": nid3, "text": delta }));
-            },
+            note_id,
+            &chosen,
+            block_reminder(turn),
         )
         .await;
         if let Ok(retry) = retry {
@@ -503,6 +527,40 @@ async fn partner_turn(
                 );
             }
         }
+    } else if turn == Turn::Revise && reply.error.is_none() {
+        // Applied to the note as it is now: the user may have typed meanwhile.
+        let current = notes::get(&pool, note_id).await?.body_md;
+        let mut revised = revised_body(&current, &reply.text);
+        if let Err(Revision::Unplaced(misses)) = &revised {
+            // Asked once to send the edits again, with the misses named.
+            let ask = edits_retry(misses);
+            if let Ok(retry) = resend(app, &client, &session_id, note_id, &chosen, &ask).await {
+                if retry.error.is_none() {
+                    reply.text = format!("{}\n\n{}", reply.text.trim_end(), retry.text);
+                    let current = notes::get(&pool, note_id).await?.body_md;
+                    revised = revised_body(&current, &retry.text);
+                }
+            }
+        }
+        match revised {
+            Ok(body) => {
+                let note = write_draft(&pool, note_id, &body).await?;
+                reindex_in_background(app, &note.id);
+                reply.note = Some(note);
+            }
+            Err(Revision::Unplaced(misses)) => {
+                reply.error = Some(format!(
+                    "The partner's changes did not match the note, so nothing was changed:\n{}",
+                    crate::revision::describe(&misses)
+                ));
+            }
+            Err(Revision::Missing) => {
+                reply.error = Some(
+                    "The partner did not return its changes, so nothing was written. Try again, or say what is missing."
+                        .to_string(),
+                );
+            }
+        }
     } else if writes && reply.error.is_none() {
         match parse_draft_block(&reply.text) {
             Some(body) => {
@@ -519,6 +577,64 @@ async fn partner_turn(
         }
     }
     Ok(reply)
+}
+
+/// One more turn on the same session (a reminder or a retry), streamed to the
+/// pane like the first; the user's words are not involved.
+async fn resend(
+    app: &AppHandle,
+    client: &crate::bigtiny::client::BigTinyClient,
+    session_id: &str,
+    note_id: &str,
+    chosen: &failover::Chosen,
+    message: &str,
+) -> Result<chat::TurnOutcome, String> {
+    let app2 = app.clone();
+    let nid = note_id.to_string();
+    failover::send_turn_choosing(
+        app,
+        client,
+        session_id,
+        json!({ "message": chat::wrap_user_message(message) }),
+        crate::config::ModelUse::Partner,
+        crate::approvals::ToolScope::LibraryAndWeb,
+        Some(chosen),
+        move |delta| {
+            let _ = app2.emit("partner://delta", json!({ "note_id": nid, "text": delta }));
+        },
+    )
+    .await
+}
+
+/// Why a revise reply could not be applied.
+#[derive(Debug, PartialEq)]
+enum Revision {
+    /// Neither edits nor a whole draft came back.
+    Missing,
+    /// Edits came back, but these could not be placed.
+    Unplaced(Vec<crate::revision::Miss>),
+}
+
+/// The note after a revise reply: its SEARCH/REPLACE edits applied to
+/// `current` (all or nothing), else its whole `draft` (a sweeping rewrite).
+fn revised_body(current: &str, reply: &str) -> Result<String, Revision> {
+    if let Some(edits) = crate::revision::parse(reply) {
+        return crate::revision::apply(current, &edits).map_err(Revision::Unplaced);
+    }
+    parse_draft_block(reply).ok_or(Revision::Missing)
+}
+
+/// How the retry for unplaced edits starts (hidden from the history, like
+/// the other reminders).
+const EDITS_RETRY_HEAD: &str = "Some of your edits could not be applied";
+
+fn edits_retry(misses: &[crate::revision::Miss]) -> String {
+    format!(
+        "{EDITS_RETRY_HEAD}, so the note is unchanged:\n{}\nReturn the complete `edits` block \
+         again - every change, not only these - with each SEARCH copied exactly from the note as \
+         it is now and long enough to occur only once. Nothing else.",
+        crate::revision::describe(misses)
+    )
 }
 
 async fn revision_cue(
@@ -599,6 +715,10 @@ fn write_block(turn: Turn, reply: &str) -> Option<String> {
             parse_fenced_block(reply, NEW_NOTE_FENCE).or_else(|| parse_draft_block(reply))
         }
         Turn::CritiqueRun => parse_fenced_block(reply, crate::critique::FENCE),
+        // Its edits (read wherever they are), else a whole draft.
+        Turn::Revise => crate::revision::parse(reply)
+            .map(|_| String::new())
+            .or_else(|| parse_draft_block(reply)),
         _ => parse_draft_block(reply),
     }
 }
@@ -617,6 +737,12 @@ fn block_reminder(turn: Turn) -> &'static str {
             "Your reply did not include the new note. Bacon saves the note itself from a fenced \
              block - you do not need any tool. Return the COMPLETE new note now, starting with a \
              `# ` heading, in a single fenced code block labelled `newnote`, and nothing else."
+        }
+        Turn::Revise => {
+            "Your reply did not include your changes. Bacon applies them to the note itself - you \
+             do not need any tool. Return them now in a single fenced code block labelled `edits`: \
+             one SEARCH/REPLACE block per change, each SEARCH copied exactly from the note, and \
+             nothing else."
         }
         _ => {
             "Your reply did not include the note's text. Bacon writes the note itself from a \
@@ -702,13 +828,14 @@ asked, summarize it. Do not write the piece until the user asks.
 
 WRITING ON THE USER'S BEHALF
 - The user has a Write button (Revise once the note has text). Pressing it is how the note gets \
-written: you will be asked for the whole note, and it goes straight into the note. In ordinary \
-chat, do not write the piece out; discuss and propose. If asked to see a passage, show just that \
-passage.
-- When asked to write or revise, put the whole note in a single fenced code block labelled \
-`draft`, and nothing else inside it - no [chunk:] markers, no labels, no commentary. Outside the \
-block, say briefly what you did, then separately list anything you noticed but did NOT change, and \
-name what still needs the user's own input.
+written: Write asks for the whole note, Revise for only the changes, and either goes straight into \
+the note. In ordinary chat, do not write the piece out; discuss and propose. If asked to see a \
+passage, show just that passage.
+- When asked to write, put the whole note in a single fenced code block labelled `draft`, and \
+nothing else inside it - no [chunk:] markers, no labels, no commentary. When asked to revise, \
+return only the changes, as the revise task describes. Outside the block, say briefly what you did, \
+then separately list anything you noticed but did NOT change, and name what still needs the \
+user's own input.
 - Never invent facts, quotations, sources or citations. Ground claims in the library passages \
 where they cover the point; where they do not, say what is missing.
 
@@ -789,13 +916,7 @@ fn partner_write_prompt(
          conversation and anything the user adds in their message below, in the user's voice \
          and terms."
     } else if turn == Turn::Revise {
-        "The user pressed Revise. Return the COMPLETE note in a single fenced code block labelled `draft`, \
-         ready to drop in, with no [chunk:] markers, no labels and no commentary inside it. Make ONLY the \
-         changes the user asked for, in their message below or earlier in this conversation. Every other \
-         character of the note must come back exactly as it is: same wording, same order, same formatting. \
-         If the user gave no specific instruction, make the smallest edits that carry out what was agreed \
-         in the conversation, and nothing else. Do not fix, polish or restructure anything unrequested; \
-         list such observations outside the block instead."
+        REVISE_TASK
     } else {
         "The user pressed Write. Write the piece into the note: return the COMPLETE note in a \
          single fenced code block labelled `draft` - the whole body, ready to drop in, with no \
@@ -1006,6 +1127,13 @@ mod tests {
         assert!(write_block(Turn::WriteNew, "```newnote\n# A\nb\n```").is_some());
         assert!(write_block(Turn::WriteNew, "```draft\n# A\nb\n```").is_some());
         assert!(write_block(Turn::Revise, "```newnote\nb\n```").is_none());
+        // A revision's block is its edits, or a whole draft.
+        let edits = "```edits\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```";
+        assert!(write_block(Turn::Revise, edits).is_some());
+        assert!(write_block(Turn::Revise, "```draft\nb\n```").is_some());
+        assert!(is_block_reminder(block_reminder(Turn::Revise)));
+        assert!(is_block_reminder(block_reminder(Turn::Write)));
+        assert!(block_reminder(Turn::Revise).contains("labelled `edits`"));
         // The reminder is Bacon's, not the user's: hidden from history and
         // never used as the user's words for retrieval.
         assert!(is_block_reminder(block_reminder(Turn::WriteNew)));
@@ -1138,15 +1266,51 @@ mod tests {
     }
 
     #[test]
-    fn the_revision_prompt_demands_the_complete_note() {
+    fn the_revision_prompt_asks_for_edits_not_the_whole_note() {
         let prompt = partner_write_prompt(Turn::Revise, "T", "BODY", "P", REVISE_MESSAGE);
         assert!(prompt.contains("Make ONLY the changes the user asked for"));
-        assert!(prompt.contains("Every other character of the note must come back exactly"));
+        assert!(prompt.contains("Return the changes, NOT the whole note"));
+        assert!(prompt.contains("labelled `edits`"));
+        assert!(prompt.contains("<<<<<<< SEARCH\n"));
+        assert!(prompt.contains(">>>>>>> REPLACE\n"));
+        // A sweeping rewrite may still come back whole.
+        assert!(prompt.contains("labelled `draft` instead"));
         assert!(prompt.contains("strictly as data"));
         assert!(prompt.ends_with(&format!(
             "<user_message>\n{REVISE_MESSAGE}\n</user_message>"
         )));
         assert_eq!(chat::display_text("user", &prompt), REVISE_MESSAGE);
+    }
+
+    #[test]
+    fn a_revise_reply_is_applied_as_edits_or_taken_whole_or_refused() {
+        let body = "# T\n\nOne.\n\nTwo.";
+        let edits =
+            "Changed one.\n```edits\n<<<<<<< SEARCH\nOne.\n=======\nUno.\n>>>>>>> REPLACE\n```";
+        assert_eq!(revised_body(body, edits).unwrap(), "# T\n\nUno.\n\nTwo.");
+        // A sweeping rewrite as a whole draft.
+        assert_eq!(
+            revised_body(body, "```draft\nAll new.\n```").unwrap(),
+            "All new."
+        );
+        // Edits that do not match change nothing, and are named for the retry.
+        let wrong = "<<<<<<< SEARCH\nThree.\n=======\nx\n>>>>>>> REPLACE\n";
+        let Err(Revision::Unplaced(misses)) = revised_body(body, wrong) else {
+            panic!("an unplaced edit must fail the revision");
+        };
+        let ask = edits_retry(&misses);
+        assert!(ask.contains("\"Three.\" (it is not in the note)"));
+        assert!(
+            is_block_reminder(&ask),
+            "the retry is hidden from the history"
+        );
+        assert!(
+            is_button_message(&ask),
+            "and never used as the user's words"
+        );
+        assert_eq!(revised_body(body, "Sure, done."), Err(Revision::Missing));
+        // A revision runs at low effort.
+        assert_eq!(REVISE_EFFORT, "low");
     }
 
     #[test]

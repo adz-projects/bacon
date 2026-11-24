@@ -15,6 +15,9 @@ export type DraftSegment =
 /** Fence labels that are not prose, and the segment each becomes. */
 const HIDDEN: Record<string, 'draft' | 'newnote' | 'notes' | 'critique'> = {
   draft: 'draft',
+  // A revision's SEARCH/REPLACE edits (`revision.rs`): written into the
+  // note like a draft, so the chat shows the same line.
+  edits: 'draft',
   newnote: 'newnote',
   'critique-notes': 'notes',
   'bacon-critique': 'critique',
@@ -111,7 +114,9 @@ export function streamingProse(text: string): string {
     .filter((s) => s.kind === 'prose')
     .map((s) => s.text)
     .join('');
-  const open = prose.search(/^ {0,3}`{3,}(draft|newnote|critique-notes|bacon-critique)\b/im);
+  const open = prose.search(
+    /^ {0,3}(`{3,}(draft|edits|newnote|critique-notes|bacon-critique)\b|<{5,} *SEARCH\b)/im
+  );
   const shown = open === -1 ? prose : prose.slice(0, open);
   return shown.replace(/(^|\n) {0,3}`+[\w-]*$/, '$1').replace(/^\s+/, '');
 }

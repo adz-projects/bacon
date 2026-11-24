@@ -105,3 +105,17 @@ describe('a critique run', () => {
     expect(streamingProse('Plain prose.')).toBe('Plain prose.');
   });
 });
+
+describe('a revision', () => {
+  const edits = '<<<<<<< SEARCH\nOne.\n=======\nUno.\n>>>>>>> REPLACE\n';
+
+  it('shows its edits block as a line, like a draft', () => {
+    const segs = splitDrafts(`Changed one line.\n\`\`\`edits\n${edits}\`\`\`\nNothing else.`);
+    expect(segs.map((s) => s.kind)).toEqual(['prose', 'draft', 'prose']);
+  });
+
+  it('hides its edits while they stream, fenced or bare', () => {
+    expect(streamingProse('Changing it.\n```edits\n<<<<<<< SEARCH\nOn')).toBe('Changing it.\n');
+    expect(streamingProse(`Changing it.\n${edits}`)).toBe('Changing it.\n');
+  });
+});

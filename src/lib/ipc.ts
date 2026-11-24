@@ -33,6 +33,7 @@ import type {
   ModelRef,
   Note,
   NoteSummary,
+  MentionCandidate,
   PartnerDone,
   PartnerSettings,
   ProviderProfile,
@@ -149,6 +150,8 @@ export const ipc = {
   listFilingLog: (noteId: string | null) => invoke<FilingEntry[]>('list_filing_log', { noteId }),
   undoFiling: (entryId: string) => invoke<void>('undo_filing', { entryId }),
 
+  /** Notes and sources for the composers' `@` list (never the vault). */
+  mentionCandidates: (query: string) => invoke<MentionCandidate[]>('mention_candidates', { query }),
   search: (query: string, folderId: string | null, limit: number | null) =>
     invoke<SearchResponse>('search', { query, folderId, limit }),
   rebuildIndex: () => invoke<void>('rebuild_index'),

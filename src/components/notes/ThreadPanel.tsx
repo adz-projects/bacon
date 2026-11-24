@@ -18,6 +18,7 @@ import AnswerText from '@/components/shared/AnswerText';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useContextMenu } from '@/components/shared/ContextMenu';
+import GrowingTextarea from '@/components/shared/GrowingTextarea';
 import PartnerPanel from './PartnerPanel';
 
 export type PanelTab = 'comments' | 'partner';
@@ -469,10 +470,12 @@ export default function ThreadPanel({
             className="field-row"
             style={{ marginTop: '0.5rem' }}
           >
-            <input
+            <GrowingTextarea
+              maxLines={4}
               value={drafts[thread.id] ?? ''}
-              onChange={(e) => setDrafts((prev) => ({ ...prev, [thread.id]: e.target.value }))}
-              placeholder={currentNote ? 'Comment…' : ''}
+              onValueChange={(v) => setDrafts((prev) => ({ ...prev, [thread.id]: v }))}
+              onSubmit={() => void send(thread.id)}
+              placeholder={currentNote ? 'Comment… @ brings in a note' : ''}
               aria-label="Comment on the selected passage"
               style={{ flex: 1, fontSize: '0.82rem' }}
               disabled={busy === thread.id}

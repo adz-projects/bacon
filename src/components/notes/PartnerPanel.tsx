@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts, streamingProse } from '@/lib/draft';
@@ -11,7 +11,7 @@ import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
-import { fitToLines } from '@/components/shared/GrowingTextarea';
+import GrowingTextarea from '@/components/shared/GrowingTextarea';
 
 const DEFAULT_SETTINGS: PartnerSettings = { model: null, effort: null, critique_brief: false };
 
@@ -179,12 +179,6 @@ export default function PartnerPanel({
   useEffect(() => {
     inputRef.current?.focus();
   }, [noteId, focusTick]);
-
-  // The composer grows with what is typed, up to four lines, then scrolls.
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (el) fitToLines(el, 4);
-  }, [input]);
 
   // The transcript scrolls inside the sticky margin column, never the note itself.
   useEffect(() => {
@@ -465,18 +459,15 @@ export default function PartnerPanel({
           void send();
         }}
       >
-        <textarea
+        {/* Grows with what is typed, up to four lines, then scrolls. @ brings
+            in a note or source by title. */}
+        <GrowingTextarea
           ref={inputRef}
-          rows={1}
+          maxLines={4}
           value={input}
-          onChange={(e) => setInput(noteId, e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-          placeholder="Talk through your plan…"
+          onValueChange={(v) => setInput(noteId, v)}
+          onSubmit={() => void send()}
+          placeholder="Talk through your plan… @ brings in a note"
           aria-label="Message the writing partner"
           disabled={busy !== null || degraded}
         />

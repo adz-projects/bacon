@@ -1,4 +1,16 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { ipc } from '@/lib/ipc';
+import { insertMention, mentionAt, type MentionQuery } from '@/lib/mentions';
+import type { MentionCandidate } from '@/lib/types';
+import FloatingPanel from '@/components/notes/editor/FloatingPanel';
 
 /** Size a textarea to its content, at most `maxLines` lines tall. */
 export function fitToLines(el: HTMLTextAreaElement, maxLines: number) {
@@ -26,34 +38,182 @@ interface GrowingTextareaProps extends Omit<
   /** Enter sends (Shift+Enter starts a new line). */
   onSubmit: () => void;
   maxLines?: number;
+  /** Offer notes and sources after `@` (on by default). */
+  mentions?: boolean;
 }
 
+/** How long typing pauses before the `@` list is looked up. */
+const LOOKUP_DELAY_MS = 80;
+
 /** A one-line chat box that grows downward as the question wraps, instead of
-    the text running off its right edge. Enter sends; Shift+Enter breaks. */
+    the text running off its right edge. Enter sends; Shift+Enter breaks.
+    Typing `@` offers notes and sources by title (`lib/mentions.ts`): ↑/↓ to
+    move, Enter or Tab to choose, Escape to close. */
 const GrowingTextarea = forwardRef<HTMLTextAreaElement, GrowingTextareaProps>(
-  function GrowingTextarea({ value, onValueChange, onSubmit, maxLines = 8, ...rest }, ref) {
+  function GrowingTextarea(
+    { value, onValueChange, onSubmit, maxLines = 8, mentions = true, ...rest },
+    ref
+  ) {
     const inner = useRef<HTMLTextAreaElement>(null);
+    const panelRef = useRef<HTMLDivElement>(null);
     useImperativeHandle(ref, () => inner.current!);
     useLayoutEffect(() => {
       if (inner.current) fitToLines(inner.current, maxLines);
     }, [value, maxLines]);
+
+    const listId = useId();
+    const [mention, setMention] = useState<MentionQuery | null>(null);
+    const [items, setItems] = useState<MentionCandidate[]>([]);
+    const [active, setActive] = useState(0);
+    // Closed by Escape until the caret leaves this mention.
+    const dismissedAt = useRef<number | null>(null);
+    const open = mention !== null && items.length > 0;
+
+    /** Re-read the mention at the caret (after typing, clicking, arrowing). */
+    const track = () => {
+      const el = inner.current;
+      if (!mentions || !el || el.selectionStart !== el.selectionEnd) {
+        setMention(null);
+        return;
+      }
+      const found = mentionAt(el.value, el.selectionStart);
+      if (found && dismissedAt.current === found.start) {
+        setMention(null);
+        return;
+      }
+      if (!found) dismissedAt.current = null;
+      setMention((prev) =>
+        prev && found && prev.start === found.start && prev.query === found.query ? prev : found
+      );
+    };
+
+    const query = mention?.query;
+    useEffect(() => {
+      if (query === undefined) {
+        setItems([]);
+        return;
+      }
+      let live = true;
+      const timer = setTimeout(() => {
+        void ipc
+          .mentionCandidates(query)
+          .then((found) => {
+            if (!live) return;
+            setItems(found);
+            setActive(0);
+          })
+          .catch(() => live && setItems([]));
+      }, LOOKUP_DELAY_MS);
+      return () => {
+        live = false;
+        clearTimeout(timer);
+      };
+    }, [query]);
+
+    const choose = (item: MentionCandidate) => {
+      const el = inner.current;
+      if (!el || !mention) return;
+      const next = insertMention(el.value, mention.start, el.selectionStart, item.title);
+      onValueChange(next.value);
+      setMention(null);
+      setItems([]);
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(next.caret, next.caret);
+      });
+    };
+
+    const optionId = (i: number) => `${listId}-option-${i}`;
+
     return (
-      <textarea
-        {...rest}
-        ref={inner}
-        rows={1}
-        className={`growing-textarea${rest.className ? ` ${rest.className}` : ''}`}
-        value={value}
-        onChange={(e) => onValueChange(e.target.value)}
-        onKeyDown={(e) => {
-          rest.onKeyDown?.(e);
-          if (e.defaultPrevented) return;
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            onSubmit();
-          }
-        }}
-      />
+      <>
+        <textarea
+          {...rest}
+          ref={inner}
+          rows={1}
+          className={`growing-textarea${rest.className ? ` ${rest.className}` : ''}`}
+          value={value}
+          aria-autocomplete={mentions ? 'list' : undefined}
+          aria-expanded={mentions ? open : undefined}
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open ? optionId(active) : undefined}
+          onChange={(e) => {
+            onValueChange(e.target.value);
+            track();
+          }}
+          onSelect={(e) => {
+            rest.onSelect?.(e);
+            track();
+          }}
+          onBlur={(e) => {
+            rest.onBlur?.(e);
+            setMention(null);
+          }}
+          onKeyDown={(e) => {
+            if (open) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const step = e.key === 'ArrowDown' ? 1 : -1;
+                setActive((i) => (i + step + items.length) % items.length);
+                return;
+              }
+              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                if (!e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  choose(items[active]);
+                  return;
+                }
+              }
+              if (e.key === 'Escape') {
+                // Closes the list only, not a dialog around the composer.
+                e.preventDefault();
+                e.stopPropagation();
+                dismissedAt.current = mention?.start ?? null;
+                setMention(null);
+                return;
+              }
+            }
+            rest.onKeyDown?.(e);
+            if (e.defaultPrevented) return;
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSubmit();
+            }
+          }}
+        />
+        {open && (
+          <FloatingPanel
+            anchorRef={inner as React.RefObject<HTMLElement>}
+            panelRef={panelRef as React.RefObject<HTMLDivElement>}
+            layoutKey={items.length}
+            className="mention-list"
+          >
+            <ul id={listId} role="listbox" aria-label="Notes and sources">
+              {items.map((item, i) => (
+                <li
+                  key={`${item.kind}:${item.id}`}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={i === active}
+                  className={i === active ? 'active' : undefined}
+                  // Chosen on mousedown, so the composer keeps its focus.
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    choose(item);
+                  }}
+                  onMouseEnter={() => setActive(i)}
+                >
+                  <span className="mention-title">{item.title}</span>
+                  <span className="mention-meta">
+                    {item.kind === 'source' ? 'Source' : 'Note'}
+                    {item.folder ? ` · ${item.folder}` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </FloatingPanel>
+        )}
+      </>
     );
   }
 );

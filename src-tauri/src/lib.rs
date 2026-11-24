@@ -204,6 +204,7 @@ pub fn run() {
             commands::notes::undo_filing,
             commands::search::search,
             commands::search::rebuild_index,
+            commands::search::mention_candidates,
             commands::search::index_status,
             commands::search::chunk_text,
             commands::models::embedding_status,

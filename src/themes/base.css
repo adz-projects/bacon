@@ -1135,6 +1135,50 @@ button.tree-toggle:hover {
   z-index: 50;
 }
 
+/* The chat composers' @ list (GrowingTextarea): above dialogs such as Ask,
+   below the right-click menu. */
+.floating-panel.mention-list {
+  z-index: 55;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--overlay-shadow);
+  padding: 0.25rem;
+  min-width: 220px;
+  max-width: min(420px, calc(100vw - 16px));
+}
+
+.mention-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mention-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-chip);
+  cursor: pointer;
+}
+
+.mention-list li.active {
+  background: var(--surface-2);
+}
+
+.mention-title {
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 .style-menu {
   background: var(--surface);
   border: 1px solid var(--border);

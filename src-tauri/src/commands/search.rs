@@ -60,6 +60,16 @@ pub async fn search(
     })
 }
 
+/// What the chat composers' `@` list offers for what was typed after `@`:
+/// notes and sources by title, never the vault.
+#[tauri::command]
+pub async fn mention_candidates(
+    app: AppHandle,
+    query: String,
+) -> Result<Vec<crate::library::MentionCandidate>, String> {
+    crate::library::mention_candidates(&pool(&app)?, &query).await
+}
+
 #[tauri::command]
 pub async fn rebuild_index(app: AppHandle) -> Result<(), String> {
     embeddings::spawn_index_sweep(&app);

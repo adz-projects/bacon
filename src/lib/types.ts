@@ -360,6 +360,15 @@ export interface AskContext {
   embedding_available: boolean;
 }
 
+/** A note or source the chat composers' `@` list offers. */
+export interface MentionCandidate {
+  id: string;
+  title: string;
+  kind: 'note' | 'source';
+  /** Its folder, to tell same-titled documents apart. */
+  folder: string;
+}
+
 export interface Citation {
   chunk_id: string;
   note_id: string | null;

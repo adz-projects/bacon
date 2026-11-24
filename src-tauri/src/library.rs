@@ -25,6 +25,12 @@ pub const CONTEXT_CHAR_BUDGET: usize = 24_000;
 /// A document the user names in their question is read from its start.
 const NAMED_DOCS: usize = 3;
 const NAMED_DOC_CHUNKS: usize = 6;
+/// How many notes/sources `@` mentions may pull in, and how much of each:
+/// a mention is the user pointing at a document, so most of it comes in.
+const MENTIONED_DOCS: usize = 5;
+const MENTIONED_DOC_CHUNKS: usize = 24;
+/// How many suggestions the composers' `@` list shows.
+const MENTION_SUGGESTIONS: usize = 8;
 /// Most items listed one by one in the library map.
 const MAP_ITEM_CAP: usize = 300;
 
@@ -380,6 +386,12 @@ pub async fn retrieve_context(
     let general = retrieve(app, pool, &query, scope, CONTEXT_LIMIT).await?;
 
     let lowered = question.to_lowercase();
+    // `@` mentions first, and whole (within the budget): the user pointed at
+    // them. A previous question's mentions count too, for follow-ups.
+    let mut mentioned: Vec<search::SearchHit> = Vec::new();
+    for id in mentioned_documents(pool, &query.to_lowercase()).await? {
+        mentioned.extend(search::chunks_of_item(pool, &id, MENTIONED_DOC_CHUNKS).await?);
+    }
     let mut named: Vec<search::SearchHit> = Vec::new();
     for id in named_documents(pool, &lowered, scope).await? {
         named.extend(search::chunks_of_item(pool, &id, NAMED_DOC_CHUNKS).await?);
@@ -394,13 +406,13 @@ pub async fn retrieve_context(
     }
 
     Ok(merge_hits(
-        [named, from_folders, general],
+        [mentioned, named, from_folders, general],
         CONTEXT_CHAR_BUDGET,
     ))
 }
 
 /// Concatenate ranked lists, dropping repeats, until the size budget is spent.
-fn merge_hits(lists: [Vec<search::SearchHit>; 3], char_budget: usize) -> Vec<search::SearchHit> {
+fn merge_hits(lists: [Vec<search::SearchHit>; 4], char_budget: usize) -> Vec<search::SearchHit> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut chars = 0usize;
@@ -415,6 +427,152 @@ fn merge_hits(lists: [Vec<search::SearchHit>; 3], char_budget: usize) -> Vec<sea
         out.push(hit);
     }
     out
+}
+
+/// Notes and sources the question names with `@` (the composers' mention
+/// list inserts `@Title`; typing it by hand works the same). Unlike a title
+/// that merely appears, a mention is explicit: no minimum length and no
+/// folder scope. Same-titled documents all come in. Never the vault.
+async fn mentioned_documents(
+    pool: &SqlitePool,
+    question_lower: &str,
+) -> Result<Vec<String>, String> {
+    if !question_lower.contains('@') {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, title FROM notes WHERE folder_id <> 'vault' AND title <> ''
+         UNION ALL SELECT id, title FROM sources WHERE title <> ''",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(mentioned_in(question_lower, rows))
+}
+
+/// The ids whose `@title` appears in `question_lower` (pure). Longer titles
+/// claim their text first, so `@Plan B` is not also taken for `@Plan`; a
+/// same-titled pair shares its mention.
+fn mentioned_in(question_lower: &str, rows: Vec<(String, String)>) -> Vec<String> {
+    let mut titled: Vec<(String, String)> = rows
+        .into_iter()
+        .map(|(id, title)| (id, title.trim().to_lowercase()))
+        .filter(|(_, t)| !t.is_empty())
+        .collect();
+    titled.sort_by_key(|(_, t)| std::cmp::Reverse(t.len()));
+    let is_word = |c: char| c.is_alphanumeric();
+    let mut claimed: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for (id, title) in titled {
+        let needle = format!("@{title}");
+        let spans: Vec<(usize, usize)> = question_lower
+            .match_indices(needle.as_str())
+            .map(|(at, _)| (at, at + needle.len()))
+            .filter(|&(at, end)| {
+                let before = question_lower[..at].chars().next_back();
+                let after = question_lower[end..].chars().next();
+                !before.is_some_and(is_word) && !after.is_some_and(is_word)
+            })
+            .filter(|&(at, end)| {
+                // Free, or exactly a span a same-titled document holds.
+                claimed
+                    .iter()
+                    .all(|&(s, e)| (at, end) == (s, e) || end <= s || at >= e)
+            })
+            .collect();
+        if spans.is_empty() {
+            continue;
+        }
+        claimed.extend(spans);
+        out.push(id);
+        if out.len() == MENTIONED_DOCS {
+            break;
+        }
+    }
+    out
+}
+
+/// A note or source the composers' `@` list offers.
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct MentionCandidate {
+    pub id: String,
+    pub title: String,
+    /// `note` | `source`.
+    pub kind: &'static str,
+    /// The folder it is in, to tell same-titled documents apart.
+    pub folder: String,
+}
+
+/// Suggestions for `@query`: titles that start with it first, then titles
+/// with a word starting with it, then any that contain it; most recently
+/// changed first within each. An empty query lists the most recent. Never
+/// the vault.
+pub async fn mention_candidates(
+    pool: &SqlitePool,
+    query: &str,
+) -> Result<Vec<MentionCandidate>, String> {
+    type Row = (String, String, String, String, String);
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT n.id, n.title, 'note', coalesce(f.name, ''), n.updated_at
+           FROM notes n LEFT JOIN folders f ON f.id = n.folder_id
+          WHERE n.folder_id <> 'vault' AND n.title <> ''
+         UNION ALL
+         SELECT s.id, s.title, 'source', coalesce(f.name, ''), s.imported_at
+           FROM sources s LEFT JOIN folders f ON f.id = s.folder_id
+          WHERE s.title <> ''",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rank_mentions(query, rows))
+}
+
+fn rank_mentions(
+    query: &str,
+    mut rows: Vec<(String, String, String, String, String)>,
+) -> Vec<MentionCandidate> {
+    let q = query.trim().to_lowercase();
+    // Newest first, then by how well the title matches (a stable sort keeps
+    // recency within each tier).
+    rows.sort_by(|a, b| b.4.cmp(&a.4));
+    let tier = |title: &str| -> Option<u8> {
+        let t = title.to_lowercase();
+        if q.is_empty() || t.starts_with(&q) {
+            Some(0)
+        } else if t.match_indices(q.as_str()).any(|(at, _)| {
+            !t[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        }) {
+            Some(1)
+        } else if t.contains(&q) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut ranked: Vec<(u8, MentionCandidate)> = rows
+        .into_iter()
+        .filter_map(|(id, title, kind, folder, _)| {
+            let t = tier(&title)?;
+            Some((
+                t,
+                MentionCandidate {
+                    id,
+                    title,
+                    kind: if kind == "source" { "source" } else { "note" },
+                    folder,
+                },
+            ))
+        })
+        .collect();
+    ranked.sort_by_key(|(t, _)| *t);
+    ranked
+        .into_iter()
+        .take(MENTION_SUGGESTIONS)
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// Notes and sources whose title appears in the question as whole words.
@@ -618,12 +776,17 @@ mod tests {
     fn merging_dedupes_keeps_order_and_respects_the_budget() {
         let a = vec![hit("1", "aaaa"), hit("2", "bbbb")];
         let b = vec![hit("2", "bbbb"), hit("3", "cccc")];
-        let merged = merge_hits([a, b, vec![hit("4", "dddd")]], 100);
+        let merged = merge_hits([a, b, vec![hit("4", "dddd")], vec![]], 100);
         let ids: Vec<_> = merged.iter().map(|h| h.chunk_id.as_str()).collect();
         assert_eq!(ids, ["1", "2", "3", "4"]);
         // Over budget: stops, but always keeps at least one passage.
         let merged = merge_hits(
-            [vec![hit("1", "aaaa"), hit("2", "bbbb")], vec![], vec![]],
+            [
+                vec![hit("1", "aaaa"), hit("2", "bbbb")],
+                vec![],
+                vec![],
+                vec![],
+            ],
             6,
         );
         assert_eq!(merged.len(), 1);
@@ -704,11 +867,84 @@ mod tests {
             .await
             .unwrap();
         assert!(named.is_empty());
+        // Nor mentioning it with @, nor is it ever suggested.
+        let mentioned = mentioned_documents(&pool, "summarise @private diary")
+            .await
+            .unwrap();
+        assert!(mentioned.is_empty());
+        let offered = mention_candidates(&pool, "priv").await.unwrap();
+        assert!(offered.is_empty());
+        let all = mention_candidates(&pool, "").await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].title, "Loose thought");
         assert!(load_folders(&pool)
             .await
             .unwrap()
             .iter()
             .all(|f| f.id != "vault"));
+    }
+
+    #[test]
+    fn an_at_mention_names_a_document_whatever_its_length() {
+        let rows = || {
+            vec![
+                ("a".to_string(), "Plan".to_string()),
+                ("b".to_string(), "Plan B".to_string()),
+                ("c".to_string(), "Q3".to_string()),
+                ("d".to_string(), "Unrelated".to_string()),
+            ]
+        };
+        // The longest title claims its text: "@plan b" is Plan B, not also Plan.
+        assert_eq!(
+            mentioned_in("use @plan b as the outline", rows()),
+            vec!["b"]
+        );
+        assert_eq!(
+            mentioned_in("merge @plan b into @plan", rows()),
+            vec!["b", "a"]
+        );
+        // Short titles count when mentioned; an email address is not a mention.
+        assert_eq!(
+            mentioned_in("compare @q3 with @plan.", rows()),
+            vec!["a", "c"]
+        );
+        assert!(mentioned_in("write to plan@q3.com", rows()).is_empty());
+        // Two documents with the same title both come in.
+        let twins = vec![
+            ("x".to_string(), "Draft".to_string()),
+            ("y".to_string(), "Draft".to_string()),
+        ];
+        assert_eq!(mentioned_in("tighten @draft", twins), vec!["x", "y"]);
+        assert!(mentioned_in("no mentions here", rows()).is_empty());
+    }
+
+    #[test]
+    fn suggestions_put_title_starts_first_then_word_starts_then_the_rest() {
+        let row = |id: &str, title: &str, when: &str| {
+            (
+                id.to_string(),
+                title.to_string(),
+                "note".to_string(),
+                "General".to_string(),
+                when.to_string(),
+            )
+        };
+        let rows = vec![
+            row("1", "Notes on planning", "2026-01-03"),
+            row("2", "Planning", "2026-01-01"),
+            row("3", "Replan", "2026-01-04"),
+            row("4", "Plans for spring", "2026-01-02"),
+            row("5", "Other", "2026-01-05"),
+        ];
+        let ids: Vec<String> = rank_mentions("plan", rows.clone())
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["4", "2", "1", "3"]);
+        // No query: the most recent first.
+        let recent = rank_mentions("", rows);
+        assert_eq!(recent[0].id, "5");
+        assert_eq!(recent.len(), 5);
     }
 
     #[tokio::test]

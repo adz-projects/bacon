@@ -10,6 +10,8 @@ interface FloatingPanelProps {
   below?: boolean;
   /** Centre on the anchor instead of lining up with its left edge. */
   centered?: boolean;
+  /** Changes when the contents change size, so the panel is placed again. */
+  layoutKey?: unknown;
   className: string;
   role?: string;
   ariaLabel?: string;
@@ -25,6 +27,7 @@ export default function FloatingPanel({
   panelRef,
   below,
   centered,
+  layoutKey,
   className,
   role,
   ariaLabel,
@@ -41,7 +44,18 @@ export default function FloatingPanel({
       const h = panel.offsetHeight;
       let left = centered ? anchor.left + anchor.width / 2 - w / 2 : anchor.left;
       left = Math.min(Math.max(GAP, left), window.innerWidth - w - GAP);
-      const top = below ? anchor.bottom + GAP : anchor.top - h - GAP;
+      // Opens on its side unless there is no room there, then on the other.
+      const above = anchor.top - h - GAP;
+      const under = anchor.bottom + GAP;
+      const fitsAbove = above >= GAP;
+      const fitsBelow = under + h <= window.innerHeight - GAP;
+      const top = below
+        ? fitsBelow || !fitsAbove
+          ? under
+          : above
+        : fitsAbove || !fitsBelow
+          ? above
+          : under;
       setPos({ left, top: Math.max(GAP, top) });
     };
     place();
@@ -51,7 +65,7 @@ export default function FloatingPanel({
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [anchorRef, panelRef, below, centered]);
+  }, [anchorRef, panelRef, below, centered, layoutKey]);
 
   return createPortal(
     <div

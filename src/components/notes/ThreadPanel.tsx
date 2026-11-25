@@ -9,19 +9,37 @@ import {
   type WheelEvent as ReactWheelEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { ipc, onCommentDelta, onCommentDone } from '@/lib/ipc';
+import {
+  applyDeltaEvent,
+  applyStatusEvent,
+  initialStatus,
+  resolveVisibleStatus,
+  type StatusTracker,
+} from '@/lib/chatStatus';
+import { ipc, onCommentDelta, onCommentDone, onCommentStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
+import { extractFindingSlots, hasHumanSlot } from '@/lib/critiqueSlots';
+import { splitCommentEdits, streamingCommentFenceStatus, streamingCommentProse } from '@/lib/draft';
+import { computeInlineDiff } from '@/lib/noteDiff';
 import type { HistoryMessage, ThreadView } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
+import ChatStatusLine from '@/components/shared/ChatStatusLine';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useContextMenu } from '@/components/shared/ContextMenu';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
+import { DRAFT_THREAD_ID } from './editor/commentAnchors';
 import PartnerPanel from './PartnerPanel';
 
 export type PanelTab = 'comments' | 'partner';
+
+export interface DraftComment {
+  start: number;
+  end: number;
+  quote: string;
+}
 
 interface ThreadPanelProps {
   noteId: string;
@@ -32,6 +50,13 @@ interface ThreadPanelProps {
   onTabChange: (tab: PanelTab) => void;
   threads: ThreadView[];
   activeThreadId: string | null;
+  /** Ephemeral margin draft before the first send or save-as-note. */
+  draftComment?: DraftComment | null;
+  onSubmitDraft?: (
+    message: string,
+    mode: 'ask' | 'note'
+  ) => Promise<{ failedThreadId: string; error: string } | void>;
+  onCancelDraft?: () => void;
   /** Select a thread and scroll the note to its passage. */
   onFocusThread: (threadId: string) => void;
   /** Reload the thread list (after a reply, a resolve, a delete…). */
@@ -51,6 +76,14 @@ interface ThreadPanelProps {
   /** How tall the comment column is, so the note can scroll far enough to
       show its last card. */
   onMarginHeight?: (height: number) => void;
+  /** Live selection in the note editor (for Partner context). */
+  editorSelection?: { from: number; to: number; text: string } | null;
+  /** Open inline Diff mode on the note against a snapshot. */
+  onShowDiff?: (versionId?: string | null) => void;
+  /** Reveal a passage inside the note editor. */
+  onRevealQuote?: (quote: string) => void;
+  /** Focus and select a `[YOUR TURN: …]` placeholder after inserting a slot. */
+  onSlotInserted?: (hintByteOffset: number, insertedText: string) => void;
 }
 
 /** Space between cards that would otherwise overlap. */
@@ -94,6 +127,9 @@ export default function ThreadPanel({
   onTabChange,
   threads,
   activeThreadId,
+  draftComment = null,
+  onSubmitDraft,
+  onCancelDraft,
   onFocusThread,
   onChanged,
   onBeforeSend,
@@ -102,18 +138,36 @@ export default function ThreadPanel({
   layoutTick = 0,
   noteScrollRef,
   onMarginHeight,
+  editorSelection = null,
+  onShowDiff,
+  onRevealQuote,
+  onSlotInserted,
 }: ThreadPanelProps) {
   const [histories, setHistories] = useState<Record<string, HistoryMessage[]>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [draftText, setDraftText] = useState('');
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [editingSuggestion, setEditingSuggestion] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [trackers, setTrackers] = useState<Record<string, StatusTracker>>({});
+  const [busyThreads, setBusyThreads] = useState<Record<string, boolean>>({});
   const [deleting, setDeleting] = useState<ThreadView | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const currentNote = useNotesStore((s) => s.currentNote);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const draftInputRef = useRef<HTMLTextAreaElement>(null);
 
   const active = threads.filter((t) => t.status !== 'resolved');
   const resolved = threads.filter((t) => t.status === 'resolved');
+
+  useEffect(() => {
+    setDraftText('');
+    setDraftBusy(false);
+    if (draftComment) {
+      requestAnimationFrame(() => draftInputRef.current?.focus());
+    }
+  }, [draftComment]);
 
   // In the margin, a comment whose passage is highlighted sits beside it;
   // detached and resolved comments are listed after the last of those.
@@ -122,11 +176,24 @@ export default function ThreadPanel({
     const y = t.status === 'open' ? (threadTop?.(t.id) ?? null) : null;
     if (y !== null) anchorTops.set(t.id, y);
   }
-  const anchored = active
-    .filter((t) => anchorTops.has(t.id))
-    .sort((a, b) => anchorTops.get(a.id)! - anchorTops.get(b.id)!);
+  const draftY = draftComment ? (threadTop?.(DRAFT_THREAD_ID) ?? null) : null;
+  if (draftY !== null) anchorTops.set(DRAFT_THREAD_ID, draftY);
+
+  type AnchoredEntry =
+    { id: string; kind: 'thread'; thread: ThreadView } | { id: string; kind: 'draft' };
+
+  const anchored: AnchoredEntry[] = [
+    ...active
+      .filter((t) => anchorTops.has(t.id))
+      .map((thread) => ({ id: thread.id, kind: 'thread' as const, thread })),
+    ...(draftComment && anchorTops.has(DRAFT_THREAD_ID)
+      ? [{ id: DRAFT_THREAD_ID, kind: 'draft' as const }]
+      : []),
+  ].sort((a, b) => anchorTops.get(a.id)! - anchorTops.get(b.id)!);
+
   const loose = active.filter((t) => !anchorTops.has(t.id));
-  const anchoredKey = anchored.map((t) => `${t.id}@${anchorTops.get(t.id)}`).join(',');
+  const draftLoose = Boolean(draftComment && !anchorTops.has(DRAFT_THREAD_ID));
+  const anchoredKey = anchored.map((item) => `${item.id}@${anchorTops.get(item.id)}`).join(',');
 
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -151,23 +218,34 @@ export default function ThreadPanel({
     if (tab !== 'comments') return;
     const track = trackRef.current;
     if (!track) return;
-    // The track moves with the note's scrolling, as the passages do, so a
-    // card's place relative to it does not change when the note scrolls.
     const base = track.getBoundingClientRect().top;
     const head = 0;
     let bottom = head;
     const tops: Record<string, number> = {};
-    for (const t of anchored) {
-      const desired = anchorTops.get(t.id)! - base - CARD_MARGIN / 2;
+    for (const item of anchored) {
+      const desired = anchorTops.get(item.id)! - base - CARD_MARGIN / 2;
       const top = Math.max(desired, bottom + (bottom === head ? 0 : GAP));
-      tops[t.id] = Math.round(top);
-      bottom = top + (cardRefs.current[t.id]?.offsetHeight ?? 0) + CARD_MARGIN;
+      tops[item.id] = Math.round(top);
+      bottom = top + (cardRefs.current[item.id]?.offsetHeight ?? 0) + CARD_MARGIN;
     }
     const restTop = Math.round(bottom + (anchored.length > 0 ? GAP : 0));
     const next = { tops, restTop, height: restTop + (restRef.current?.offsetHeight ?? 0) };
     setLayout((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchoredKey, layoutTick, measureTick, threads, histories, streaming, showResolved, tab]);
+  }, [
+    anchoredKey,
+    layoutTick,
+    measureTick,
+    threads,
+    histories,
+    streaming,
+    showResolved,
+    tab,
+    draftComment,
+    editingSuggestion,
+    trackers,
+    busyThreads,
+  ]);
 
   // Histories live in the engine; re-fetch them when the set of threads
   // changes (not on every anchor update).
@@ -187,9 +265,48 @@ export default function ThreadPanel({
   useEffect(() => {
     const un1 = onCommentDelta((p) => {
       setStreaming((prev) => ({ ...prev, [p.thread_id]: (prev[p.thread_id] ?? '') + p.text }));
+      setTrackers((prev) => ({
+        ...prev,
+        [p.thread_id]: applyDeltaEvent(prev[p.thread_id]),
+      }));
     });
-    const un2 = onCommentDone((p) => {
+    const un2 = onCommentStatus((p) => {
+      if (p.phase === 'clear') {
+        setTrackers((prev) => {
+          if (!(p.thread_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[p.thread_id];
+          return next;
+        });
+        setBusyThreads((prev) => {
+          if (!(p.thread_id in prev)) return prev;
+          const next = { ...prev };
+          delete next[p.thread_id];
+          return next;
+        });
+        setBusy((cur) => (cur === p.thread_id ? null : cur));
+        return;
+      }
+      setBusyThreads((prev) => (prev[p.thread_id] ? prev : { ...prev, [p.thread_id]: true }));
+      setTrackers((prev) => ({
+        ...prev,
+        [p.thread_id]: applyStatusEvent(prev[p.thread_id], p.status, p.phase),
+      }));
+    });
+    const un3 = onCommentDone((p) => {
       setStreaming((prev) => {
+        const next = { ...prev };
+        delete next[p.thread_id];
+        return next;
+      });
+      setTrackers((prev) => {
+        if (!(p.thread_id in prev)) return prev;
+        const next = { ...prev };
+        delete next[p.thread_id];
+        return next;
+      });
+      setBusyThreads((prev) => {
+        if (!(p.thread_id in prev)) return prev;
         const next = { ...prev };
         delete next[p.thread_id];
         return next;
@@ -204,6 +321,7 @@ export default function ThreadPanel({
     return () => {
       void un1.then((f) => f());
       void un2.then((f) => f());
+      void un3.then((f) => f());
     };
   }, [loadHistories, onChanged]);
 
@@ -228,11 +346,7 @@ export default function ThreadPanel({
   }, [layout.height, tab, onMarginHeight]);
   useEffect(() => () => onMarginHeight?.(0), [onMarginHeight]);
 
-  // Bring the focused thread's card into view when its text is clicked, by
-  // scrolling the note (the cards move with it). Only once the card has been
-  // placed beside its passage: a card just created (or a panel just opened)
-  // first renders at the top of the column, and scrolling to it there threw
-  // the note back to its start.
+  // Bring the focused thread's card (or draft card) into view when clicked.
   const revealPending = useRef<string | null>(null);
   useEffect(() => {
     revealPending.current = activeThreadId;
@@ -240,11 +354,15 @@ export default function ThreadPanel({
   useEffect(() => {
     const id = revealPending.current;
     if (!id || id !== activeThreadId) return;
-    const thread = threads.find((t) => t.id === id);
-    if (!thread) return;
-    // An open comment waits for its highlight (the editor draws it after the
-    // thread list arrives) and then for its place in the margin.
-    if (thread.status === 'open' && (!anchorTops.has(id) || layout.tops[id] === undefined)) return;
+    const isDraft = id === DRAFT_THREAD_ID;
+    const thread = isDraft ? null : threads.find((t) => t.id === id);
+    if (!isDraft && !thread) return;
+    if (
+      (isDraft || thread?.status === 'open') &&
+      (!anchorTops.has(id) || layout.tops[id] === undefined)
+    ) {
+      return;
+    }
     const card = cardRefs.current[id];
     const viewport = viewportRef.current;
     const scroll = noteScrollRef?.current;
@@ -256,7 +374,7 @@ export default function ThreadPanel({
     else if (c.bottom > v.bottom)
       scroll.scrollTop += Math.min(c.bottom - v.bottom + 8, c.top - v.top);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeThreadId, layout, threads, noteScrollRef]);
+  }, [activeThreadId, layout, threads, noteScrollRef, draftComment]);
 
   // Scrolling over the comment column scrolls the note, as it always did.
   const forwardWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
@@ -266,10 +384,29 @@ export default function ThreadPanel({
     scroll.scrollTop += e.deltaY * unit;
   };
 
+  const submitDraft = async (mode: 'ask' | 'note') => {
+    const message = draftText.trim();
+    if (!message || draftBusy || !onSubmitDraft) return;
+    setDraftBusy(true);
+    try {
+      const outcome = await onSubmitDraft(message, mode);
+      if (outcome?.failedThreadId) {
+        setDrafts((prev) => ({ ...prev, [outcome.failedThreadId]: message }));
+        useToastStore.getState().show(outcome.error, 'warn');
+      }
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
   const send = async (threadId: string) => {
     const message = (drafts[threadId] ?? '').trim();
     if (!message) return;
     setBusy(threadId);
+    setBusyThreads((prev) => ({ ...prev, [threadId]: true }));
+    setTrackers((prev) => ({ ...prev, [threadId]: initialStatus('Reading note…') }));
     setDrafts((prev) => ({ ...prev, [threadId]: '' }));
     try {
       // The model reads the whole note: make sure it has the text as it is now.
@@ -278,16 +415,41 @@ export default function ThreadPanel({
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
       setBusy(null);
+      setBusyThreads((prev) => {
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      setTrackers((prev) => {
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
     }
   };
 
-  const accept = async (suggestionId: string) => {
+  const accept = async (
+    suggestionId: string,
+    customReplacement: string | null,
+    slotInsertInfo: { hintStart: number; text: string } | null
+  ) => {
     try {
       // The suggestion is applied to the saved body: save the typing first.
       await onBeforeSend?.();
-      const note = await ipc.acceptSuggestion(suggestionId);
+      const note = await ipc.acceptSuggestion(suggestionId, customReplacement);
       useNotesStore.setState({ currentNote: note, dirty: false });
+      setEditingSuggestion((prev) => {
+        if (!(suggestionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[suggestionId];
+        return next;
+      });
       await onChanged();
+      if (slotInsertInfo) {
+        requestAnimationFrame(() =>
+          onSlotInserted?.(slotInsertInfo.hintStart, slotInsertInfo.text)
+        );
+      }
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
@@ -296,7 +458,25 @@ export default function ThreadPanel({
   const reject = async (suggestionId: string) => {
     try {
       await ipc.rejectSuggestion(suggestionId);
+      setEditingSuggestion((prev) => {
+        if (!(suggestionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[suggestionId];
+        return next;
+      });
       await onChanged();
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const insertSlot = async (thread: ThreadView, slotText: string) => {
+    try {
+      await onBeforeSend?.();
+      const note = await ipc.insertThreadSlot(thread.id, slotText);
+      useNotesStore.setState({ currentNote: note, dirty: false });
+      await onChanged();
+      requestAnimationFrame(() => onSlotInserted?.(thread.anchor_start, slotText));
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
@@ -308,6 +488,20 @@ export default function ThreadPanel({
       await onChanged();
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const isThreadEmpty = (t: ThreadView) =>
+    !t.finding &&
+    !t.user_note &&
+    (histories[t.id]?.length ?? 0) === 0 &&
+    t.suggestions.length === 0;
+
+  const requestDelete = (thread: ThreadView) => {
+    if (isThreadEmpty(thread)) {
+      void run(() => ipc.deleteThread(thread.id));
+    } else {
+      setDeleting(thread);
     }
   };
 
@@ -333,14 +527,104 @@ export default function ThreadPanel({
                 label: 'Resolve',
                 run: () => void run(() => ipc.resolveThread(thread.id)),
               },
-          { kind: 'item', label: 'Delete comment…', danger: true, run: () => setDeleting(thread) },
+          {
+            kind: 'item',
+            label: isThreadEmpty(thread) ? 'Delete comment' : 'Delete comment…',
+            danger: true,
+            run: () => requestDelete(thread),
+          },
         ],
       ],
     };
   });
 
+  const renderDraftCard = (place?: CSSProperties) => {
+    if (!draftComment) return null;
+    return (
+      <div
+        className="card thread-card active"
+        key={DRAFT_THREAD_ID}
+        ref={(el) => {
+          cardRefs.current[DRAFT_THREAD_ID] = el;
+          observe(el);
+        }}
+        style={{ margin: '0.5rem', ...place }}
+      >
+        <div className="thread-head">
+          <span className="thread-quote">
+            “{draftComment.quote.slice(0, 120)}
+            {draftComment.quote.length > 120 ? '…' : ''}”
+          </span>
+          <span className="thread-actions">
+            <button
+              className="icon-btn thread-delete"
+              onClick={() => onCancelDraft?.()}
+              aria-label="Discard comment"
+              title="Discard (Escape)"
+            >
+              <CrossIcon />
+            </button>
+          </span>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitDraft('ask');
+          }}
+          style={{ marginTop: '0.45rem' }}
+        >
+          <GrowingTextarea
+            ref={draftInputRef}
+            maxLines={4}
+            value={draftText}
+            onValueChange={setDraftText}
+            onSubmit={() => void submitDraft('ask')}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !draftText.trim()) {
+                e.preventDefault();
+                onCancelDraft?.();
+              }
+            }}
+            placeholder="Ask about this passage, or keep a margin note… @ brings in a note"
+            aria-label="Comment on the selected passage"
+            style={{ width: '100%', fontSize: '0.82rem' }}
+            disabled={draftBusy}
+          />
+          <div className="form-actions" style={{ marginTop: '0.45rem' }}>
+            <button type="submit" className="primary-btn" disabled={draftBusy || !draftText.trim()}>
+              Send
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={draftBusy || !draftText.trim()}
+              onClick={() => void submitDraft('note')}
+              title="Save this as your own margin note without asking the assistant"
+            >
+              Keep as note
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  };
+
   const renderThread = (thread: ThreadView, place?: CSSProperties) => {
     const isResolved = thread.status === 'resolved';
+    const slots = !isResolved && thread.finding ? extractFindingSlots(thread.finding) : [];
+    const liveStream = streaming[thread.id];
+    const visibleStream = liveStream !== undefined ? streamingCommentProse(liveStream) : '';
+    const fenceStatus = liveStream !== undefined ? streamingCommentFenceStatus(liveStream) : null;
+    const isThreadBusy =
+      busy === thread.id || Boolean(busyThreads[thread.id]) || liveStream !== undefined;
+    const statusLine = resolveVisibleStatus(
+      isThreadBusy,
+      visibleStream,
+      fenceStatus,
+      trackers[thread.id],
+      'Reading note…'
+    );
+
     return (
       <div
         className={`card thread-card${thread.id === activeThreadId ? ' active' : ''}${
@@ -394,7 +678,7 @@ export default function ThreadPanel({
             )}
             <button
               className="icon-btn thread-delete"
-              onClick={() => setDeleting(thread)}
+              onClick={() => requestDelete(thread)}
               aria-label="Delete comment"
               title="Delete"
             >
@@ -402,65 +686,177 @@ export default function ThreadPanel({
             </button>
           </span>
         </div>
+        {thread.user_note && <div className="thread-msg user">{thread.user_note}</div>}
         {thread.finding && (
           // What the critique found here: the thread's first card.
           <div className="thread-msg assistant critique-finding">
             <AnswerText text={thread.finding} citations={[]} onCite={() => {}} />
+            {slots.length > 0 && thread.status === 'open' && (
+              <div className="critique-slot-actions">
+                {slots.map((slot, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => void insertSlot(thread, slot.text)}
+                    title="Insert this sketch into the note and select the [YOUR TURN: …] slot to fill in"
+                  >
+                    {slots.length === 1
+                      ? 'Insert & fill in'
+                      : `Insert ${slot.label || 'slot'} & fill in`}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
-        {(histories[thread.id] ?? []).map((m, i, all) =>
-          m.role === 'assistant' ? (
+        {(histories[thread.id] ?? []).map((m, i, all) => {
+          if (m.role !== 'assistant') {
+            return (
+              <div key={i} className={`thread-msg ${m.role}`}>
+                {m.text}
+              </div>
+            );
+          }
+          const { prose, editCount } = splitCommentEdits(m.text);
+          return (
             <CollapsibleReply
               key={i}
               className="thread-msg assistant"
-              contentKey={m.text}
+              contentKey={prose || m.text}
               initiallyExpanded={i === all.length - 1}
             >
-              <AnswerText
-                text={m.text}
-                citations={m.citations ?? []}
-                onCite={(c) => void openCitation(c)}
-              />
+              {prose.trim() !== '' ? (
+                <AnswerText
+                  text={prose}
+                  citations={m.citations ?? []}
+                  onCite={(c) => void openCitation(c)}
+                />
+              ) : (
+                <span className="hint">
+                  {editCount === 1
+                    ? 'Proposed an edit below.'
+                    : `Proposed ${editCount} edit options below.`}
+                </span>
+              )}
             </CollapsibleReply>
-          ) : (
-            <div key={i} className={`thread-msg ${m.role}`}>
-              {m.text}
-            </div>
-          )
-        )}
-        {streaming[thread.id] !== undefined && (
+          );
+        })}
+        {visibleStream.trim() !== '' && (
           <div className="thread-msg assistant">
-            <AnswerText text={streaming[thread.id]} citations={[]} onCite={() => {}} />▍
+            <AnswerText text={visibleStream} citations={[]} onCite={() => {}} />
+            {!statusLine && '▍'}
           </div>
         )}
-        {busy === thread.id && streaming[thread.id] === undefined && (
-          <div className="thread-msg assistant hint">Reading your note and library…</div>
-        )}
+        {statusLine && <ChatStatusLine status={statusLine} compact />}
         {!isResolved &&
           thread.suggestions
             .filter((s) => s.status === 'pending')
-            .map((s) => (
-              <div key={s.id} className="suggestion-card">
-                <div className="card-sub">{s.label ?? 'Proposed edit'}</div>
-                <pre className="suggestion-preview">{s.replacement}</pre>
-                <div className="form-actions" style={{ marginTop: '0.4rem' }}>
-                  <button
-                    className="primary-btn"
-                    onClick={() => void accept(s.id)}
-                    title={
-                      s.label
-                        ? 'Put this sketch into the note in place of the passage; the previous text is kept in History and any other sketch is set aside'
-                        : undefined
-                    }
-                  >
-                    Accept
-                  </button>
-                  <button className="ghost-btn" onClick={() => void reject(s.id)}>
-                    Reject
-                  </button>
+            .map((s) => {
+              const isEditing = s.id in editingSuggestion;
+              const targetText = isEditing ? editingSuggestion[s.id] : s.replacement;
+              const isSlot = hasHumanSlot(targetText);
+              const diffParts = isEditing
+                ? []
+                : computeInlineDiff(thread.anchor_quote, s.replacement);
+              return (
+                <div key={s.id} className="suggestion-card">
+                  <div className="card-sub">{s.label ?? 'Proposed edit'}</div>
+                  {isEditing ? (
+                    <GrowingTextarea
+                      maxLines={8}
+                      value={editingSuggestion[s.id]}
+                      onValueChange={(v) =>
+                        setEditingSuggestion((prev) => ({ ...prev, [s.id]: v }))
+                      }
+                      onSubmit={() => {
+                        if (editingSuggestion[s.id].trim()) {
+                          void accept(
+                            s.id,
+                            editingSuggestion[s.id],
+                            isSlot ? { hintStart: thread.anchor_start, text: targetText } : null
+                          );
+                        }
+                      }}
+                      className="suggestion-edit"
+                      aria-label="Edit proposed replacement"
+                    />
+                  ) : (
+                    <div className="suggestion-diff">
+                      {diffParts.length > 0 ? (
+                        diffParts.map((part, idx) =>
+                          part.removed ? (
+                            <del key={idx} className="diff-del-inline">
+                              {part.text}
+                            </del>
+                          ) : part.added ? (
+                            <ins key={idx} className="diff-add-inline">
+                              {part.text}
+                            </ins>
+                          ) : (
+                            <span key={idx}>{part.text}</span>
+                          )
+                        )
+                      ) : (
+                        <span>{s.replacement}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="form-actions" style={{ marginTop: '0.4rem' }}>
+                    <button
+                      className="primary-btn"
+                      disabled={isEditing && !editingSuggestion[s.id].trim()}
+                      onClick={() =>
+                        void accept(
+                          s.id,
+                          isEditing ? editingSuggestion[s.id] : null,
+                          isSlot ? { hintStart: thread.anchor_start, text: targetText } : null
+                        )
+                      }
+                      title={
+                        isSlot
+                          ? 'Insert into the note and select the [YOUR TURN: …] slot to fill in'
+                          : s.label
+                            ? 'Put this sketch into the note in place of the passage; the previous text is kept in History and any other sketch is set aside'
+                            : undefined
+                      }
+                    >
+                      {isSlot ? 'Insert & fill in' : 'Accept'}
+                    </button>
+                    {isEditing ? (
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() =>
+                          setEditingSuggestion((prev) => {
+                            const next = { ...prev };
+                            delete next[s.id];
+                            return next;
+                          })
+                        }
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          onClick={() =>
+                            setEditingSuggestion((prev) => ({ ...prev, [s.id]: s.replacement }))
+                          }
+                        >
+                          Edit
+                        </button>
+                        <button className="ghost-btn" onClick={() => void reject(s.id)}>
+                          Reject
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
         {thread.status === 'open' && (
           <form
             onSubmit={(e) => {
@@ -521,7 +917,7 @@ export default function ThreadPanel({
                 className="panel-tab"
                 onClick={() => onTabChange('comments')}
               >
-                Comments{threads.length > 0 ? ` (${threads.length})` : ''}
+                Comments{active.length > 0 ? ` (${active.length})` : ''}
               </button>
               <button
                 role="tab"
@@ -537,7 +933,7 @@ export default function ThreadPanel({
               ✕
             </button>
           </div>
-          {tab === 'comments' && active.length === 0 && (
+          {tab === 'comments' && active.length === 0 && !draftComment && (
             <p className="hint thread-margin-hint">
               Select text in the note and press Comment to start a thread. The commented passage
               stays highlighted and moves with the text as you edit. Resolve a comment (✓) to
@@ -550,23 +946,30 @@ export default function ThreadPanel({
             noteId={noteId}
             noteBody={noteBody}
             focusTick={partnerFocusTick}
+            openCommentCount={active.length}
+            editorSelection={editorSelection}
             onBeforeSend={onBeforeSend}
             onChanged={onChanged}
             onShowComments={() => onTabChange('comments')}
+            onShowDiff={onShowDiff}
+            onRevealQuote={onRevealQuote}
           />
         )}
       </>
       {tab === 'comments' && (
         <div className="thread-viewport" ref={viewportRef} onWheel={forwardWheel}>
           <div className="thread-track" ref={trackRef}>
-            {anchored.map((t) =>
-              renderThread(t, {
+            {anchored.map((item) => {
+              const place: CSSProperties = {
                 position: 'absolute',
                 left: 0,
                 right: 0,
-                top: layout.tops[t.id] ?? 0,
-              })
-            )}
+                top: layout.tops[item.id] ?? 0,
+              };
+              return item.kind === 'draft'
+                ? renderDraftCard(place)
+                : renderThread(item.thread, place);
+            })}
             <div
               ref={(el) => {
                 restRef.current = el;
@@ -575,6 +978,7 @@ export default function ThreadPanel({
               className="thread-rest"
               style={{ position: 'absolute', left: 0, right: 0, top: layout.restTop }}
             >
+              {draftLoose && renderDraftCard()}
               {loose.map((t) => renderThread(t))}
               {resolved.length > 0 && (
                 <>

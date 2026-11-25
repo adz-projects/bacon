@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { resolveVisibleStatus, type StatusTracker } from '@/lib/chatStatus';
+import { streamingAskFenceStatus } from '@/lib/draft';
 import { stripActionsBlock } from '@/lib/organize';
 import type { Citation, HistoryMessage } from '@/lib/types';
 import AnswerText from '@/components/shared/AnswerText';
+import ChatStatusLine from '@/components/shared/ChatStatusLine';
 
 interface ChatTranscriptProps {
   messages: HistoryMessage[];
   /** The reply as it streams in (not yet part of `messages`). */
   streaming: string;
   busy: boolean;
+  tracker?: StatusTracker;
+  fallbackStatus?: string;
   onCite: (citation: Citation) => void;
   /** Offer "save as note" under each answer; gets the answer and the question it answered. */
   onSave?: (answer: string, question: string) => void;
@@ -24,6 +29,8 @@ export default function ChatTranscript({
   messages,
   streaming,
   busy,
+  tracker,
+  fallbackStatus = 'Getting context from your library…',
   onCite,
   onSave,
   saveLabel = 'Save as note',
@@ -31,6 +38,16 @@ export default function ChatTranscript({
   afterAnswer,
 }: ChatTranscriptProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const visibleStream = streaming ? stripActionsBlock(streaming) : '';
+  const fenceStatus = streaming ? streamingAskFenceStatus(streaming) : null;
+  const statusLine = resolveVisibleStatus(
+    busy,
+    visibleStream,
+    fenceStatus,
+    tracker,
+    fallbackStatus
+  );
+
   // Each message's preceding question, in one pass (not a scan per message
   // per streamed token).
   const questions = useMemo(() => {
@@ -42,7 +59,7 @@ export default function ChatTranscript({
   }, [messages]);
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
-  }, [messages, streaming, busy]);
+  }, [messages, streaming, busy, statusLine]);
 
   return (
     <div className={className} role="log" aria-live="polite" aria-label="Conversation">
@@ -75,14 +92,13 @@ export default function ChatTranscript({
           </div>
         );
       })}
-      {streaming && (
+      {visibleStream.trim() !== '' && (
         <div className="thread-msg assistant">
-          <AnswerText text={stripActionsBlock(streaming)} citations={[]} onCite={onCite} />▍
+          <AnswerText text={visibleStream} citations={[]} onCite={onCite} />
+          {!statusLine && '▍'}
         </div>
       )}
-      {busy && !streaming && (
-        <div className="thread-msg assistant hint">Searching your library…</div>
-      )}
+      {statusLine && <ChatStatusLine status={statusLine} />}
       <div ref={bottomRef} />
     </div>
   );

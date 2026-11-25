@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ipc, onAskDelta, onAskDone } from '@/lib/ipc';
+import {
+  applyDeltaEvent,
+  applyStatusEvent,
+  initialStatus,
+  type StatusTracker,
+} from '@/lib/chatStatus';
+import { ipc, onAskDelta, onAskDone, onAskStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import type {
   AppliedChanges,
@@ -41,6 +47,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
   >({});
   const [streaming, setStreaming] = useState('');
   const [busy, setBusy] = useState(false);
+  const [statusTracker, setStatusTracker] = useState<StatusTracker | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -68,6 +75,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
     setConversation(conv);
     convRef.current = conv.id;
     setChangeSets({});
+    setStatusTracker(undefined);
     const history = await ipc.conversationHistory(conv.id).catch(() => []);
     // Only if it is still the conversation on screen.
     if (convRef.current === conv.id) setMessages(history);
@@ -94,12 +102,20 @@ export default function AskBox({ onClose }: AskBoxProps) {
 
   useEffect(() => {
     const un1 = onAskDelta((p) => {
-      if (p.conversation_id === convRef.current) setStreaming((prev) => prev + p.text);
+      if (p.conversation_id === convRef.current) {
+        setStreaming((prev) => prev + p.text);
+        setStatusTracker((prev) => applyDeltaEvent(prev));
+      }
     });
-    const un2 = onAskDone((p) => {
+    const un2 = onAskStatus((p) => {
+      if (p.conversation_id !== convRef.current) return;
+      setStatusTracker((prev) => applyStatusEvent(prev, p.status, p.phase));
+    });
+    const un3 = onAskDone((p) => {
       if (p.conversation_id !== convRef.current) return;
       setBusy(false);
       setStreaming('');
+      setStatusTracker(undefined);
       if (p.error) setError(p.error);
       void ipc.conversationHistory(p.conversation_id).then((history) => {
         if (convRef.current !== p.conversation_id) return;
@@ -115,6 +131,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
     return () => {
       void un1.then((f) => f());
       void un2.then((f) => f());
+      void un3.then((f) => f());
     };
   }, []);
 
@@ -162,6 +179,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
     }
     setBusy(true);
     setStreaming('');
+    setStatusTracker(initialStatus('Getting context from your library…'));
     setHits(null);
     setQuestion('');
     try {
@@ -175,6 +193,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       await ipc.askSend(conv.id, q);
     } catch (e) {
       setBusy(false);
+      setStatusTracker(undefined);
       setError(String(e));
     }
   };
@@ -185,6 +204,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       const conv = await ipc.startConversation(null, 'Ask everything');
       setError(null);
       setStreaming('');
+      setStatusTracker(undefined);
       setHits(null);
       await adopt(conv);
       inputRef.current?.focus();
@@ -273,6 +293,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
             messages={messages}
             streaming={streaming}
             busy={busy}
+            tracker={statusTracker}
             onCite={(c) => void cite(c)}
             onSave={(text, asked) => void saveAsNote(text, asked)}
             afterAnswer={(i) => {

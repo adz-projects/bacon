@@ -2,6 +2,7 @@
 //! `bigtiny2-client` — never hand-rolled. One turn per session; a second
 //! concurrent send is 409.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bigtiny2_client::sse::{drain_complete_frames, parse_frame};
@@ -11,6 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::bigtiny::client::BigTinyClient;
+use crate::progress::{StatusUpdate, StreamProgress};
 
 /// A turn that goes quiet for this long is treated as dead (the engine
 /// keeps the stream alive with 15s keepalives).
@@ -110,16 +112,21 @@ pub async fn cancel(client: &BigTinyClient, session_id: &str) {
 }
 
 /// Send one turn, accumulating the assistant text; `on_delta` receives each
-/// text chunk as it arrives. Callers go through `failover::send_turn`, which
-/// walks a use's main and fallback models. With `first_response_limit`, a model that has not begun
-/// answering by then is treated as down (`outcome.failover`), so the caller can
-/// move on; once text flows only the idle limit applies.
-pub async fn stream_send(
+/// text chunk as it arrives and `on_status` receives live 1-line progress
+/// updates derived from SSE events (`ToolStart`, `ToolFinish`,
+/// `ReasoningDelta`, `Compaction`, `ModelFailover`). Callers go through
+/// `failover::send_turn` / `send_turn_with_status`.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_send_with_status(
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
     first_response_limit: Option<Duration>,
+    thinking_label: &str,
+    mcp_servers: &HashMap<String, String>,
+    emit_start: bool,
     mut on_delta: impl FnMut(&str),
+    mut on_status: impl FnMut(StatusUpdate),
 ) -> Result<TurnOutcome, String> {
     let started = std::time::Instant::now();
     let stalled = |limit: Duration| TurnOutcome {
@@ -165,6 +172,10 @@ pub async fn stream_send(
         return Err(format!("the engine answered {status}: {body}"));
     }
 
+    let mut progress = StreamProgress::new(thinking_label, mcp_servers);
+    if emit_start {
+        progress.emit_initial(&mut on_status);
+    }
     let mut outcome = TurnOutcome::default();
     let mut bytes = resp.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
@@ -202,6 +213,7 @@ pub async fn stream_send(
         buffer.extend_from_slice(&chunk);
         for frame in drain_complete_frames(&mut buffer, &mut scan_from) {
             if let Some(frame) = parse_frame(&frame) {
+                progress.on_sse(&frame.event, &mut on_status);
                 handle_event(&frame.event, &mut outcome, &mut on_delta);
             }
         }

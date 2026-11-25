@@ -144,6 +144,16 @@ pub async fn clear_decisions(pool: &SqlitePool, note_id: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Whether `name` matches the reserved `author_context_tag` (case-insensitive).
+/// Model auto-tagging must never attach this tag, because tagged notes calibrate
+/// every AI prompt across Partner, Critique, and Comments.
+pub fn is_reserved_tag(name: &str, reserved: Option<&str>) -> bool {
+    let Some(reserved) = reserved.map(str::trim).filter(|r| !r.is_empty()) else {
+        return false;
+    };
+    name.trim().eq_ignore_ascii_case(reserved)
+}
+
 /// Auto-tag a note without moving it (it is not a default-placed TBF note).
 /// Tags are merged as model-added and logged as a tag-only entry so they stay
 /// undoable in one action (rule 5). Returns the tag names actually added.
@@ -152,13 +162,15 @@ pub async fn apply_tags_only(
     note: &notes::Note,
     decision: &FilerDecision,
     max_new_tags: u32,
+    reserved_tag: Option<&str>,
 ) -> Result<Vec<String>, String> {
     // The vault is never tagged by a model (the note may have been moved
     // there while the model was deciding).
     if decision.tags.is_empty() || notes::in_vault(pool, &note.id).await? {
         return Ok(Vec::new());
     }
-    let (tag_ids, tag_names) = resolve_tags(pool, &decision.tags, max_new_tags).await?;
+    let (tag_ids, tag_names) =
+        resolve_tags(pool, &decision.tags, max_new_tags, reserved_tag).await?;
     let before = tags::for_note(pool, &note.id).await?;
     tags::add_note_tags(pool, &note.id, &tag_ids, "model").await?;
     let after = tags::for_note(pool, &note.id).await?;
@@ -239,6 +251,7 @@ pub async fn apply_decision(
     decision: &FilerDecision,
     confidence_threshold: f32,
     max_new_tags: u32,
+    reserved_tag: Option<&str>,
 ) -> Result<FilingOutcome, String> {
     if !can_file(note) {
         return Ok(FilingOutcome::Skipped);
@@ -261,12 +274,13 @@ pub async fn apply_decision(
     // Rule 3: no folder, or not confident enough: the note stays. The tags
     // are still worth having, and the decision is still recorded.
     let Some(target) = target.filter(|_| decision.confidence >= confidence_threshold) else {
-        apply_tags_only(pool, note, decision, max_new_tags).await?;
+        apply_tags_only(pool, note, decision, max_new_tags, reserved_tag).await?;
         let decision_id = record_decision(pool, &note.id, None, decision, None).await?;
         return Ok(FilingOutcome::Stayed { decision_id });
     };
 
-    let (tag_ids, tag_names) = resolve_tags(pool, &decision.tags, max_new_tags).await?;
+    let (tag_ids, tag_names) =
+        resolve_tags(pool, &decision.tags, max_new_tags, reserved_tag).await?;
     let Some(entry_id) = file_note(pool, note, &target.id, &tag_ids).await? else {
         // The note was placed (or vaulted) while the model ran: leave it be.
         tags::prune_orphans(pool).await?;
@@ -307,17 +321,22 @@ async fn make_folder(
 }
 
 /// Rule 4: prefer existing tags (case-insensitive); create at most
-/// `max_new_tags` new ones.
+/// `max_new_tags` new ones. Never attach `reserved_tag` (the user's
+/// author-context tag).
 async fn resolve_tags(
     pool: &SqlitePool,
     wanted: &[String],
     max_new_tags: u32,
+    reserved_tag: Option<&str>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let existing = tags::list(pool).await?;
     let mut ids = Vec::new();
     let mut names = Vec::new();
     let mut created = 0u32;
     for name in wanted {
+        if is_reserved_tag(name, reserved_tag) {
+            continue;
+        }
         if let Some(tag) = existing.iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
             if !ids.contains(&tag.id) {
                 ids.push(tag.id.clone());
@@ -668,6 +687,7 @@ pub async fn decide_with_decider(
     note: &notes::Note,
     want_folder: bool,
     threshold: f32,
+    reserved_tag: Option<&str>,
 ) -> Result<Option<FilerDecision>, String> {
     let state = note_state(note);
 
@@ -699,6 +719,7 @@ pub async fn decide_with_decider(
         .await?
         .into_iter()
         .map(|t| t.name)
+        .filter(|name| !is_reserved_tag(name, reserved_tag))
         .collect();
     let tag_items: Vec<(String, String)> = tag_names
         .iter()
@@ -778,7 +799,7 @@ mod tests {
         let note = tbf_note(&pool).await;
         let before = folders::list(&pool).await.unwrap().len();
         for target in ["no-such-folder", TO_BE_FILED, ""] {
-            let outcome = apply_decision(&pool, &note, &decision(target, 0.99, &[]), 0.7, 3)
+            let outcome = apply_decision(&pool, &note, &decision(target, 0.99, &[]), 0.7, 3, None)
                 .await
                 .unwrap();
             assert!(matches!(outcome, FilingOutcome::Stayed { .. }), "{target}");
@@ -810,12 +831,14 @@ mod tests {
             confidence: 0.3,
             ..proposal(None)
         };
-        let outcome = apply_decision(&pool, &note, &low, 0.7, 3).await.unwrap();
+        let outcome = apply_decision(&pool, &note, &low, 0.7, 3, None)
+            .await
+            .unwrap();
         assert!(matches!(outcome, FilingOutcome::Stayed { .. }));
         assert_eq!(folders::list(&pool).await.unwrap().len(), before);
 
         // Confident: made at the top level (an inbox parent is ignored).
-        let outcome = apply_decision(&pool, &note, &proposal(Some(TO_BE_FILED)), 0.7, 3)
+        let outcome = apply_decision(&pool, &note, &proposal(Some(TO_BE_FILED)), 0.7, 3, None)
             .await
             .unwrap();
         let FilingOutcome::Filed { folder_name, .. } = outcome else {
@@ -829,7 +852,7 @@ mod tests {
 
         // A second note reuses it rather than making a duplicate.
         let other = tbf_note(&pool).await;
-        apply_decision(&pool, &other, &proposal(Some(VAULT)), 0.7, 3)
+        apply_decision(&pool, &other, &proposal(Some(VAULT)), 0.7, 3, None)
             .await
             .unwrap();
         assert_eq!(folders::list(&pool).await.unwrap().len(), before + 1);
@@ -869,7 +892,9 @@ mod tests {
         let folder = folders::create_folder(&pool, "Work", None).await.unwrap();
         let note = tbf_note(&pool).await;
         let d = decision(&folder.id, 0.4, &["x"]);
-        let outcome = apply_decision(&pool, &note, &d, 0.7, 3).await.unwrap();
+        let outcome = apply_decision(&pool, &note, &d, 0.7, 3, None)
+            .await
+            .unwrap();
         let FilingOutcome::Stayed { decision_id } = outcome else {
             panic!("expected Stayed");
         };
@@ -896,7 +921,9 @@ mod tests {
         let existing = tags::create_tag(&pool, "Research").await.unwrap();
         let note = tbf_note(&pool).await;
         let d = decision(&folder.id, 0.9, &["research", "new1", "new2", "new3"]);
-        apply_decision(&pool, &note, &d, 0.7, 2).await.unwrap();
+        apply_decision(&pool, &note, &d, 0.7, 2, None)
+            .await
+            .unwrap();
 
         let all = tags::list(&pool).await.unwrap();
         // research reused (no duplicate), only 2 of the 3 new tags created.
@@ -919,7 +946,9 @@ mod tests {
         let folder = folders::create_folder(&pool, "Work", None).await.unwrap();
         let note = tbf_note(&pool).await;
         let d = decision(&folder.id, 0.9, &["tagged"]);
-        let outcome = apply_decision(&pool, &note, &d, 0.7, 3).await.unwrap();
+        let outcome = apply_decision(&pool, &note, &d, 0.7, 3, None)
+            .await
+            .unwrap();
         let FilingOutcome::Filed { entry_id, .. } = outcome else {
             panic!("expected Filed");
         };
@@ -988,11 +1017,49 @@ mod tests {
         let note = notes::create_note(&pool, Some(&folder.id), "n")
             .await
             .unwrap();
-        let outcome = apply_decision(&pool, &note, &decision(&folder.id, 0.99, &[]), 0.7, 3)
+        let outcome = apply_decision(&pool, &note, &decision(&folder.id, 0.99, &[]), 0.7, 3, None)
             .await
             .unwrap();
         assert!(matches!(outcome, FilingOutcome::Skipped));
         assert!(list_decisions(&pool, 10).await.unwrap().is_empty());
+    }
+
+    /// The author-context tag is reserved for the user: auto-tagging must never
+    /// attach it even if a model proposes it.
+    #[tokio::test]
+    async fn reserved_author_context_tag_is_never_attached_by_the_model() {
+        let pool = test_pool().await;
+        let folder = folders::create_folder(&pool, "Work", None).await.unwrap();
+        tags::create_tag(&pool, "author-context").await.unwrap();
+
+        let note1 = tbf_note(&pool).await;
+        let d = decision(&folder.id, 0.9, &["Author-Context", "writing"]);
+        apply_decision(&pool, &note1, &d, 0.7, 3, Some("author-context"))
+            .await
+            .unwrap();
+        let names1: Vec<String> = tags::for_note(&pool, &note1.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names1, vec!["writing".to_string()]);
+
+        let note2 = notes::create_note(&pool, Some(&folder.id), "Manual")
+            .await
+            .unwrap();
+        let added = apply_tags_only(
+            &pool,
+            &note2,
+            &decision(&folder.id, 0.9, &["author-context", "craft"]),
+            3,
+            Some("author-context"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(added, vec!["craft".to_string()]);
+        assert!(is_reserved_tag("Author-Context", Some("author-context")));
+        assert!(!is_reserved_tag("craft", Some("author-context")));
     }
 
     /// The user can change a wrong decision: the note moves, as a hand move the
@@ -1003,7 +1070,7 @@ mod tests {
         let wrong = folders::create_folder(&pool, "Wrong", None).await.unwrap();
         let right = folders::create_folder(&pool, "Right", None).await.unwrap();
         let note = tbf_note(&pool).await;
-        apply_decision(&pool, &note, &decision(&wrong.id, 0.9, &[]), 0.7, 3)
+        apply_decision(&pool, &note, &decision(&wrong.id, 0.9, &[]), 0.7, 3, None)
             .await
             .unwrap();
         let shown = list_decisions(&pool, 10).await.unwrap();
@@ -1030,7 +1097,7 @@ mod tests {
     async fn clearing_a_decision_lets_the_note_be_decided_again() {
         let pool = test_pool().await;
         let note = tbf_note(&pool).await;
-        apply_decision(&pool, &note, &decision("", 0.0, &[]), 0.7, 3)
+        apply_decision(&pool, &note, &decision("", 0.0, &[]), 0.7, 3, None)
             .await
             .unwrap();
         assert!(has_prior_decision(&pool, &note.id).await.unwrap());

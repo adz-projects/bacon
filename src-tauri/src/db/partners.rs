@@ -2,10 +2,18 @@
 //! and re-fetches history; the plan and the transcript are never copied into
 //! this database (source of truth 2).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::now;
+
+/// A passage the critique marked under "What's strong (protect these)".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedSpan {
+    pub title: String,
+    pub quote: String,
+    pub reason: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NotePartner {
@@ -74,6 +82,41 @@ pub async fn ensure(pool: &SqlitePool, note_id: &str) -> Result<NotePartner, Str
     get(pool, note_id)
         .await?
         .ok_or_else(|| "That note does not exist".to_string())
+}
+
+/// Store the critique's protected passages for this note (empty clears).
+pub async fn set_protected(
+    pool: &SqlitePool,
+    note_id: &str,
+    spans: &[ProtectedSpan],
+) -> Result<(), String> {
+    ensure(pool, note_id).await?;
+    let json = if spans.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(spans).map_err(|e| e.to_string())?)
+    };
+    sqlx::query("UPDATE note_partners SET protected_json = ? WHERE note_id = ?")
+        .bind(json)
+        .bind(note_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Protected passages stored from the last critique on this note.
+pub async fn get_protected(pool: &SqlitePool, note_id: &str) -> Result<Vec<ProtectedSpan>, String> {
+    let raw: Option<Option<String>> =
+        sqlx::query_scalar("SELECT protected_json FROM note_partners WHERE note_id = ?")
+            .bind(note_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(Some(json)) = raw else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_str(&json).unwrap_or_default())
 }
 
 /// Mark whether a critique brief waits for Run critique (set by the brief
@@ -302,5 +345,23 @@ mod tests {
         ensure(&pool, &note.id).await.unwrap();
         notes::delete(&pool, &note.id).await.unwrap();
         assert!(get(&pool, &note.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn protected_spans_round_trip_and_clear_on_reset() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "A note").await.unwrap();
+        let spans = vec![ProtectedSpan {
+            title: "Sharp kicker".into(),
+            quote: "Final line.".into(),
+            reason: "Carries the turn.".into(),
+        }];
+        set_protected(&pool, &note.id, &spans).await.unwrap();
+        assert_eq!(get_protected(&pool, &note.id).await.unwrap(), spans);
+        set_protected(&pool, &note.id, &[]).await.unwrap();
+        assert!(get_protected(&pool, &note.id).await.unwrap().is_empty());
+        set_protected(&pool, &note.id, &spans).await.unwrap();
+        delete(&pool, &note.id).await.unwrap();
+        assert!(get_protected(&pool, &note.id).await.unwrap().is_empty());
     }
 }

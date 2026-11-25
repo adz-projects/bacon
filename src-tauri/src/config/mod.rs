@@ -130,6 +130,9 @@ pub struct Config {
     /// A file or folder path the user names in a chat turn becomes readable
     /// (read-only) for that conversation (Advanced settings toggle).
     pub grant_mentioned_paths: bool,
+    /// Tag marking notes to include as author context in Partner, Critique, and
+    /// Comments (Settings → AI models). Empty = off.
+    pub author_context_tag: String,
     pub filing: FilingConfig,
 }
 
@@ -159,6 +162,7 @@ impl Default for Config {
             web_tools_enabled: true,
             partner_mcp_servers: Vec::new(),
             grant_mentioned_paths: true,
+            author_context_tag: "author-context".to_string(),
             filing: FilingConfig::default(),
         }
     }
@@ -348,6 +352,12 @@ impl Config {
     /// The silence allowed before failing over to the next provider.
     pub fn provider_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.provider_timeout_secs.clamp(5, 600)))
+    }
+
+    /// The tag name marking author-context notes, or `None` when disabled.
+    pub fn effective_author_tag(&self) -> Option<&str> {
+        let trimmed = self.author_context_tag.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
     }
 }
 
@@ -606,5 +616,16 @@ mod tests {
     fn unknown_fields_are_dropped_not_fatal() {
         let cfg: Config = serde_json::from_value(json!({"retired_setting": 1})).unwrap();
         assert_eq!(cfg.theme, "dark");
+        assert_eq!(cfg.author_context_tag, "author-context");
+    }
+
+    #[test]
+    fn author_context_tag_defaults_and_patches() {
+        let cfg = Config::default();
+        assert_eq!(cfg.effective_author_tag(), Some("author-context"));
+        let custom = patched(&cfg, &json!({"author_context_tag": "  voice-notes  "})).unwrap();
+        assert_eq!(custom.effective_author_tag(), Some("voice-notes"));
+        let disabled = patched(&cfg, &json!({"author_context_tag": "   "})).unwrap();
+        assert_eq!(disabled.effective_author_tag(), None);
     }
 }

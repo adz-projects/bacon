@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import {
+  DRAFT_THREAD_ID,
   externalReplace,
   locateThreadRange,
   rangeOf,
   readAnchors,
+  readDraftAnchor,
   setCommentRanges,
   commentAnchors,
 } from './commentAnchors';
@@ -91,5 +93,22 @@ describe('comment anchors follow the text', () => {
       annotations: externalReplace.of(true),
     }).state;
     expect(readAnchors(s)).toEqual([]);
+  });
+
+  it('excludes draft comment anchors from readAnchors while exposing them via readDraftAnchor', () => {
+    const s = EditorState.create({
+      doc: 'alpha beta gamma',
+      extensions: [commentAnchors(() => {})],
+    }).update({
+      effects: setCommentRanges.of({
+        ranges: [
+          { id: 't1', from: 0, to: 5 },
+          { id: DRAFT_THREAD_ID, from: 6, to: 10 },
+        ],
+        activeId: DRAFT_THREAD_ID,
+      }),
+    }).state;
+    expect(readAnchors(s).map((a) => a.id)).toEqual(['t1']);
+    expect(readDraftAnchor(s)).toEqual({ start: 6, end: 10, quote: 'beta' });
   });
 });

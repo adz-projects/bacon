@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::bigtiny::{chat, embeddings, failover};
 use crate::db::{chunks, conversations, notes, search};
 use crate::library::{self, Citation};
+use crate::progress::StatusPhase;
 use crate::state::AppState;
 
 use super::pool;
@@ -99,8 +100,25 @@ pub async fn conversation_history(
     Ok(messages)
 }
 
+fn emit_ask_status(
+    app: &AppHandle,
+    conversation_id: &str,
+    status: impl Into<String>,
+    phase: StatusPhase,
+) {
+    let _ = app.emit(
+        "ask://status",
+        json!({
+            "conversation_id": conversation_id,
+            "status": status.into(),
+            "phase": phase,
+        }),
+    );
+}
+
 /// Send a question. Streams on `ask://delta`; `ask://done` carries the
-/// answer plus the citations that resolved.
+/// answer plus the citations that resolved. Live preparation and turn progress
+/// stream on `ask://status`.
 #[tauri::command]
 pub async fn ask_send(
     app: AppHandle,
@@ -115,34 +133,85 @@ pub async fn ask_send(
     crate::bigtiny::client::ensure_client(&app)?;
     let session_id = ensure_session(&app, &pool, &conv).await?;
 
+    let prep_label = match &conv.scope_folder_id {
+        Some(fid) => {
+            let name: Option<String> = sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
+                .bind(fid)
+                .fetch_optional(&pool)
+                .await
+                .unwrap_or(None);
+            match name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(n) => format!("Getting context from {n}…"),
+                None => "Getting context from folder…".to_string(),
+            }
+        }
+        None => "Getting context from your library…".to_string(),
+    };
+    emit_ask_status(&app, &conversation_id, &prep_label, StatusPhase::Prep);
+
+    tauri::async_runtime::spawn(async move {
+        let prepared = prepare_ask_turn(&app, &pool, &conv, &session_id, &question).await;
+        match prepared {
+            Ok((prompt, allowed, can_act)) => {
+                run_answer_turn(
+                    app,
+                    session_id,
+                    conversation_id,
+                    prompt,
+                    allowed,
+                    can_act,
+                    "Thinking…".to_string(),
+                )
+                .await;
+            }
+            Err(e) => emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None),
+        }
+    });
+    Ok(())
+}
+
+async fn prepare_ask_turn(
+    app: &AppHandle,
+    pool: &sqlx::SqlitePool,
+    conv: &conversations::Conversation,
+    session_id: &str,
+    question: &str,
+) -> Result<(String, HashSet<String>, bool), String> {
     let scope = match &conv.scope_folder_id {
-        Some(id) => Some(search::folder_subtree(&pool, id).await?),
+        Some(id) => Some(search::folder_subtree(pool, id).await?),
         None => None,
     };
-    let previous = previous_user_question(&app, conv.session_id.as_deref()).await;
-    let hits = library::retrieve_context(
-        &app,
-        &pool,
-        &question,
-        previous.as_deref(),
-        scope.as_deref(),
-    )
-    .await?;
-    let (context, allowed) = library::format_context(&pool, &hits).await?;
-    let map = library::library_map(&pool, scope.as_deref()).await?;
-    let named = match crate::bigtiny::client::ensure_client(&app) {
+    let previous = previous_user_question(app, conv.session_id.as_deref()).await;
+    let hits =
+        library::retrieve_context(app, pool, question, previous.as_deref(), scope.as_deref())
+            .await?;
+    let (context, allowed) = library::format_context(pool, &hits).await?;
+    emit_ask_status(
+        app,
+        &conv.id,
+        "Mapping folders and notes…",
+        StatusPhase::Prep,
+    );
+    let map = library::library_map(pool, scope.as_deref()).await?;
+    let named = match crate::bigtiny::client::ensure_client(app) {
         Ok(client) => {
-            crate::grants::grant_from_message(&app, &pool, &client, &session_id, &question).await
+            crate::grants::grant_from_message(app, pool, &client, session_id, question).await
         }
         Err(_) => Vec::new(),
     };
+    if !named.is_empty() {
+        emit_ask_status(
+            app,
+            &conv.id,
+            "Checking mentioned files…",
+            StatusPhase::Prep,
+        );
+    }
     // Ask everything may change the library when asked (crate::organize);
     // folder chat stays read-only.
     let can_act = conv.scope_folder_id.is_none();
-    let prompt = crate::grants::annotate(ask_prompt(&map, &context, &question, can_act), &named);
-
-    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed, can_act);
-    Ok(())
+    let prompt = crate::grants::annotate(ask_prompt(&map, &context, question, can_act), &named);
+    Ok((prompt, allowed, can_act))
 }
 
 /// Compile selected notes/sources into a new note (the frontend saves the
@@ -160,6 +229,12 @@ pub async fn compile_send(
     let conv = conversations::get(&pool, &conversation_id).await?;
     crate::bigtiny::client::ensure_client(&app)?;
     let session_id = ensure_session(&app, &pool, &conv).await?;
+    let prep = if item_ids.len() == 1 {
+        "Reading selected item…".to_string()
+    } else {
+        format!("Reading {} selected items…", item_ids.len())
+    };
+    emit_ask_status(&app, &conversation_id, prep, StatusPhase::Prep);
 
     let mut hits = Vec::new();
     let mut chars = 0usize;
@@ -213,7 +288,15 @@ pub async fn compile_send(
     }
     let (context, allowed) = library::format_context(&pool, &hits).await?;
     let prompt = compile_prompt(&context, item_ids.len());
-    spawn_answer_turn(app, session_id, conversation_id, prompt, allowed, false);
+    spawn_answer_turn(
+        app,
+        session_id,
+        conversation_id,
+        prompt,
+        allowed,
+        false,
+        "Synthesizing new note…".to_string(),
+    );
     Ok(())
 }
 
@@ -331,63 +414,99 @@ fn spawn_answer_turn(
     prompt: String,
     allowed: HashSet<String>,
     can_act: bool,
+    thinking_label: String,
 ) {
     tauri::async_runtime::spawn(async move {
-        let client = match crate::bigtiny::client::ensure_client(&app) {
-            Ok(c) => c,
-            Err(e) => {
-                emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None);
-                return;
-            }
-        };
-        let app2 = app.clone();
-        let cid = conversation_id.clone();
-        // Ask and folder chat run on their Settings → AI models choice.
-        let outcome = failover::send_turn(
-            &app,
-            &client,
-            &session_id,
-            json!({ "message": prompt }),
-            crate::config::ModelUse::Ask,
-            // Search and RAG never reach the web.
-            crate::approvals::ToolScope::Library,
-            move |delta| {
-                let _ = app2.emit(
-                    "ask://delta",
-                    json!({ "conversation_id": cid, "text": delta }),
-                );
-            },
+        run_answer_turn(
+            app,
+            session_id,
+            conversation_id,
+            prompt,
+            allowed,
+            can_act,
+            thinking_label,
         )
         .await;
-        match outcome {
-            Ok(outcome) => {
-                let citations = if outcome.error.is_none() {
-                    match crate::commands::pool(&app) {
-                        Ok(pool) => {
-                            library::resolve_citations(&pool, &outcome.text, Some(&allowed)).await
-                        }
-                        Err(_) => Vec::new(),
-                    }
-                } else {
-                    Vec::new()
-                };
-                let changes = if can_act && outcome.error.is_none() {
-                    crate::organize::apply_answer(&app, &outcome.text).await
-                } else {
-                    None
-                };
-                emit_answer_done(
-                    &app,
-                    &conversation_id,
-                    &outcome.text,
-                    outcome.error,
-                    citations,
-                    changes,
-                );
-            }
-            Err(e) => emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None),
-        }
     });
+}
+
+async fn run_answer_turn(
+    app: AppHandle,
+    session_id: String,
+    conversation_id: String,
+    prompt: String,
+    allowed: HashSet<String>,
+    can_act: bool,
+    thinking_label: String,
+) {
+    let client = match crate::bigtiny::client::ensure_client(&app) {
+        Ok(c) => c,
+        Err(e) => {
+            emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None);
+            return;
+        }
+    };
+    let app2 = app.clone();
+    let cid = conversation_id.clone();
+    let app_status = app.clone();
+    let cid_status = conversation_id.clone();
+    // Ask and folder chat run on their Settings → AI models choice.
+    let outcome = failover::send_turn_with_status(
+        &app,
+        &client,
+        &session_id,
+        json!({ "message": prompt }),
+        crate::config::ModelUse::Ask,
+        // Search and RAG never reach the web.
+        crate::approvals::ToolScope::Library,
+        &thinking_label,
+        move |delta| {
+            let _ = app2.emit(
+                "ask://delta",
+                json!({ "conversation_id": cid, "text": delta }),
+            );
+        },
+        move |update| {
+            emit_ask_status(&app_status, &cid_status, update.status, update.phase);
+        },
+    )
+    .await;
+    match outcome {
+        Ok(outcome) => {
+            let citations = if outcome.error.is_none() {
+                match crate::commands::pool(&app) {
+                    Ok(pool) => {
+                        library::resolve_citations(&pool, &outcome.text, Some(&allowed)).await
+                    }
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let changes = if can_act && outcome.error.is_none() {
+                if outcome.text.contains("```bacon-actions") {
+                    emit_ask_status(
+                        &app,
+                        &conversation_id,
+                        "Updating your library…",
+                        StatusPhase::Post,
+                    );
+                }
+                crate::organize::apply_answer(&app, &outcome.text).await
+            } else {
+                None
+            };
+            emit_answer_done(
+                &app,
+                &conversation_id,
+                &outcome.text,
+                outcome.error,
+                citations,
+                changes,
+            );
+        }
+        Err(e) => emit_answer_done(&app, &conversation_id, "", Some(e), Vec::new(), None),
+    }
 }
 
 fn emit_answer_done(

@@ -1,19 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveVisibleStatus } from '@/lib/chatStatus';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
-import { splitDrafts, streamingProse } from '@/lib/draft';
+import { splitDrafts, streamingPartnerFenceStatus, streamingProse } from '@/lib/draft';
 import { groupByProvider, modelKey, modelLabel, parseModelKey, sameModel } from '@/lib/models';
-import type { AskContext, HistoryMessage, ModelInfo, PartnerSettings } from '@/lib/types';
+import type {
+  AskContext,
+  HistoryMessage,
+  ModelInfo,
+  PartnerSelection,
+  PartnerSettings,
+} from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
+import ChatStatusLine from '@/components/shared/ChatStatusLine';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
 
-const DEFAULT_SETTINGS: PartnerSettings = { model: null, effort: null, critique_brief: false };
+const DEFAULT_SETTINGS: PartnerSettings = {
+  model: null,
+  effort: null,
+  critique_brief: false,
+  protected_spans: [],
+};
 
 interface PartnerPanelProps {
   noteId: string;
@@ -21,12 +34,20 @@ interface PartnerPanelProps {
   noteBody: string;
   /** Bumped by the Partner shortcut so pressing it focuses the composer. */
   focusTick?: number;
+  /** Number of open margin comments on this note. */
+  openCommentCount?: number;
+  /** Live selection in the editor, if any. */
+  editorSelection?: { from: number; to: number; text: string } | null;
   /** Saves the note before a send or an apply, so the model reads the latest text. */
   onBeforeSend?: () => Promise<void>;
   /** Reload the comment list (an apply re-anchors the threads). */
   onChanged: () => Promise<void>;
   /** Switch the pane to the comments tab (where a critique's findings are). */
   onShowComments?: () => void;
+  /** Open inline Diff mode against a snapshot. */
+  onShowDiff?: (versionId?: string | null) => void;
+  /** Scroll the note editor to a passage. */
+  onRevealQuote?: (quote: string) => void;
 }
 
 /** Partner mode: plan a piece of writing in conversation. Send talks; Write
@@ -39,14 +60,20 @@ export default function PartnerPanel({
   noteId,
   noteBody,
   focusTick = 0,
+  openCommentCount = 0,
+  editorSelection = null,
   onBeforeSend,
   onChanged,
   onShowComments,
+  onShowDiff,
+  onRevealQuote,
 }: PartnerPanelProps) {
   const [context, setContext] = useState<AskContext | null>(null);
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
   const [resetting, setResetting] = useState(false);
   const [settings, setSettings] = useState<PartnerSettings>(DEFAULT_SETTINGS);
+  const [protectedOpen, setProtectedOpen] = useState(false);
+  const [dismissedSelKey, setDismissedSelKey] = useState('');
   // The switched-on models of every provider (refetched when they change).
   const providersKey = useConfigStore((s) =>
     JSON.stringify(s.config?.providers.map((p) => [p.id, p.name, p.models, p.disabled_models]))
@@ -55,9 +82,11 @@ export default function PartnerPanel({
 
   const streaming = usePartnerStore((s) => s.streaming[noteId] ?? '');
   const busy = usePartnerStore((s) => s.busy[noteId] ?? null);
+  const tracker = usePartnerStore((s) => s.status[noteId]);
   const error = usePartnerStore((s) => s.error[noteId] ?? null);
   const input = usePartnerStore((s) => s.input[noteId] ?? '');
   const doneSeq = usePartnerStore((s) => s.doneSeq[noteId] ?? 0);
+  const lastVersionId = usePartnerStore((s) => s.lastVersionId[noteId] ?? null);
   const setVisibleNote = usePartnerStore((s) => s.setVisibleNote);
   const setBusy = usePartnerStore((s) => s.setBusy);
   const setError = usePartnerStore((s) => s.setError);
@@ -79,6 +108,17 @@ export default function PartnerPanel({
   const hasText = noteBody.trim().length > 0;
   const degraded = context !== null && (!context.engine_up || !context.provider_name);
 
+  const selKey = editorSelection
+    ? `${editorSelection.from}:${editorSelection.to}:${editorSelection.text}`
+    : '';
+  useEffect(() => {
+    if (selKey) setDismissedSelKey('');
+  }, [selKey]);
+  const activeSelection: PartnerSelection | null =
+    editorSelection && selKey !== dismissedSelKey
+      ? { start: editorSelection.from, quote: editorSelection.text }
+      : null;
+
   useEffect(() => {
     setVisibleNote(noteId);
     return () => setVisibleNote(null);
@@ -97,6 +137,7 @@ export default function PartnerPanel({
 
   useEffect(() => {
     setMessages([]);
+    setProtectedOpen(false);
     void loadHistory(noteId, true);
   }, [noteId, loadHistory]);
 
@@ -122,15 +163,20 @@ export default function PartnerPanel({
     };
   }, [noteId]);
 
-  // A critique turn sets or clears the waiting brief: keep the button's label
-  // in step (the model choice is left as it is).
+  // A critique turn sets or clears the waiting brief and protected spans.
   useEffect(() => {
     if (doneSeq === 0) return;
     let cancelled = false;
     void ipc
       .partnerSettings(noteId)
       .then((s) => {
-        if (!cancelled) setSettings((prev) => ({ ...prev, critique_brief: s.critique_brief }));
+        if (!cancelled) {
+          setSettings((prev) => ({
+            ...prev,
+            critique_brief: s.critique_brief,
+            protected_spans: s.protected_spans,
+          }));
+        }
       })
       .catch(() => {});
     return () => {
@@ -180,24 +226,34 @@ export default function PartnerPanel({
     inputRef.current?.focus();
   }, [noteId, focusTick]);
 
+  const visibleStream = streamingProse(streaming);
+  const fenceStatus = streaming ? streamingPartnerFenceStatus(streaming) : null;
+  const statusLine = resolveVisibleStatus(
+    busy !== null,
+    visibleStream,
+    fenceStatus,
+    tracker,
+    'Reading note…'
+  );
+
   // The transcript scrolls inside the sticky margin column, never the note itself.
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, busy]);
+  }, [messages, streaming, busy, statusLine]);
 
   const send = async () => {
     const target = noteId;
     const message = input.trim();
     if (!message || busy || degraded) return;
     setError(target, null);
-    setBusy(target, 'chat');
+    setBusy(target, 'chat', 'Reading note…');
     setInput(target, '');
     const optimistic: HistoryMessage = { role: 'user', text: message, citations: [] };
     setMessages((prev) => [...prev, optimistic]);
     try {
       await onBeforeSend?.();
-      await ipc.sendPartner(target, message);
+      await ipc.sendPartner(target, message, activeSelection);
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
@@ -217,7 +273,7 @@ export default function PartnerPanel({
     if (busy || degraded) return;
     const message = input.trim();
     setError(target, null);
-    setBusy(target, 'write');
+    setBusy(target, 'write', 'Reading note…');
     setInput(target, '');
     const shown =
       message ||
@@ -230,7 +286,7 @@ export default function PartnerPanel({
     setMessages((prev) => [...prev, optimistic]);
     try {
       await onBeforeSend?.();
-      await ipc.writeWithPartner(target, message || null, asNewNote);
+      await ipc.writeWithPartner(target, message || null, asNewNote, activeSelection);
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
@@ -250,7 +306,7 @@ export default function PartnerPanel({
     const run = settings.critique_brief;
     const message = input.trim();
     setError(target, null);
-    setBusy(target, 'critique');
+    setBusy(target, 'critique', 'Reading note…');
     setInput(target, '');
     const shown = message || (run ? 'Run the critique.' : 'Critique this note.');
     const optimistic: HistoryMessage = { role: 'user', text: shown, citations: [] };
@@ -265,6 +321,27 @@ export default function PartnerPanel({
       if (noteRef.current === target) {
         setMessages((prev) => (prev[prev.length - 1] === optimistic ? prev.slice(0, -1) : prev));
       }
+    }
+  };
+
+  const cancelBrief = async () => {
+    try {
+      await ipc.cancelCritiqueBrief(noteId);
+      setSettings((prev) => ({ ...prev, critique_brief: false }));
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const undoWrite = async (versionId: string) => {
+    try {
+      await onBeforeSend?.();
+      const restored = await ipc.restoreVersion(noteId, versionId);
+      useNotesStore.setState({ currentNote: restored, dirty: false });
+      await onChanged();
+      useToastStore.getState().show('Restored the previous text.', 'info');
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
     }
   };
 
@@ -297,9 +374,20 @@ export default function PartnerPanel({
     }
   };
 
+  const { parsedMessages, lastWriteIdx } = useMemo(() => {
+    let last = -1;
+    const parsed = messages.map((m, idx) => {
+      if (m.role !== 'assistant') return null;
+      const segs = splitDrafts(m.text);
+      if (segs.some((s) => s.kind === 'draft')) last = idx;
+      return segs;
+    });
+    return { parsedMessages: parsed, lastWriteIdx: last };
+  }, [messages]);
+
   const renderAssistant = (m: HistoryMessage, i: number) => (
     <div key={i} className="thread-msg assistant">
-      {splitDrafts(m.text).map((seg, j) => {
+      {(parsedMessages[i] ?? splitDrafts(m.text)).map((seg, j) => {
         if (seg.kind === 'prose') {
           return (
             <AnswerText
@@ -337,18 +425,46 @@ export default function PartnerPanel({
             </div>
           );
         }
+        if (seg.kind === 'newnote') {
+          return (
+            <p key={j} className="hint partner-written">
+              Saved as a new note.
+            </p>
+          );
+        }
+        const isLatestWrite = i === lastWriteIdx;
         return (
-          <p key={j} className="hint partner-written">
-            {seg.kind === 'newnote'
-              ? 'Saved as a new note.'
-              : 'Written into the note. The previous text is in History.'}
-          </p>
+          <div key={j} className="partner-critique-line">
+            <p className="hint partner-written">
+              Written into the note. The previous text is in History.
+            </p>
+            {(onShowDiff || (isLatestWrite && lastVersionId)) && (
+              <div className="partner-critique-actions">
+                {onShowDiff && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => onShowDiff(isLatestWrite ? lastVersionId : null)}
+                  >
+                    Show diff
+                  </button>
+                )}
+                {isLatestWrite && lastVersionId && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => void undoWrite(lastVersionId)}
+                  >
+                    Undo
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         );
       })}
     </div>
   );
-
-  const visibleStream = streamingProse(streaming);
 
   const defaultModel = models.find((m) => sameModel(m, partnerDefault)) ?? null;
   const current = models.find((m) => sameModel(m, settings.model)) ?? defaultModel;
@@ -404,6 +520,40 @@ export default function PartnerPanel({
           </button>
         )}
       </div>
+      {settings.protected_spans.length > 0 && (
+        <div className="partner-protected">
+          <button
+            type="button"
+            className="thread-resolved-toggle"
+            style={{ padding: '0.2rem 0.3rem' }}
+            aria-expanded={protectedOpen}
+            onClick={() => setProtectedOpen((v) => !v)}
+          >
+            {protectedOpen ? '▾' : '▸'} Protected strengths ({settings.protected_spans.length})
+          </button>
+          {protectedOpen && (
+            <ul className="partner-protected-list">
+              {settings.protected_spans.map((span, idx) => (
+                <li key={idx}>
+                  <button
+                    type="button"
+                    className="partner-protected-item"
+                    onClick={() => onRevealQuote?.(span.quote)}
+                    title="Show this protected passage in the note"
+                  >
+                    <strong>{span.title || 'Strong passage'}</strong>
+                    {span.reason ? ` — ${span.reason}` : ''}
+                    <span className="partner-protected-quote">
+                      “{span.quote.slice(0, 90)}
+                      {span.quote.length > 90 ? '…' : ''}”
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {degraded && (
         <p className="hint partner-hint">
           {!context?.engine_up
@@ -436,20 +586,11 @@ export default function PartnerPanel({
         )}
         {visibleStream.trim() !== '' && (
           <div className="thread-msg assistant">
-            <AnswerText text={visibleStream} citations={[]} onCite={() => {}} />▍
+            <AnswerText text={visibleStream} citations={[]} onCite={() => {}} />
+            {!statusLine && '▍'}
           </div>
         )}
-        {busy && (busy === 'write' || visibleStream.trim() === '') && (
-          <div className="thread-msg assistant hint">
-            {busy === 'write'
-              ? hasText
-                ? 'Revising your note…'
-                : 'Writing your note…'
-              : busy === 'critique'
-                ? 'Reading your note as an editor…'
-                : 'Thinking with your note and library…'}
-          </div>
-        )}
+        {statusLine && <ChatStatusLine status={statusLine} />}
       </div>
       {error && <p className="form-error">{error}</p>}
       <form
@@ -459,6 +600,52 @@ export default function PartnerPanel({
           void send();
         }}
       >
+        {settings.critique_brief && (
+          <div className="partner-context-bar">
+            <span className="hint">
+              Critique brief ready — type adjustments or press Run critique.
+            </span>
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={busy !== null}
+              onClick={() => void cancelBrief()}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+        {activeSelection && (
+          <div className="partner-selection-chip">
+            <span>
+              Selected: “{activeSelection.quote.slice(0, 60).replace(/\s+/g, ' ')}
+              {activeSelection.quote.length > 60 ? '…' : ''}”
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setDismissedSelKey(selKey)}
+              aria-label="Clear selection context"
+              title="Don't focus on selection"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        {openCommentCount > 0 && !input.trim() && !busy && (
+          <div className="partner-cues">
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setInput(noteId, 'Address the open margin comments on this note.');
+                inputRef.current?.focus();
+              }}
+            >
+              Address {openCommentCount} open comment{openCommentCount === 1 ? '' : 's'}
+            </button>
+          </div>
+        )}
         {/* Grows with what is typed, up to four lines, then scrolls. @ brings
             in a note or source by title. */}
         <GrowingTextarea
@@ -467,7 +654,13 @@ export default function PartnerPanel({
           value={input}
           onValueChange={(v) => setInput(noteId, v)}
           onSubmit={() => void send()}
-          placeholder="Talk through your plan… @ brings in a note"
+          placeholder={
+            settings.critique_brief
+              ? 'Corrections to the brief, or press Run critique…'
+              : activeSelection
+                ? 'Ask about the selected passage, or ask Revise to change it…'
+                : 'Talk through your plan… @ brings in a note'
+          }
           aria-label="Message the writing partner"
           disabled={busy !== null || degraded}
         />
@@ -479,6 +672,7 @@ export default function PartnerPanel({
           >
             Send
           </button>
+          <span className="partner-actions-sep" aria-hidden="true" />
           <button
             type="button"
             className="ghost-btn"

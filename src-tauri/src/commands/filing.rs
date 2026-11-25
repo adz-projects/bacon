@@ -132,10 +132,14 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
             Ok(FilingOutcome::Skipped)
         };
     }
-    let (threshold, max_new_tags) = {
+    let (threshold, max_new_tags, reserved_tag) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap();
-        (cfg.filing.confidence_threshold, cfg.filing.max_new_tags)
+        (
+            cfg.filing.confidence_threshold,
+            cfg.filing.max_new_tags,
+            cfg.effective_author_tag().map(str::to_string),
+        )
     };
 
     // Rule 6 re-check at run time: the trigger is close/idle, so the note is
@@ -152,7 +156,16 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
     // The decision model first; if it cannot be asked, the provider model.
     let mut decision = None;
     if let Some(d) = &decider {
-        match filing::decide_with_decider(&pool, d, &note, fileable, threshold).await {
+        match filing::decide_with_decider(
+            &pool,
+            d,
+            &note,
+            fileable,
+            threshold,
+            reserved_tag.as_deref(),
+        )
+        .await
+        {
             Ok(found) => decision = found,
             Err(e) => tracing::warn!("decision-model filing failed: {e}"),
         }
@@ -179,7 +192,16 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
         // just leaves the decision model's answer.
         Some(mut d) if d.tags.is_empty() && client.is_some() => {
             let client = client.as_ref().expect("checked above");
-            match run_filer(&app, &pool, &note, client, max_new_tags).await {
+            match run_filer(
+                &app,
+                &pool,
+                &note,
+                client,
+                max_new_tags,
+                reserved_tag.as_deref(),
+            )
+            .await
+            {
                 Ok(provider) => d.tags = provider.tags,
                 Err(e) => tracing::info!("no tags from the provider model: {}", e.message()),
             }
@@ -187,7 +209,16 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
         }
         Some(d) => d,
         None => match &client {
-            Some(client) => match run_filer(&app, &pool, &note, client, max_new_tags).await {
+            Some(client) => match run_filer(
+                &app,
+                &pool,
+                &note,
+                client,
+                max_new_tags,
+                reserved_tag.as_deref(),
+            )
+            .await
+            {
                 Ok(d) => d,
                 Err(e) => {
                     tracing::warn!("provider filing failed: {}", e.message());
@@ -208,15 +239,29 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
 
     if !filing::can_file(&current) {
         // Tag-only path (the note is not a default-placed TBF note).
-        let added = filing::apply_tags_only(&pool, &current, &decision, max_new_tags).await?;
+        let added = filing::apply_tags_only(
+            &pool,
+            &current,
+            &decision,
+            max_new_tags,
+            reserved_tag.as_deref(),
+        )
+        .await?;
         if !added.is_empty() {
             let _ = app.emit("filing://changed", ());
         }
         return Ok(FilingOutcome::Skipped);
     }
 
-    let outcome =
-        filing::apply_decision(&pool, &current, &decision, threshold, max_new_tags).await?;
+    let outcome = filing::apply_decision(
+        &pool,
+        &current,
+        &decision,
+        threshold,
+        max_new_tags,
+        reserved_tag.as_deref(),
+    )
+    .await?;
     match &outcome {
         FilingOutcome::Filed {
             entry_id,
@@ -302,8 +347,9 @@ async fn run_filer(
     note: &notes::Note,
     client: &crate::bigtiny::client::BigTinyClient,
     max_new_tags: u32,
+    reserved_tag: Option<&str>,
 ) -> Result<filing::FilerDecision, FilerError> {
-    let request = build_request(pool, note, max_new_tags)
+    let request = build_request(pool, note, max_new_tags, reserved_tag)
         .await
         .map_err(FilerError::Failed)?;
     let organize = app
@@ -356,6 +402,7 @@ async fn build_request(
     pool: &sqlx::SqlitePool,
     note: &notes::Note,
     max_new_tags: u32,
+    reserved_tag: Option<&str>,
 ) -> Result<String, String> {
     let folders = crate::db::folders::list(pool).await?;
     let mut tree = String::new();
@@ -368,11 +415,17 @@ async fn build_request(
         .await?
         .into_iter()
         .map(|t| t.name)
+        .filter(|name| !filing::is_reserved_tag(name, reserved_tag))
         .collect();
     let body: String = note.body_md.chars().take(NOTE_CHAR_CAP).collect();
+    let reserved_note = reserved_tag
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("\nReserved tag (never propose or attach): {r}"))
+        .unwrap_or_default();
     Ok(format!(
         "Note title: {}\n\n<note>\n{body}\n</note>\n\nFolder tree:\n{tree}\nExisting tags: {}\n\
-         Max new tags: {max_new_tags}",
+         Max new tags: {max_new_tags}{reserved_note}",
         note.title,
         tag_list.join(", ")
     ))

@@ -70,10 +70,6 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   genre is open). Kitty arms a panel of hosts so each lens is a fresh `critic` delegate and the
   argument lens runs on two models; Bacon has no specialists. A panel could use the partner model plus
   its fallback.
-- No author context (voice anchors, habits to watch): `PlaybookInput::author_context` is `None`. Kitty
-  reads it from Settings → Critique; Bacon has no setting for it yet.
-- "What's strong (protect these)" is in the memo only, not marked in the note (a distinct "keep"
-  highlight would need a colour pair besides `--highlight`).
 - A finding whose quote the model bent beyond whitespace and quote marks (dropped markup, an ellipsis)
   is not marked; the memo still lists it and the toast counts it.
 

@@ -118,11 +118,20 @@ fn tool_names(listing: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Tools enabled for comments and the writing partner, together with the MCP
+/// server name that provides each tool (for live progress reporting).
+#[derive(Debug, Clone, Default)]
+pub struct PartnerTools {
+    pub names: Vec<String>,
+    pub server_by_tool: HashMap<String, String>,
+}
+
 /// The tools of the user's servers switched on for comments and the writing
-/// partner (`config.partner_mcp_servers`) that are enabled now. Builtin rows
-/// never count. Anything that cannot be read is left out — the scope only
-/// ever narrows on an error.
-pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<String> {
+/// partner (`config.partner_mcp_servers`) that are enabled now, plus a map from
+/// each tool name to its server's display name. Builtin rows never count.
+/// Anything that cannot be read is left out — the scope only ever narrows on an
+/// error.
+pub async fn partner_tools(app: &AppHandle, client: &BigTinyClient) -> PartnerTools {
     let chosen = app
         .state::<AppState>()
         .config
@@ -131,16 +140,16 @@ pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<
         .partner_mcp_servers
         .clone();
     if chosen.is_empty() {
-        return Vec::new();
+        return PartnerTools::default();
     }
     let servers = match list_servers(client).await {
         Ok(servers) => servers,
         Err(e) => {
             tracing::warn!("could not list MCP servers for the partner scope: {e}");
-            return Vec::new();
+            return PartnerTools::default();
         }
     };
-    let mut names = Vec::new();
+    let mut out = PartnerTools::default();
     for server in servers.iter().filter(|s| {
         s.enabled && chosen.contains(&s.id) && s.name != KITTY_TOOLS && s.name != KITTY_WEB
     }) {
@@ -150,8 +159,11 @@ pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<
         {
             Ok(listing) => {
                 for name in tool_names(&listing) {
-                    if !names.contains(&name) {
-                        names.push(name);
+                    out.server_by_tool
+                        .entry(name.clone())
+                        .or_insert_with(|| server.name.clone());
+                    if !out.names.contains(&name) {
+                        out.names.push(name);
                     }
                 }
             }
@@ -161,7 +173,15 @@ pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<
             ),
         }
     }
-    names
+    out
+}
+
+/// The tools of the user's servers switched on for comments and the writing
+/// partner (`config.partner_mcp_servers`) that are enabled now. Builtin rows
+/// never count. Anything that cannot be read is left out — the scope only
+/// ever narrows on an error.
+pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<String> {
+    partner_tools(app, client).await.names
 }
 
 pub async fn create_server(client: &BigTinyClient, spec: &Value) -> Result<String, String> {

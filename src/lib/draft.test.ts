@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { critiqueFindingCount, splitDrafts, streamingProse } from './draft';
+import {
+  critiqueFindingCount,
+  splitCommentEdits,
+  splitDrafts,
+  streamingAskFenceStatus,
+  streamingCommentFenceStatus,
+  streamingCommentProse,
+  streamingPartnerFenceStatus,
+  streamingProse,
+} from './draft';
 
 describe('splitDrafts', () => {
   it('returns plain prose as one segment', () => {
@@ -117,5 +126,46 @@ describe('a revision', () => {
   it('hides its edits while they stream, fenced or bare', () => {
     expect(streamingProse('Changing it.\n```edits\n<<<<<<< SEARCH\nOn')).toBe('Changing it.\n');
     expect(streamingProse(`Changing it.\n${edits}`)).toBe('Changing it.\n');
+  });
+});
+
+describe('comment edit blocks', () => {
+  it('strips single and labelled edit fences while keeping prose and normal code fences', () => {
+    const reply =
+      'Here are two options.\n```edit Tighter\nShort line.\n```\n```edit: Softer\nGentle line.\n```\n```rust\nfn ok() {}\n```\nDone.';
+    const res = splitCommentEdits(reply);
+    expect(res.editCount).toBe(2);
+    expect(res.prose).toContain('Here are two options.');
+    expect(res.prose).toContain('```rust\nfn ok() {}\n```');
+    expect(res.prose).toContain('Done.');
+    expect(res.prose).not.toContain('Short line.');
+    expect(res.prose).not.toContain('Gentle line.');
+  });
+
+  it('hides an in-progress edit fence while streaming', () => {
+    expect(streamingCommentProse('Why:\n```edit Tighter\nHalf')).toBe('Why:');
+    expect(streamingCommentProse('Why:\n```ed')).toBe('Why:');
+  });
+
+  it('reports live status labels for streaming partner, comment, and ask fences', () => {
+    expect(streamingPartnerFenceStatus('```draft\n# Hi')).toBe('Writing your note…');
+    expect(streamingPartnerFenceStatus('Plan\n<<<<<<< SEARCH\nA')).toBe('Writing revisions…');
+    expect(streamingPartnerFenceStatus('```critique-notes\nP1')).toBe(
+      'Mapping structure and lenses…'
+    );
+    expect(streamingPartnerFenceStatus('Memo\n```bacon-critique\n{"findings":')).toBe(
+      'Preparing margin comments and edit sketches…'
+    );
+    expect(streamingCommentFenceStatus('Why:\n```edit Tighter\nHalf')).toBe(
+      'Drafting “Tighter” edit…'
+    );
+    expect(streamingCommentFenceStatus('Why:\n```edit Tight')).toBe('Drafting proposed edit…');
+    expect(streamingAskFenceStatus('Done.\n```bacon-actions\n[{"op":')).toBe(
+      'Organizing your library…'
+    );
+    expect(streamingAskFenceStatus('Done.\n````bacon-actions\n```json\n[]\n```\n[{"op":')).toBe(
+      'Organizing your library…'
+    );
+    expect(streamingAskFenceStatus('Done.\n```bacon-actions\n[]\n```\nAfter.')).toBeNull();
   });
 });

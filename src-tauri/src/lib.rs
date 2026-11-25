@@ -4,6 +4,7 @@ mod ai_models;
 #[cfg(target_os = "android")]
 mod android;
 mod approvals;
+mod author_context;
 mod bigtiny;
 mod commands;
 mod config;
@@ -23,6 +24,8 @@ mod models;
 mod openrouter;
 mod organize;
 mod pending;
+mod progress;
+mod prompts;
 mod quote;
 mod reference;
 mod reset;
@@ -241,14 +244,17 @@ pub fn run() {
             commands::comments::send_comment,
             commands::comments::accept_suggestion,
             commands::comments::reject_suggestion,
+            commands::comments::insert_thread_slot,
             commands::partner::partner_history,
             commands::partner::send_partner,
             commands::partner::write_with_partner,
             commands::partner::critique_with_partner,
+            commands::partner::cancel_critique_brief,
             commands::partner::save_critique_memo,
             commands::partner::reset_partner,
             commands::partner::partner_settings,
             commands::partner::set_partner_settings,
+            author_context::list_author_context_notes,
             commands::ask::ask_context,
             commands::ask::start_conversation,
             commands::ask::list_conversations,

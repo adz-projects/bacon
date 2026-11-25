@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ipc, onAskDelta, onAskDone } from '@/lib/ipc';
+import {
+  applyDeltaEvent,
+  applyStatusEvent,
+  initialStatus,
+  type StatusTracker,
+} from '@/lib/chatStatus';
+import { ipc, onAskDelta, onAskDone, onAskStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import type { Conversation, HistoryMessage } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
@@ -21,6 +27,7 @@ export default function FolderChatView() {
   const [question, setQuestion] = useState('');
   const [streaming, setStreaming] = useState('');
   const [busy, setBusy] = useState(false);
+  const [statusTracker, setStatusTracker] = useState<StatusTracker | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -43,12 +50,20 @@ export default function FolderChatView() {
 
   useEffect(() => {
     const un1 = onAskDelta((p) => {
-      if (p.conversation_id === convRef.current) setStreaming((prev) => prev + p.text);
+      if (p.conversation_id === convRef.current) {
+        setStreaming((prev) => prev + p.text);
+        setStatusTracker((prev) => applyDeltaEvent(prev));
+      }
     });
-    const un2 = onAskDone((p) => {
+    const un2 = onAskStatus((p) => {
+      if (p.conversation_id !== convRef.current) return;
+      setStatusTracker((prev) => applyStatusEvent(prev, p.status, p.phase));
+    });
+    const un3 = onAskDone((p) => {
       if (p.conversation_id !== convRef.current) return;
       setBusy(false);
       setStreaming('');
+      setStatusTracker(undefined);
       if (p.error) setError(p.error);
       // The engine holds the transcript; re-fetching it brings the citations
       // with it, so they are still there after a reload.
@@ -59,6 +74,7 @@ export default function FolderChatView() {
     return () => {
       void un1.then((f) => f());
       void un2.then((f) => f());
+      void un3.then((f) => f());
     };
   }, []);
 
@@ -76,12 +92,14 @@ export default function FolderChatView() {
     setBusy(true);
     setError(null);
     setStreaming('');
+    setStatusTracker(initialStatus(`Getting context from ${folder.name}…`));
     setQuestion('');
     setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
     try {
       await ipc.askSend(conversation.id, q);
     } catch (e) {
       setBusy(false);
+      setStatusTracker(undefined);
       setError(String(e));
     }
   };
@@ -92,10 +110,16 @@ export default function FolderChatView() {
     setBusy(true);
     setError(null);
     setStreaming('');
+    setStatusTracker(
+      initialStatus(
+        selected.size === 1 ? 'Reading selected item…' : `Reading ${selected.size} selected items…`
+      )
+    );
     try {
       await ipc.compileSend(conversation.id, [...selected]);
     } catch (e) {
       setBusy(false);
+      setStatusTracker(undefined);
       setError(String(e));
     }
   };
@@ -135,6 +159,8 @@ export default function FolderChatView() {
         messages={messages}
         streaming={streaming}
         busy={busy}
+        tracker={statusTracker}
+        fallbackStatus={`Getting context from ${folder.name}…`}
         onCite={(c) => void openCitation(c)}
         onSave={(text, asked) => void saveAnswer(text, asked)}
         saveLabel={`Save as note in ${folder.name}`}

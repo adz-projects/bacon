@@ -8,9 +8,11 @@ import type {
   AltDraft,
   AskContext,
   AskDone,
+  AskStatusEvent,
   CardEffort,
   Citation,
   CommentDone,
+  CommentStatusEvent,
   Config,
   Conversation,
   DownloadProgress,
@@ -35,7 +37,9 @@ import type {
   NoteSummary,
   MentionCandidate,
   PartnerDone,
+  PartnerSelection,
   PartnerSettings,
+  PartnerStatusEvent,
   ProviderProfile,
   ProviderView,
   SearchResponse,
@@ -207,8 +211,13 @@ export const ipc = {
     invoke<void>('export_source_text', { sourceId, dest }),
 
   listThreads: (noteId: string) => invoke<ThreadView[]>('list_threads', { noteId }),
-  createThread: (noteId: string, start: number, end: number, quote: string) =>
-    invoke<ThreadView>('create_thread', { noteId, start, end, quote }),
+  createThread: (
+    noteId: string,
+    start: number,
+    end: number,
+    quote: string,
+    userNote: string | null = null
+  ) => invoke<ThreadView>('create_thread', { noteId, start, end, quote, userNote }),
   threadHistory: (threadId: string) => invoke<HistoryMessage[]>('thread_history', { threadId }),
   syncThreadAnchors: (noteId: string, anchors: AnchorSync[]) =>
     invoke<void>('sync_thread_anchors', { noteId, anchors }),
@@ -217,23 +226,28 @@ export const ipc = {
   deleteThread: (threadId: string) => invoke<void>('delete_thread', { threadId }),
   sendComment: (threadId: string, message: string) =>
     invoke<void>('send_comment', { threadId, message }),
-  acceptSuggestion: (suggestionId: string) => invoke<Note>('accept_suggestion', { suggestionId }),
+  acceptSuggestion: (suggestionId: string, replacement: string | null = null) =>
+    invoke<Note>('accept_suggestion', { suggestionId, replacement }),
   rejectSuggestion: (suggestionId: string) => invoke<void>('reject_suggestion', { suggestionId }),
+  insertThreadSlot: (threadId: string, replacement: string) =>
+    invoke<Note>('insert_thread_slot', { threadId, replacement }),
 
   partnerHistory: (noteId: string) => invoke<HistoryMessage[]>('partner_history', { noteId }),
-  sendPartner: (noteId: string, message: string) =>
-    invoke<void>('send_partner', { noteId, message }),
-  /** Apply on a note with text: a revision turn writes the note itself. */
-  /** Write (empty note) or Revise: what was typed plus the instruction to
-      write the note; the partner's text goes into the note. */
+  sendPartner: (noteId: string, message: string, selection: PartnerSelection | null = null) =>
+    invoke<void>('send_partner', { noteId, message, selection }),
   /** Write / Revise the note — or, with `asNewNote`, write the piece as a
       separate new note and leave this one as it is. */
-  writeWithPartner: (noteId: string, message: string | null, asNewNote = false) =>
-    invoke<void>('write_with_partner', { noteId, message, asNewNote }),
+  writeWithPartner: (
+    noteId: string,
+    message: string | null,
+    asNewNote = false,
+    selection: PartnerSelection | null = null
+  ) => invoke<void>('write_with_partner', { noteId, message, asNewNote, selection }),
   /** Critique (`run` false: the brief) or Run critique (`run` true: the memo,
       with the findings marked in the note as comment threads). */
   critiqueWithPartner: (noteId: string, message: string | null, run: boolean) =>
     invoke<void>('critique_with_partner', { noteId, message, run }),
+  cancelCritiqueBrief: (noteId: string) => invoke<void>('cancel_critique_brief', { noteId }),
   /** A critique's memo as a note of its own beside this one. */
   saveCritiqueMemo: (noteId: string, text: string) =>
     invoke<Note>('save_critique_memo', { noteId, text }),
@@ -242,6 +256,7 @@ export const ipc = {
   partnerSettings: (noteId: string) => invoke<PartnerSettings>('partner_settings', { noteId }),
   setPartnerSettings: (noteId: string, model: ModelRef | null, effort: string | null) =>
     invoke<void>('set_partner_settings', { noteId, model, effort }),
+  listAuthorContextNotes: () => invoke<NoteSummary[]>('list_author_context_notes'),
 
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>
@@ -308,18 +323,24 @@ export const onCommentDelta = (
   cb: (p: { thread_id: string; text: string }) => void
 ): Promise<UnlistenFn> =>
   listen<{ thread_id: string; text: string }>('comment://delta', (e) => cb(e.payload));
+export const onCommentStatus = (cb: (p: CommentStatusEvent) => void): Promise<UnlistenFn> =>
+  listen<CommentStatusEvent>('comment://status', (e) => cb(e.payload));
 export const onCommentDone = (cb: (p: CommentDone) => void): Promise<UnlistenFn> =>
   listen<CommentDone>('comment://done', (e) => cb(e.payload));
 export const onAskDelta = (
   cb: (p: { conversation_id: string; text: string }) => void
 ): Promise<UnlistenFn> =>
   listen<{ conversation_id: string; text: string }>('ask://delta', (e) => cb(e.payload));
+export const onAskStatus = (cb: (p: AskStatusEvent) => void): Promise<UnlistenFn> =>
+  listen<AskStatusEvent>('ask://status', (e) => cb(e.payload));
 export const onAskDone = (cb: (p: AskDone) => void): Promise<UnlistenFn> =>
   listen<AskDone>('ask://done', (e) => cb(e.payload));
 export const onPartnerDelta = (
   cb: (p: { note_id: string; text: string }) => void
 ): Promise<UnlistenFn> =>
   listen<{ note_id: string; text: string }>('partner://delta', (e) => cb(e.payload));
+export const onPartnerStatus = (cb: (p: PartnerStatusEvent) => void): Promise<UnlistenFn> =>
+  listen<PartnerStatusEvent>('partner://status', (e) => cb(e.payload));
 export const onPartnerDone = (cb: (p: PartnerDone) => void): Promise<UnlistenFn> =>
   listen<PartnerDone>('partner://done', (e) => cb(e.payload));
 export const onFilingFiled = (cb: (p: FilingFiledEvent) => void): Promise<UnlistenFn> =>

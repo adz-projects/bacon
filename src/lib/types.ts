@@ -31,7 +31,11 @@ export interface Config {
   kitty_tools_enabled: boolean;
   web_tools_enabled: boolean;
   partner_mcp_servers: string[];
+  /** A file or folder path the user names in a chat turn becomes readable
+      (read-only) for that conversation (Advanced settings toggle). */
   grant_mentioned_paths: boolean;
+  /** Tag marking notes to include as author context in Partner, Critique, and Comments. */
+  author_context_tag: string;
   filing: FilingConfig;
 }
 
@@ -309,6 +313,8 @@ export interface CommentThread {
   /** Set when a partner critique opened the thread: what it found here
       (markdown), shown as the thread's first card. */
   finding: string | null;
+  /** A personal margin note saved without asking the model. */
+  user_note: string | null;
 }
 
 export interface Suggestion {
@@ -401,6 +407,17 @@ export interface CommentDone {
   citations: Citation[];
 }
 
+export interface ProtectedSpan {
+  title: string;
+  quote: string;
+  reason: string;
+}
+
+export interface PartnerSelection {
+  start: number;
+  quote: string;
+}
+
 /** A partner chat's own model and effort; null = the Writing partner
     choice in Settings → AI models. Both revert with every new chat. */
 export interface PartnerSettings {
@@ -408,6 +425,8 @@ export interface PartnerSettings {
   effort: string | null;
   /** A critique brief waits for Run critique. */
   critique_brief: boolean;
+  /** Passages the last critique marked under "What's strong (protect these)". */
+  protected_spans: ProtectedSpan[];
 }
 
 /** What a critique run marked in the note. */
@@ -431,6 +450,12 @@ export interface PartnerDone {
   new_note: Note | null;
   /** Set when a critique run marked the note. */
   critique: CritiqueMarked | null;
+  /** Version snapshot right before Write/Revise modified the note. */
+  version_id: string | null;
+  /** True when the note already had text before this write. */
+  had_prior_text: boolean;
+  /** Titles of critique-protected passages altered by this Write/Revise. */
+  protected_touched?: string[];
 }
 
 /** A comment's live position as the editor sees it (UTF-8 byte offsets). */
@@ -501,4 +526,24 @@ export interface VisionResult {
 
 export interface AltDraft {
   alt: string;
+}
+
+export type StatusPhase = 'prep' | 'thinking' | 'tool' | 'post' | 'clear';
+
+export interface AskStatusEvent {
+  conversation_id: string;
+  status: string;
+  phase: StatusPhase;
+}
+
+export interface CommentStatusEvent {
+  thread_id: string;
+  status: string;
+  phase: StatusPhase;
+}
+
+export interface PartnerStatusEvent {
+  note_id: string;
+  status: string;
+  phase: StatusPhase;
 }

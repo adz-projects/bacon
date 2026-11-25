@@ -45,14 +45,16 @@ to Run critique has exactly two parts, in this order:
 2. ONE fenced code block labelled `bacon-critique` holding only JSON of this shape:
 {\"findings\": [{\"bucket\": \"fix\", \"title\": \"...\", \"type\": \"MECHANICAL_REWRITE\", \
 \"quote\": \"...\", \"issue\": \"...\", \"sketches\": [{\"label\": \"Structural - ...\", \"text\": \"...\"}]}]}
-One entry for each high-priority fix (bucket \"fix\", in the memo's order) and each nice-to-have \
-(bucket \"nice\", with no sketches). \"type\" is MECHANICAL_REWRITE or HUMAN_SLOT. \"quote\" is the \
-fix's target span copied EXACTLY from the note's markdown - character for character, markup \
-included, one continuous passage of at most two paragraphs; never paraphrase it, shorten it, or \
-join separate passages with an ellipsis. Each sketch's \"text\" replaces exactly that quote, so it \
-must read on from the text before it and into the text after it, and keep the span's markdown \
-(headings, list markers, emphasis). A HUMAN_SLOT fix keeps its bracketed [YOUR TURN: ...] slot in \
-its sketches. No [chunk:] markers inside the block.";
+One entry for each high-priority fix (bucket \"fix\", in the memo's order), each nice-to-have \
+(bucket \"nice\", with no sketches), and each \"What's strong (protect these)\" passage \
+(bucket \"strong\", with a short \"title\", the verbatim \"quote\" to protect, \"issue\" saying \
+why to protect it, and no sketches). \"type\" is MECHANICAL_REWRITE or HUMAN_SLOT (for fixes). \
+\"quote\" is the target span copied EXACTLY from the note's markdown - character for character, \
+markup included, one continuous passage of at most two paragraphs; never paraphrase it, shorten \
+it, or join separate passages with an ellipsis. Each sketch's \"text\" replaces exactly that \
+quote, so it must read on from the text before it and into the text after it, and keep the \
+span's markdown (headings, list markers, emphasis). A HUMAN_SLOT fix keeps its bracketed \
+[YOUR TURN: ...] slot in its sketches. No [chunk:] markers inside the block.";
 
 /// The partner pane, as the critique's surface.
 pub const SURFACE: Surface<'static> = Surface {
@@ -64,7 +66,7 @@ pub const SURFACE: Surface<'static> = Surface {
 /// The playbook for a brief turn. `typed` is what the user typed with the
 /// click: its leading options (`memo`, `polish`, `factcheck`,
 /// `sketches=off`) are read from it, as `/critique` reads its own.
-pub fn playbook(typed: &str) -> String {
+pub fn playbook(typed: &str, author_context: Option<&str>) -> String {
     let drafts = [DRAFT.to_string()];
     kitty_critique::playbook_on(
         &PlaybookInput {
@@ -72,7 +74,7 @@ pub fn playbook(typed: &str) -> String {
             delegation: Delegation::Solo,
             guides: GuideSource::Inline,
             drafts: &drafts,
-            author_context: None,
+            author_context,
             outputs_dir: None,
         },
         &SURFACE,
@@ -248,6 +250,36 @@ pub async fn mark(
     Ok(result)
 }
 
+/// Passages from `"What's strong (protect these)"` (`bucket == "strong"`),
+/// resolved against `body` so revisions guard the exact text.
+pub fn extract_protected(
+    findings: &[Finding],
+    body: &str,
+) -> Vec<crate::db::partners::ProtectedSpan> {
+    let mut out = Vec::new();
+    for f in findings {
+        if !f.bucket.trim().eq_ignore_ascii_case("strong") {
+            continue;
+        }
+        let Some((start, end)) = crate::quote::find_quote(body, &f.quote) else {
+            continue;
+        };
+        let quote = body[start..end].to_string();
+        if out
+            .iter()
+            .any(|p: &crate::db::partners::ProtectedSpan| p.quote == quote)
+        {
+            continue;
+        }
+        out.push(crate::db::partners::ProtectedSpan {
+            title: f.title.trim().to_string(),
+            quote,
+            reason: f.issue.trim().to_string(),
+        });
+    }
+    out
+}
+
 /// A run's reply as a note of its own: the memo without the working, the
 /// findings block or `[chunk:]` markers (which mean nothing outside the chat).
 pub fn memo_text(reply: &str) -> String {
@@ -323,13 +355,14 @@ mod tests {
 
     #[test]
     fn the_playbook_is_worded_for_the_button_and_carries_bacons_rules() {
-        let text = playbook("memo polish please be blunt");
+        let text = playbook("memo polish please be blunt", Some("Keep it concrete."));
         assert!(text.contains("started with the Critique button"));
         assert!(text.contains("Press **Run critique**"));
         assert!(!text.contains("/critique"));
         assert!(!text.contains("Reply **go**"));
         assert!(text.contains("genre=memo, stage=polish"));
         assert!(text.contains("- the user's note, in <note> below"));
+        assert!(text.contains("<author_context>\nKeep it concrete."));
         // Bacon has no specialists: the editor works alone, guides inlined.
         assert!(!text.contains("call_specialist"));
         assert!(text.contains("<guide file=\"memo.md\">"));
@@ -341,6 +374,37 @@ mod tests {
         assert!(!text.contains("labelled `critique-notes`"));
         // Nothing to save to: no outputs folder.
         assert!(!text.contains("outputs/"));
+    }
+
+    #[test]
+    fn extract_protected_resolves_strong_quotes_and_dedupes() {
+        let body = "Opening line.\n\nMiddle.\n\nSharp kicker.";
+        let findings = vec![
+            Finding {
+                bucket: "strong".into(),
+                title: "Opening".into(),
+                quote: "Opening line.".into(),
+                issue: "Sets the stakes.".into(),
+                ..Finding::default()
+            },
+            Finding {
+                bucket: "fix".into(),
+                title: "Middle".into(),
+                quote: "Middle.".into(),
+                ..Finding::default()
+            },
+            Finding {
+                bucket: "strong".into(),
+                title: "Gone".into(),
+                quote: "Missing.".into(),
+                ..Finding::default()
+            },
+        ];
+        let protected = extract_protected(&findings, body);
+        assert_eq!(protected.len(), 1);
+        assert_eq!(protected[0].title, "Opening");
+        assert_eq!(protected[0].quote, "Opening line.");
+        assert_eq!(protected[0].reason, "Sets the stakes.");
     }
 
     #[test]

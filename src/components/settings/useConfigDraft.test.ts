@@ -28,6 +28,7 @@ const base: Config = {
   web_tools_enabled: true,
   partner_mcp_servers: [],
   grant_mentioned_paths: true,
+  author_context_tag: 'author-context',
   filing: { confidence_threshold: 0.7, max_new_tags: 3 },
 };
 

@@ -11,6 +11,8 @@ import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
 import { fromByteOffset, toByteOffset } from '@/lib/offsets';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 
+export const DRAFT_THREAD_ID = '__draft__';
+
 export interface CommentRange {
   id: string;
   /** UTF-16 positions in the document. */
@@ -76,19 +78,37 @@ const commentField = StateField.define<CommentsValue>({
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
 
-/** The live positions of every comment, as byte offsets with the text now
-    under each (an empty range means its text was deleted). */
+/** The live positions of every persisted comment, as byte offsets with the text
+    now under each (an empty range means its text was deleted). Ephemeral draft
+    ranges (`DRAFT_THREAD_ID`) are excluded. */
 export function readAnchors(state: EditorState): AnchorSync[] {
   const doc = state.doc.toString();
-  return state.field(commentField).ranges.map((r) => {
-    const collapsed = r.to <= r.from;
-    return {
-      id: r.id,
-      start: toByteOffset(doc, r.from),
-      end: toByteOffset(doc, collapsed ? r.from : r.to),
-      quote: collapsed ? '' : state.sliceDoc(r.from, r.to),
-    };
-  });
+  return state
+    .field(commentField)
+    .ranges.filter((r) => r.id !== DRAFT_THREAD_ID)
+    .map((r) => {
+      const collapsed = r.to <= r.from;
+      return {
+        id: r.id,
+        start: toByteOffset(doc, r.from),
+        end: toByteOffset(doc, collapsed ? r.from : r.to),
+        quote: collapsed ? '' : state.sliceDoc(r.from, r.to),
+      };
+    });
+}
+
+/** Live byte range and quote for an unsaved draft comment highlight, if present. */
+export function readDraftAnchor(
+  state: EditorState
+): { start: number; end: number; quote: string } | null {
+  const r = state.field(commentField).ranges.find((x) => x.id === DRAFT_THREAD_ID);
+  if (!r || r.to <= r.from) return null;
+  const doc = state.doc.toString();
+  return {
+    start: toByteOffset(doc, r.from),
+    end: toByteOffset(doc, r.to),
+    quote: state.sliceDoc(r.from, r.to),
+  };
 }
 
 export function rangeOf(state: EditorState, id: string): CommentRange | null {

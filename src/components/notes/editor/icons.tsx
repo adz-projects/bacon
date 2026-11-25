@@ -107,6 +107,13 @@ export const CommentsIcon = () => (
   </Svg>
 );
 
+export const PartnerIcon = () => (
+  <Svg>
+    <path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L6 12l-3.2.8.8-3.2 8-7.2Z" />
+    <path d="M9.8 4.2 11.8 6.2" />
+  </Svg>
+);
+
 export const HistoryIcon = () => (
   <Svg>
     <path d="M2.4 8a5.6 5.6 0 1 0 1.7-4" />

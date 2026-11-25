@@ -22,6 +22,8 @@ pub struct CommentThread {
     /// Set when a partner critique opened the thread: what it found here
     /// (markdown). `None` for the user's own comments.
     pub finding: Option<String>,
+    /// A personal margin note saved without asking the model.
+    pub user_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,9 +47,11 @@ type ThreadRow = (
     Option<String>,
     String,
     Option<String>,
+    Option<String>,
 );
 type SuggestionRow = (String, String, i64, i64, String, String, Option<String>);
 
+#[cfg(test)]
 pub async fn create_thread(
     pool: &SqlitePool,
     note_id: &str,
@@ -55,7 +59,7 @@ pub async fn create_thread(
     end: i64,
     quote: &str,
 ) -> Result<CommentThread, String> {
-    create_thread_with(pool, note_id, start, end, quote, None).await
+    create_thread_full(pool, note_id, start, end, quote, None, None).await
 }
 
 /// A thread a partner critique opens: `finding` is what it said about the
@@ -68,12 +72,30 @@ pub async fn create_thread_with(
     quote: &str,
     finding: Option<&str>,
 ) -> Result<CommentThread, String> {
+    create_thread_full(pool, note_id, start, end, quote, finding, None).await
+}
+
+/// Create a comment thread with an optional critique `finding` and/or an
+/// opening personal `user_note`.
+pub async fn create_thread_full(
+    pool: &SqlitePool,
+    note_id: &str,
+    start: i64,
+    end: i64,
+    quote: &str,
+    finding: Option<&str>,
+    user_note: Option<&str>,
+) -> Result<CommentThread, String> {
     if quote.is_empty() || start < 0 || end <= start {
         return Err("Select some text to comment on".to_string());
     }
     if end - start != quote.len() as i64 {
         return Err("The selection and its text do not match".to_string());
     }
+    let user_note = user_note
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string);
     let thread = CommentThread {
         id: new_id("thread"),
         note_id: note_id.to_string(),
@@ -83,10 +105,11 @@ pub async fn create_thread_with(
         session_id: None,
         status: "open".to_string(),
         finding: finding.map(str::to_string),
+        user_note,
     };
     sqlx::query(
-        "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding)
-         VALUES (?, ?, ?, ?, ?, NULL, 'open', ?)",
+        "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note)
+         VALUES (?, ?, ?, ?, ?, NULL, 'open', ?, ?)",
     )
     .bind(&thread.id)
     .bind(&thread.note_id)
@@ -94,6 +117,7 @@ pub async fn create_thread_with(
     .bind(thread.anchor_end)
     .bind(&thread.anchor_quote)
     .bind(&thread.finding)
+    .bind(&thread.user_note)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -102,7 +126,7 @@ pub async fn create_thread_with(
 
 pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<CommentThread>, String> {
     let rows = sqlx::query_as::<_, ThreadRow>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note
          FROM comment_threads WHERE note_id = ? ORDER BY anchor_start",
     )
     .bind(note_id)
@@ -120,13 +144,14 @@ pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<Commen
             session_id: r.5,
             status: r.6,
             finding: r.7,
+            user_note: r.8,
         })
         .collect())
 }
 
 pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, String> {
     let row = sqlx::query_as::<_, ThreadRow>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note
          FROM comment_threads WHERE id = ?",
     )
     .bind(id)
@@ -142,6 +167,7 @@ pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, St
         session_id: r.5,
         status: r.6,
         finding: r.7,
+        user_note: r.8,
     })
     .ok_or_else(|| "That thread does not exist".to_string())
 }
@@ -217,6 +243,7 @@ pub async fn suggestions_for_note(
     Ok(out)
 }
 
+#[cfg(test)]
 pub async fn add_suggestion(
     pool: &SqlitePool,
     thread_id: &str,
@@ -409,6 +436,7 @@ pub async fn retire_critique_threads(pool: &SqlitePool, note_id: &str) -> Result
         "UPDATE comment_threads SET status = 'resolved'
          WHERE note_id = ? AND finding IS NOT NULL AND status != 'resolved'
            AND session_id IS NULL
+           AND user_note IS NULL
            AND NOT EXISTS (SELECT 1 FROM suggestions s
                            WHERE s.thread_id = comment_threads.id AND s.status = 'accepted')",
     )
@@ -417,6 +445,75 @@ pub async fn retire_critique_threads(pool: &SqlitePool, note_id: &str) -> Result
     .await
     .map_err(|e| e.to_string())?;
     Ok(done.rows_affected())
+}
+
+/// Mark any still-pending suggestions on a thread as rejected when a newer
+/// reply proposes replacements.
+#[cfg(test)]
+pub async fn supersede_pending_suggestions(
+    pool: &SqlitePool,
+    thread_id: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE suggestions SET status = 'rejected' WHERE thread_id = ? AND status = 'pending'",
+    )
+    .bind(thread_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Atomically reject any previously pending suggestions on a thread and insert
+/// the new ones in a single transaction, so an insert failure never discards
+/// the user's earlier proposals.
+pub async fn replace_pending_suggestions(
+    pool: &SqlitePool,
+    thread_id: &str,
+    start: i64,
+    end: i64,
+    blocks: &[(Option<String>, String)],
+) -> Result<Vec<Suggestion>, String> {
+    if blocks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE suggestions SET status = 'rejected' WHERE thread_id = ? AND status = 'pending'",
+    )
+    .bind(thread_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut inserted = Vec::with_capacity(blocks.len());
+    for (label, replacement) in blocks {
+        let suggestion = Suggestion {
+            id: new_id("sugg"),
+            thread_id: thread_id.to_string(),
+            range_start: start,
+            range_end: end,
+            replacement: replacement.clone(),
+            status: "pending".to_string(),
+            label: label.clone(),
+        };
+        sqlx::query(
+            "INSERT INTO suggestions (id, thread_id, range_start, range_end, replacement, status, label)
+             VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+        )
+        .bind(&suggestion.id)
+        .bind(&suggestion.thread_id)
+        .bind(suggestion.range_start)
+        .bind(suggestion.range_end)
+        .bind(&suggestion.replacement)
+        .bind(&suggestion.label)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        inserted.push(suggestion);
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(inserted)
 }
 
 /// Delete a comment and its proposed edits (they cascade). Returns the engine
@@ -508,11 +605,31 @@ pub async fn sync_anchors(
 /// cause 'suggestion'), the replacement applied at the re-found anchor,
 /// every anchor re-found against the new body, sibling suggestions rejected
 /// as stale. The model never writes to a note — this user action does.
+#[cfg(test)]
 pub async fn accept_suggestion(
     pool: &SqlitePool,
     suggestion_id: &str,
 ) -> Result<super::notes::Note, String> {
-    let suggestion = get_suggestion(pool, suggestion_id).await?;
+    accept_suggestion_with(pool, suggestion_id, None).await
+}
+
+/// Accept a suggestion, optionally substituting the user's edited
+/// `custom_replacement` before applying.
+pub async fn accept_suggestion_with(
+    pool: &SqlitePool,
+    suggestion_id: &str,
+    custom_replacement: Option<&str>,
+) -> Result<super::notes::Note, String> {
+    let custom = match custom_replacement {
+        Some(text) => {
+            if text.trim().is_empty() {
+                return Err("The replacement cannot be empty".to_string());
+            }
+            Some(text.to_string())
+        }
+        None => None,
+    };
+    let mut suggestion = get_suggestion(pool, suggestion_id).await?;
     let thread = get_thread(pool, &suggestion.thread_id).await?;
     // One multi-step write to this note at a time: a second accept builds on
     // the body this one writes, never on the same stale read.
@@ -529,12 +646,24 @@ pub async fn accept_suggestion(
     if claimed.rows_affected() == 0 {
         return Err("That suggestion was already handled".to_string());
     }
+    // Apply custom text in memory first; only persist it once the note edit
+    // succeeds so a rolled-back failure preserves the model's original proposal.
+    if let Some(ref edited) = custom {
+        suggestion.replacement = edited.clone();
+    }
     let applied = apply_suggestion(pool, &suggestion, &thread).await;
     if applied.is_err() {
         // Nothing reached the note: the suggestion is still there to accept.
         let _ = set_suggestion_status(pool, suggestion_id, "pending").await;
     }
     let (updated, start, new_body) = applied?;
+    if let Some(edited) = custom {
+        let _ = sqlx::query("UPDATE suggestions SET replacement = ? WHERE id = ?")
+            .bind(&edited)
+            .bind(suggestion_id)
+            .execute(pool)
+            .await;
+    }
     let note_id = updated.id.clone();
 
     for sibling in suggestions_for(pool, &thread.id).await? {
@@ -558,6 +687,54 @@ pub async fn accept_suggestion(
     .await
     .map_err(|e| e.to_string())?;
     refind_all(pool, &note_id, &new_body).await?;
+    Ok(updated)
+}
+
+/// Insert a `HUMAN_SLOT` sketch from a critique finding into the thread's
+/// anchored range, taking a version snapshot first and re-anchoring all
+/// threads onto the updated note.
+pub async fn apply_thread_slot(
+    pool: &SqlitePool,
+    thread_id: &str,
+    replacement: &str,
+) -> Result<super::notes::Note, String> {
+    if replacement.trim().is_empty() {
+        return Err("The slot text cannot be empty".to_string());
+    }
+    let thread = get_thread(pool, thread_id).await?;
+    if super::notes::in_vault(pool, &thread.note_id).await? {
+        return Err("Notes in the vault cannot be modified this way".to_string());
+    }
+    let _guard = super::note_lock(&thread.note_id).await;
+    let note = super::notes::get(pool, &thread.note_id).await?;
+    let (start, end) = refind_anchor(
+        &note.body_md,
+        &thread.anchor_quote,
+        thread.anchor_start.max(0) as usize,
+    )
+    .ok_or("The anchored text no longer exists; the thread is detached")?;
+
+    super::versions::snapshot_if_changed(pool, &note.id, "suggestion").await?;
+    let mut new_body = String::with_capacity(note.body_md.len());
+    new_body.push_str(&note.body_md[..start]);
+    new_body.push_str(replacement);
+    new_body.push_str(&note.body_md[end..]);
+    let updated = super::notes::update(pool, &note.id, None, Some(&new_body)).await?;
+
+    sqlx::query(
+        "UPDATE comment_threads
+         SET anchor_start = ?, anchor_end = ?, anchor_quote = ?,
+             status = CASE WHEN status = 'resolved' THEN 'resolved' ELSE 'open' END
+         WHERE id = ?",
+    )
+    .bind(start as i64)
+    .bind((start + replacement.len()) as i64)
+    .bind(replacement)
+    .bind(&thread.id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    refind_all(pool, &updated.id, &new_body).await?;
     Ok(updated)
 }
 
@@ -930,5 +1107,50 @@ mod tests {
         assert!(accept_suggestion(&pool, &s.id).await.is_err());
         let body = notes::get(&pool, &note.id).await.unwrap().body_md;
         assert_eq!(body, "alpha BETA gamma");
+    }
+
+    #[tokio::test]
+    async fn personal_note_custom_edit_supersede_and_slot_apply_work() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("alpha beta gamma"))
+            .await
+            .unwrap();
+        let thread = create_thread_full(&pool, &note.id, 6, 10, "beta", None, Some("  My note  "))
+            .await
+            .unwrap();
+        assert_eq!(thread.user_note.as_deref(), Some("My note"));
+
+        let s1 = add_suggestion(&pool, &thread.id, 6, 10, "BETA")
+            .await
+            .unwrap();
+        supersede_pending_suggestions(&pool, &thread.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_suggestion(&pool, &s1.id).await.unwrap().status,
+            "rejected"
+        );
+
+        let s2 = add_suggestion(&pool, &thread.id, 6, 10, "Beta")
+            .await
+            .unwrap();
+        let updated = accept_suggestion_with(&pool, &s2.id, Some("Beta edited"))
+            .await
+            .unwrap();
+        assert_eq!(updated.body_md, "alpha Beta edited gamma");
+        assert_eq!(
+            get_suggestion(&pool, &s2.id).await.unwrap().replacement,
+            "Beta edited"
+        );
+
+        let after_slot = apply_thread_slot(&pool, &thread.id, "[YOUR TURN: detail]")
+            .await
+            .unwrap();
+        assert_eq!(after_slot.body_md, "alpha [YOUR TURN: detail] gamma");
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().anchor_quote,
+            "[YOUR TURN: detail]"
+        );
     }
 }

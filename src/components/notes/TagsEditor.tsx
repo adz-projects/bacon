@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Dialog from '@/components/shared/Dialog';
+import { useConfigStore } from '@/stores/configStore';
 import { useNotesStore } from '@/stores/notesStore';
 
 export default function TagsEditor({ onClose }: { onClose: () => void }) {
@@ -7,6 +8,7 @@ export default function TagsEditor({ onClose }: { onClose: () => void }) {
   const currentTags = useNotesStore((s) => s.currentTags);
   const setCurrentTags = useNotesStore((s) => s.setCurrentTags);
   const createTag = useNotesStore((s) => s.createTag);
+  const authorTag = useConfigStore((s) => s.config?.author_context_tag?.trim() ?? '');
 
   const [selected, setSelected] = useState<Set<string>>(new Set(currentTags.map((t) => t.id)));
   // New tags are held as names and only created on Save, so a tag never
@@ -39,6 +41,26 @@ export default function TagsEditor({ onClose }: { onClose: () => void }) {
 
   const removeNewTag = (name: string) => setNewTags((prev) => prev.filter((n) => n !== name));
 
+  const authorTagObj = authorTag
+    ? tags.find((t) => t.name.toLowerCase() === authorTag.toLowerCase())
+    : undefined;
+  const authorActive = authorTag
+    ? authorTagObj
+      ? selected.has(authorTagObj.id)
+      : newTags.some((n) => n.toLowerCase() === authorTag.toLowerCase())
+    : false;
+
+  const toggleAuthorContext = () => {
+    if (!authorTag) return;
+    if (authorTagObj) {
+      toggle(authorTagObj.id);
+    } else if (authorActive) {
+      setNewTags((prev) => prev.filter((n) => n.toLowerCase() !== authorTag.toLowerCase()));
+    } else {
+      setNewTags((prev) => [...prev, authorTag]);
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -58,6 +80,22 @@ export default function TagsEditor({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog title="Tags" onClose={onClose}>
+      {authorTag && (
+        <div className="author-context-toggle">
+          <button
+            type="button"
+            className={`tag-chip${authorActive ? ' selected' : ''}`}
+            onClick={toggleAuthorContext}
+            aria-pressed={authorActive}
+          >
+            {authorActive ? '✓ ' : ''}Use as author context (#{authorTag})
+          </button>
+          <p className="hint" style={{ margin: '0.25rem 0 0.65rem' }}>
+            Calibrates Partner, Critique, and Comments to your style, priorities, and orientation —
+            never copied for topic content.
+          </p>
+        </div>
+      )}
       <div>
         {tags.map((tag) => (
           <button

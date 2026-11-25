@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ use crate::bigtiny::chat::{self, TurnOutcome, BUSY};
 use crate::bigtiny::client::BigTinyClient;
 use crate::config::providers::get_secret_async;
 use crate::config::{Config, ModelRef, ModelUse};
+use crate::progress::{StatusPhase, StatusUpdate};
 use crate::state::AppState;
 
 /// How long a provider that just failed is tried last.
@@ -326,26 +328,27 @@ fn pin_body(candidate: &Candidate, level: &str) -> Value {
 /// Pin the session's tool allow-list before its turn. Done on every turn,
 /// not only at creation, so sessions made before the list existed are
 /// brought under it too. Fails closed: a turn whose scope could not be set
-/// is not sent.
+/// is not sent. Returns a map from tool name -> MCP server display name for
+/// live progress reporting.
 pub async fn pin_tools(
     app: &AppHandle,
     client: &BigTinyClient,
     session_id: &str,
     tools: ToolScope,
-) -> Result<(), String> {
+) -> Result<HashMap<String, String>, String> {
     // The user's own servers join the comment / partner scope only.
-    let extra = if tools == ToolScope::LibraryAndWeb {
-        crate::bigtiny::mcp::partner_tool_names(app, client).await
+    let partner = if tools == ToolScope::LibraryAndWeb {
+        crate::bigtiny::mcp::partner_tools(app, client).await
     } else {
-        Vec::new()
+        crate::bigtiny::mcp::PartnerTools::default()
     };
     client
         .patch_json(
             &format!("/api/chat/{session_id}/config"),
-            &json!({ "tool_allow": crate::approvals::tool_allow(tools, &extra) }),
+            &json!({ "tool_allow": crate::approvals::tool_allow(tools, &partner.names) }),
         )
         .await
-        .map(|_| ())
+        .map(|_| partner.server_by_tool)
         .map_err(|e| {
             tracing::warn!("could not set the tool scope of session {session_id}: {e}");
             "Bacon could not prepare the conversation; try again".to_string()
@@ -365,6 +368,34 @@ pub async fn send_turn(
     send_turn_choosing(app, client, session_id, body, use_, tools, None, on_delta).await
 }
 
+/// Like `send_turn`, forwarding live 1-line progress updates to `on_status`.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_turn_with_status(
+    app: &AppHandle,
+    client: &BigTinyClient,
+    session_id: &str,
+    body: Value,
+    use_: ModelUse,
+    tools: ToolScope,
+    thinking_label: &str,
+    on_delta: impl FnMut(&str) + Send,
+    on_status: impl FnMut(StatusUpdate) + Send,
+) -> Result<TurnOutcome, String> {
+    send_turn_choosing_with_status(
+        app,
+        client,
+        session_id,
+        body,
+        use_,
+        tools,
+        None,
+        thinking_label,
+        on_delta,
+        on_status,
+    )
+    .await
+}
+
 /// `send_turn` with the conversation's own model choice (`chosen`) in place
 /// of the use's main model. A model that refuses the effort is asked again,
 /// once, at its default, and is not asked for an effort again.
@@ -379,7 +410,36 @@ pub async fn send_turn_choosing(
     chosen: Option<&Chosen>,
     on_delta: impl FnMut(&str) + Send,
 ) -> Result<TurnOutcome, String> {
-    pin_tools(app, client, session_id, tools).await?;
+    send_turn_choosing_with_status(
+        app,
+        client,
+        session_id,
+        body,
+        use_,
+        tools,
+        chosen,
+        "Thinking…",
+        on_delta,
+        |_| {},
+    )
+    .await
+}
+
+/// Like `send_turn_choosing`, forwarding live 1-line progress updates to `on_status`.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_turn_choosing_with_status(
+    app: &AppHandle,
+    client: &BigTinyClient,
+    session_id: &str,
+    body: Value,
+    use_: ModelUse,
+    tools: ToolScope,
+    chosen: Option<&Chosen>,
+    thinking_label: &str,
+    on_delta: impl FnMut(&str) + Send,
+    on_status: impl FnMut(StatusUpdate) + Send,
+) -> Result<TurnOutcome, String> {
+    let mcp_servers = pin_tools(app, client, session_id, tools).await?;
     let timeout = app
         .state::<AppState>()
         .config
@@ -389,6 +449,8 @@ pub async fn send_turn_choosing(
     let plan = order(candidates(app, use_, chosen).await?, &cooled_now());
     let app2 = app.clone();
     let sink = Mutex::new(on_delta);
+    let status_sink = Mutex::new(on_status);
+    let first_attempt = AtomicBool::new(true);
     run_ranked(
         &plan,
         |c| {
@@ -398,6 +460,9 @@ pub async fn send_turn_choosing(
         |c, is_last| {
             let body = body.clone();
             let sink = &sink;
+            let status_sink = &status_sink;
+            let mcp_servers = &mcp_servers;
+            let emit_start = first_attempt.swap(false, AtomicOrdering::SeqCst);
             let c = c.clone();
             async move {
                 // Only a model with another behind it is hurried along.
@@ -406,15 +471,40 @@ pub async fn send_turn_choosing(
                     let mut f = sink.lock().unwrap_or_else(|p| p.into_inner());
                     (*f)(delta)
                 };
-                let mut outcome =
-                    send_when_free(client, session_id, body.clone(), limit, &mut forward).await?;
+                let mut forward_status = |update: StatusUpdate| {
+                    let mut f = status_sink.lock().unwrap_or_else(|p| p.into_inner());
+                    (*f)(update)
+                };
+                let mut outcome = send_when_free(
+                    client,
+                    session_id,
+                    body.clone(),
+                    limit,
+                    thinking_label,
+                    mcp_servers,
+                    emit_start,
+                    &mut forward,
+                    &mut forward_status,
+                )
+                .await?;
                 if outcome.effort_rejected && !effort_rejected(&c.id) {
                     // The model takes no effort setting: ask again at its default.
                     tracing::info!("{} refused the reasoning effort; using its default", c.name);
                     mark_effort_rejected(&c.id);
                     crate::effort::on_effort_rejected(app, &c.provider_id, &c.model);
                     pin(app, client, session_id, &c).await?;
-                    outcome = send_when_free(client, session_id, body, limit, &mut forward).await?;
+                    outcome = send_when_free(
+                        client,
+                        session_id,
+                        body,
+                        limit,
+                        thinking_label,
+                        mcp_servers,
+                        false,
+                        &mut forward,
+                        &mut forward_status,
+                    )
+                    .await?;
                 }
                 if outcome.failover {
                     if limit.is_some() {
@@ -431,6 +521,13 @@ pub async fn send_turn_choosing(
             }
         },
         |switched| {
+            {
+                let mut f = status_sink.lock().unwrap_or_else(|p| p.into_inner());
+                (*f)(StatusUpdate {
+                    status: format!("Switching to {}…", switched.to),
+                    phase: StatusPhase::Thinking,
+                });
+            }
             let _ = app2.emit("providers://failover", switched);
         },
     )
@@ -438,16 +535,33 @@ pub async fn send_turn_choosing(
 }
 
 /// A stopped turn can take a moment to let go of its session.
+#[allow(clippy::too_many_arguments)]
 async fn send_when_free(
     client: &BigTinyClient,
     session_id: &str,
     body: Value,
     limit: Option<Duration>,
+    thinking_label: &str,
+    mcp_servers: &HashMap<String, String>,
+    emit_start: bool,
     on_delta: &mut impl FnMut(&str),
+    on_status: &mut impl FnMut(StatusUpdate),
 ) -> Result<TurnOutcome, String> {
     let mut tries = 0;
     loop {
-        match chat::stream_send(client, session_id, body.clone(), limit, &mut *on_delta).await {
+        match chat::stream_send_with_status(
+            client,
+            session_id,
+            body.clone(),
+            limit,
+            thinking_label,
+            mcp_servers,
+            emit_start && tries == 0,
+            &mut *on_delta,
+            &mut *on_status,
+        )
+        .await
+        {
             Err(e) if e == BUSY && tries < 8 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(400)).await;

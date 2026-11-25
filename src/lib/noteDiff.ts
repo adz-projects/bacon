@@ -141,3 +141,27 @@ export function computeTitleDiff(previousTitle: string, currentTitle: string): T
     removed: p.removed,
   }));
 }
+
+/** Word-level inline diff between two snippets (for comment suggestion cards).
+    Wholly rewritten multi-line passages fall back to a clean old/new block. */
+export function computeInlineDiff(previous: string, current: string): TitleDiffPart[] {
+  const prevNorm = previous.replace(/\r\n?/g, '\n');
+  const currNorm = current.replace(/\r\n?/g, '\n');
+  if (prevNorm === currNorm) return [];
+  const parts = diffWordsWithSpace(prevNorm, currNorm);
+  if (hasMultipleLines(prevNorm) && hasMultipleLines(currNorm)) {
+    let kept = 0;
+    for (const p of parts) {
+      if (!p.added && !p.removed) kept += nonSpaceLen(p.value);
+    }
+    const denom = Math.min(nonSpaceLen(prevNorm), nonSpaceLen(currNorm));
+    if (denom === 0 || kept / denom < 0.25) {
+      return [{ text: prevNorm, removed: true }, { text: '\n' }, { text: currNorm, added: true }];
+    }
+  }
+  return parts.map((p) => ({
+    text: p.value,
+    added: p.added,
+    removed: p.removed,
+  }));
+}

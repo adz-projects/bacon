@@ -170,7 +170,15 @@ async fn sweep_once(app: &AppHandle) -> Result<(), String> {
                         done.emit(app, &task.target_id);
                     }
                     // Still offline.
-                    Ok(None) => break,
+                    Ok(None) => {
+                        crate::commands::comments::emit_comment_status(
+                            app,
+                            &task.target_id,
+                            "",
+                            crate::progress::StatusPhase::Clear,
+                        );
+                        break;
+                    }
                     Err(e) => {
                         // The thread is gone, resolved or detached.
                         tracing::info!("dropping a queued comment: {e}");

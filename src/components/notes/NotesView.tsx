@@ -20,9 +20,11 @@ import type { ThreadView, Version } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { usePartnerStore } from '@/stores/partnerStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import Editor, { type EditorController } from './editor/Editor';
+import { DRAFT_THREAD_ID } from './editor/commentAnchors';
 import Toolbar from './editor/Toolbar';
 import {
   CommentsIcon,
@@ -30,6 +32,7 @@ import {
   FolderIcon,
   HistoryIcon,
   NewNoteIcon,
+  PartnerIcon,
   TagIcon,
 } from './editor/icons';
 import NoteMoreMenu from './NoteMoreMenu';
@@ -40,7 +43,7 @@ import SectionJump from './SectionJump';
 import HistoryView from './HistoryView';
 import DiffBar from './DiffBar';
 import TagsEditor from './TagsEditor';
-import ThreadPanel, { type PanelTab } from './ThreadPanel';
+import ThreadPanel, { type DraftComment, type PanelTab } from './ThreadPanel';
 import FolderTree from './FolderTree';
 import NoteList from './NoteList';
 import DragGhost from './DragGhost';
@@ -211,6 +214,14 @@ function NoteEditorView() {
   const [deleting, setDeleting] = useState(false);
   const [threads, setThreads] = useState<ThreadView[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [draftComment, setDraftComment] = useState<DraftComment | null>(null);
+  const [editorSelection, setEditorSelection] = useState<{
+    from: number;
+    to: number;
+    text: string;
+  } | null>(null);
+  const partnerBusy = usePartnerStore((s) => s.busy[note.id] ?? null);
+  const autoDiff = usePartnerStore((s) => s.autoDiff);
   // Bumped (once per frame at most) whenever the note's lines move, so the
   // comment cards in the margin follow their passages.
   const [layoutTick, setLayoutTick] = useState(0);
@@ -292,15 +303,30 @@ function NoteEditorView() {
 
   // Resolving or deleting the last open comment closes the panel (opening it
   // with no comments, to read how to start one, does not) — but never while
-  // the partner tab is in use.
+  // the partner tab or a comment draft is in use.
   const openCount = threads.filter((t) => t.status !== 'resolved').length;
   const lastOpenCount = useRef(openCount);
   useEffect(() => {
-    if (lastOpenCount.current > 0 && openCount === 0 && panelTab === 'comments') {
+    if (
+      lastOpenCount.current > 0 &&
+      openCount === 0 &&
+      panelTab === 'comments' &&
+      draftComment === null
+    ) {
       setThreadsOpen(false);
     }
     lastOpenCount.current = openCount;
-  }, [openCount, panelTab]);
+  }, [openCount, panelTab, draftComment]);
+
+  // Auto-open inline Diff mode when Partner revises a note that already had text.
+  useEffect(() => {
+    if (!autoDiff || autoDiff.noteId !== note.id) return;
+    const versionId = usePartnerStore.getState().consumeAutoDiff(note.id);
+    if (versionId) {
+      setDiffVersionId(versionId);
+      setDiffOpen(true);
+    }
+  }, [autoDiff, note.id]);
 
   const toggleDiff = useCallback(() => {
     setDiffOpen((open) => {
@@ -536,7 +562,7 @@ function NoteEditorView() {
     }
   };
 
-  const startComment = async () => {
+  const startComment = () => {
     if (note.folder_id === VAULT) {
       useToastStore
         .getState()
@@ -548,15 +574,41 @@ function NoteEditorView() {
       useToastStore.getState().show('Select some text in the note first.');
       return;
     }
-    try {
-      const created = await ipc.createThread(note.id, selection.from, selection.to, selection.text);
-      await refreshThreads();
-      setActiveThreadId(created.id);
-      setPanelTab('comments');
-      setThreadsOpen(true);
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
+    setDraftComment({ start: selection.from, end: selection.to, quote: selection.text });
+    setActiveThreadId(DRAFT_THREAD_ID);
+    setPanelTab('comments');
+    setThreadsOpen(true);
+  };
+
+  const submitDraft = async (
+    message: string,
+    mode: 'ask' | 'note'
+  ): Promise<{ failedThreadId: string; error: string } | void> => {
+    if (!draftComment) return;
+    const anchor = controllerRef.current?.getDraftAnchor() ?? draftComment;
+    const created = await ipc.createThread(
+      note.id,
+      anchor.start,
+      anchor.end,
+      anchor.quote,
+      mode === 'note' ? message : null
+    );
+    setDraftComment(null);
+    await refreshThreads();
+    setActiveThreadId(created.id);
+    if (mode === 'ask') {
+      try {
+        await flushNote();
+        await ipc.sendComment(created.id, message);
+      } catch (e) {
+        return { failedThreadId: created.id, error: String(e) };
+      }
     }
+  };
+
+  const cancelDraft = () => {
+    setDraftComment(null);
+    setActiveThreadId((cur) => (cur === DRAFT_THREAD_ID ? null : cur));
   };
 
   return (
@@ -628,19 +680,41 @@ function NoteEditorView() {
           New
         </button>
         {note.folder_id !== VAULT && (
-          // Opens the panel — comments and the writing partner — including
-          // when every comment is resolved (there is no highlight left to
-          // click) and when there are none yet.
-          <button
-            className={`header-btn${threadsOpen ? ' active' : ''}`}
-            onClick={() => setThreadsOpen((o) => !o)}
-            aria-expanded={threadsOpen}
-            title="Show the comments on this note and the writing partner"
-          >
-            <CommentsIcon />
-            Comments
-            {threads.length > 0 && <span className="header-count">{threads.length}</span>}
-          </button>
+          <>
+            <button
+              className={`header-btn${threadsOpen && panelTab === 'comments' ? ' active' : ''}`}
+              onClick={() => {
+                if (threadsOpen && panelTab === 'comments') setThreadsOpen(false);
+                else {
+                  setPanelTab('comments');
+                  setThreadsOpen(true);
+                }
+              }}
+              aria-expanded={threadsOpen && panelTab === 'comments'}
+              title="Show the margin comments on this note"
+            >
+              <CommentsIcon />
+              Comments
+              {openCount > 0 && <span className="header-count">{openCount}</span>}
+            </button>
+            <button
+              className={`header-btn${threadsOpen && panelTab === 'partner' ? ' active' : ''}`}
+              onClick={() => {
+                if (threadsOpen && panelTab === 'partner') setThreadsOpen(false);
+                else {
+                  setPanelTab('partner');
+                  setThreadsOpen(true);
+                  setPartnerFocusTick((n) => n + 1);
+                }
+              }}
+              aria-expanded={threadsOpen && panelTab === 'partner'}
+              title="Open the writing partner and critique for this note"
+            >
+              <PartnerIcon />
+              Partner
+              {partnerBusy && <span className="header-dot" aria-label="Partner is working" />}
+            </button>
+          </>
         )}
         <button
           className={`header-btn${historyOpen ? ' active' : ''}`}
@@ -686,7 +760,7 @@ function NoteEditorView() {
                 onStyleChange={setStyle}
                 onMarksChange={setMarks}
                 onViewportTop={setTopPos}
-                onComment={() => void startComment()}
+                onComment={() => startComment()}
                 canComment={note.folder_id !== VAULT}
                 onRequestLink={requestLink}
                 onRequestCite={requestCite}
@@ -698,6 +772,8 @@ function NoteEditorView() {
                   setPanelTab('comments');
                   setThreadsOpen(true);
                 }}
+                draftComment={draftComment}
+                onSelectionChange={setEditorSelection}
                 diffAgainst={diffOpen ? (diffVersion?.body_md ?? null) : null}
                 onLayoutChange={onLayoutChange}
                 findDockRef={findDockRef}
@@ -714,17 +790,34 @@ function NoteEditorView() {
             onTabChange={setPanelTab}
             threads={threads}
             activeThreadId={activeThreadId}
+            draftComment={draftComment}
+            onSubmitDraft={submitDraft}
+            onCancelDraft={cancelDraft}
             onFocusThread={(id) => {
               setActiveThreadId(id);
               controllerRef.current?.revealThread(id);
             }}
             onChanged={refreshThreads}
             onBeforeSend={flushNote}
-            onClose={() => setThreadsOpen(false)}
+            onClose={() => {
+              cancelDraft();
+              setThreadsOpen(false);
+            }}
             threadTop={(id) => controllerRef.current?.threadTop(id) ?? null}
             layoutTick={layoutTick}
             noteScrollRef={scrollRef}
             onMarginHeight={setMarginHeight}
+            editorSelection={editorSelection}
+            onShowDiff={(versionId) => {
+              if (versionId) setDiffVersionId(versionId);
+              setDiffOpen(true);
+            }}
+            onRevealQuote={(quote) => {
+              controllerRef.current?.revealText(quote);
+            }}
+            onSlotInserted={(hintByteOffset, insertedText) => {
+              controllerRef.current?.selectHumanSlot(hintByteOffset, insertedText);
+            }}
           />
         )}
       </div>
@@ -739,7 +832,7 @@ function NoteEditorView() {
         style={style}
         marks={marks}
         onFocusTitle={() => titleRef.current?.focus()}
-        onComment={() => void startComment()}
+        onComment={() => startComment()}
         canComment={note.folder_id !== VAULT}
         onLink={requestLink}
       />

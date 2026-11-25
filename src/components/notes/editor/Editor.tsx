@@ -21,7 +21,8 @@ import {
   type BlockStyle,
   type InlineMark,
 } from '@/lib/markdown';
-import { toByteOffset } from '@/lib/offsets';
+import { fromByteOffset, toByteOffset } from '@/lib/offsets';
+import { findHumanSlotRange } from '@/lib/critiqueSlots';
 import { Footnotes } from '@/lib/footnotes';
 import { resolveBindings } from '@/lib/hotkeys';
 import { useConfigStore } from '@/stores/configStore';
@@ -55,10 +56,12 @@ import {
 } from './formatting';
 import {
   commentAnchors,
+  DRAFT_THREAD_ID,
   externalReplace,
   locateThreadRange,
   rangeOf,
   readAnchors,
+  readDraftAnchor,
   setCommentRanges,
 } from './commentAnchors';
 import { diffView, setDiffBase } from './diffView';
@@ -77,8 +80,12 @@ export interface EditorController {
   insertText: (text: string) => void;
   /** Live positions of the comment highlights (after any edits). */
   getAnchors: () => AnchorSync[];
+  /** Live position of the unsaved draft comment highlight, if open. */
+  getDraftAnchor: () => { start: number; end: number; quote: string } | null;
   /** Scroll a comment's passage into view. */
   revealThread: (id: string) => boolean;
+  /** Focus and select a `[YOUR TURN: …]` slot after inserting a sketch. */
+  selectHumanSlot: (hintByteOffset: number, insertedText: string) => boolean;
   /** Where a comment's passage starts on screen (client y of its first line),
       or null when the comment has no highlight in the text. */
   threadTop: (id: string) => number | null;
@@ -126,6 +133,10 @@ interface EditorProps {
   threads?: CommentThread[];
   activeThreadId?: string | null;
   onThreadClick?: (threadId: string) => void;
+  /** Unsaved draft comment range highlighted while composing in the margin. */
+  draftComment?: { start: number; quote: string } | null;
+  /** Reports selection changes (byte offsets) or null when collapsed. */
+  onSelectionChange?: (selection: { from: number; to: number; text: string } | null) => void;
   /** Previous revision body to compare against in Diff mode (null = off). */
   diffAgainst?: string | null;
   /** Where the find and replace bar goes: an element at the bottom of the
@@ -181,6 +192,8 @@ export default function Editor({
   threads = [],
   activeThreadId = null,
   onThreadClick,
+  draftComment = null,
+  onSelectionChange,
   diffAgainst = null,
   findDockRef: dockRef,
 }: EditorProps) {
@@ -197,6 +210,7 @@ export default function Editor({
     onLayoutChange,
     onOpenSource,
     onThreadClick,
+    onSelectionChange,
   });
   callbacks.current = {
     onBodyChange,
@@ -209,10 +223,12 @@ export default function Editor({
     onLayoutChange,
     onOpenSource,
     onThreadClick,
+    onSelectionChange,
   };
   const canCommentRef = useRef(canComment);
   canCommentRef.current = canComment;
   const lastMarks = useRef('');
+  const lastSelKey = useRef('');
 
   // Keyboard shortcuts: the user's bindings over the defaults. They sit in a
   // compartment so a change in Settings takes effect without reopening the note.
@@ -235,8 +251,8 @@ export default function Editor({
   };
   const actionsRef = useRef(formattingActions);
   actionsRef.current = formattingActions;
-  const comments = useRef({ threads, activeThreadId });
-  comments.current = { threads, activeThreadId };
+  const comments = useRef({ threads, activeThreadId, draftComment });
+  comments.current = { threads, activeThreadId, draftComment };
 
   // Place the comment highlights from the stored threads. Each is looked up
   // by its quoted text, so a stale offset still lands on the right words.
@@ -246,6 +262,14 @@ export default function Editor({
       const at = locateThreadRange(doc, t);
       return at ? [{ id: t.id, from: at.from, to: at.to }] : [];
     });
+    if (comments.current.draftComment) {
+      const at = locateThreadRange(doc, {
+        anchor_start: comments.current.draftComment.start,
+        anchor_quote: comments.current.draftComment.quote,
+        status: 'open',
+      });
+      if (at) ranges.push({ id: DRAFT_THREAD_ID, from: at.from, to: at.to });
+    }
     view.dispatch({
       effects: setCommentRanges.of({ ranges, activeId: comments.current.activeThreadId }),
     });
@@ -344,6 +368,24 @@ export default function Editor({
               reportStyle(update.view);
               reportMarks(update.view);
             }
+            if (update.selectionSet || update.docChanged) {
+              const { from, to } = update.state.selection.main;
+              const selText = from === to ? '' : update.state.sliceDoc(from, to);
+              const key = from === to ? '' : `${from}:${to}:${selText}`;
+              if (key !== lastSelKey.current) {
+                lastSelKey.current = key;
+                if (from === to) {
+                  callbacks.current.onSelectionChange?.(null);
+                } else {
+                  const prefix = update.state.doc.sliceString(0, to);
+                  callbacks.current.onSelectionChange?.({
+                    from: toByteOffset(prefix, from),
+                    to: toByteOffset(prefix, to),
+                    text: selText,
+                  });
+                }
+              }
+            }
             if (update.docChanged || update.geometryChanged || update.heightChanged) {
               callbacks.current.onLayoutChange?.();
             }
@@ -413,6 +455,7 @@ export default function Editor({
       replaceRange: (from, to, text) => replaceRange(view, from, to, text),
       insertBelow: (lineEnd, text) => insertBelow(view, lineEnd, text),
       getAnchors: () => readAnchors(view.state),
+      getDraftAnchor: () => readDraftAnchor(view.state),
       threadTop: (id: string) => {
         const range = rangeOf(view.state, id);
         if (!range) return null;
@@ -424,6 +467,18 @@ export default function Editor({
         view.dispatch({
           effects: EditorView.scrollIntoView(range.from, { y: 'center' }),
         });
+        return true;
+      },
+      selectHumanSlot: (hintByteOffset: number, insertedText: string) => {
+        const doc = view.state.doc.toString();
+        const hint = fromByteOffset(doc, hintByteOffset);
+        const range = findHumanSlotRange(doc, hint, insertedText);
+        if (!range) return false;
+        view.dispatch({
+          selection: { anchor: range.from, head: range.to },
+          effects: EditorView.scrollIntoView(range.from, { y: 'center' }),
+        });
+        view.focus();
         return true;
       },
       insertText: (text: string) => {
@@ -563,7 +618,7 @@ export default function Editor({
   useEffect(() => {
     const view = viewRef.current;
     if (view) pushComments(view);
-  }, [threads, activeThreadId]);
+  }, [threads, activeThreadId, draftComment]);
 
   // Diff mode: show inline additions/deletions against the selected previous
   // revision, and flatten pipe tables so cell diffs are visible in place.

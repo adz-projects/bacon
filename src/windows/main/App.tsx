@@ -3,7 +3,7 @@ import { ipc, onApprovalDecided, onFilingFiled, onProviderSwitched } from '@/lib
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
-import { useNotesStore } from '@/stores/notesStore';
+import { TO_BE_FILED, useNotesStore } from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useStackStore } from '@/stores/stackStore';
@@ -105,6 +105,21 @@ export default function App() {
       ) {
         e.preventDefault();
         openFind();
+        return;
+      }
+      // A new note from anywhere: in the open note's folder, else the folder
+      // being browsed (To Be Filed when there is none).
+      const newNote = parseShortcut(bindings.newNote);
+      if (newNote && matchesShortcut(e, newNote)) {
+        e.preventDefault();
+        const route = useRouteStore.getState();
+        if (route.view === 'wizard') return;
+        const notes = useNotesStore.getState();
+        const folder = notes.currentNote?.folder_id ?? notes.selectedFolderId;
+        route.goto('notes');
+        void notes
+          .createNote(folder === TO_BE_FILED ? null : folder)
+          .catch((err) => useToastStore.getState().show(String(err), 'warn'));
         return;
       }
       // Another window over the same notes.

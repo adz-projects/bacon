@@ -488,6 +488,14 @@ function NoteEditorView() {
     };
   }, [note.id]);
 
+  // A freshly created note opens with the caret in its title, ready to name.
+  useEffect(() => {
+    if (useNotesStore.getState().pendingTitleFocus === note.id) {
+      useNotesStore.setState({ pendingTitleFocus: null });
+      titleRef.current?.focus();
+    }
+  }, [note.id]);
+
   // Remember where the user is reading, a moment after the scrolling stops.
   const restoredTop = useRef(true);
   useEffect(() => {

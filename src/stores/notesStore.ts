@@ -34,6 +34,8 @@ interface NotesState {
   /// Text to insert at the cursor once the note's editor is mounted (a file
   /// dropped onto the note imports a source and references it).
   pendingInsert: { noteId: string; text: string } | null;
+  /// A freshly created note: focus its title once the editor is mounted.
+  pendingTitleFocus: string | null;
   /// A note waiting for the user to confirm moving it into the vault.
   /** Notes waiting for the user to confirm a move into the vault. `title`
       names them in the question (a note's title, or "3 notes"). */
@@ -110,6 +112,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   historyOpen: false,
   pendingReveal: null,
   pendingInsert: null,
+  pendingTitleFocus: null,
   pendingVaultMove: null,
 
   init: async (restoreLastNote = false) => {
@@ -247,7 +250,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     let note = await ipc.createNote(folderId, null);
     if (body) note = await ipc.updateNote(note.id, null, body);
     await get().refreshLists();
-    set({ currentNote: note, currentTags: [], dirty: false });
+    set({ currentNote: note, currentTags: [], dirty: false, pendingTitleFocus: note.id });
   },
 
   saveCurrent: async (title, bodyMd) => {

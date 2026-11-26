@@ -16,6 +16,7 @@ export type HotkeyId =
   | 'bullets'
   | 'quote'
   | 'codeblock'
+  | 'newNote'
   | 'comment'
   | 'cite'
   | 'partner'
@@ -40,6 +41,7 @@ export const HOTKEY_ACTIONS: HotkeyAction[] = [
   { id: 'bullets', label: 'Bulleted list', group: 'Formatting', default: 'Ctrl+Shift+8' },
   { id: 'quote', label: 'Quote', group: 'Formatting', default: 'Ctrl+Shift+9' },
   { id: 'codeblock', label: 'Code block', group: 'Formatting', default: 'Ctrl+Alt+Shift+C' },
+  { id: 'newNote', label: 'New note', group: 'Notes', default: 'Ctrl+Alt+N' },
   { id: 'comment', label: 'Comment on the selection', group: 'Notes', default: 'Ctrl+Alt+M' },
   {
     id: 'cite',

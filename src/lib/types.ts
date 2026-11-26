@@ -20,6 +20,8 @@ export interface Config {
   theme: string;
   /** The palette and page face: `classic` (serif, warm) | `modern` (Open Sans, cool). */
   theme_style: string;
+  /** Whole-page zoom, 0.5–2.0 (Appearance, Ctrl+= / Ctrl+- / Ctrl+0). */
+  zoom: number;
   ask_shortcut: string;
   hotkeys: Record<string, string>;
   ribbon_position: string;

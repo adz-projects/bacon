@@ -64,6 +64,9 @@ export const BUILT_IN_SHORTCUTS: { label: string; keys: string }[] = [
   { label: 'Copy', keys: 'Ctrl+C' },
   { label: 'Paste', keys: 'Ctrl+V' },
   { label: 'Indent', keys: 'Tab' },
+  { label: 'Zoom in', keys: 'Ctrl+=' },
+  { label: 'Zoom out', keys: 'Ctrl+-' },
+  { label: 'Reset zoom', keys: 'Ctrl+0' },
   { label: 'Close a dialog or this popup', keys: 'Esc' },
 ];
 

@@ -11,6 +11,7 @@ const base: Config = {
   vault_autolock_minutes: 15,
   theme: 'dark',
   theme_style: 'classic',
+  zoom: 1,
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',
   ai_defaults: {

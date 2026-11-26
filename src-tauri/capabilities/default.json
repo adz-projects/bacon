@@ -14,6 +14,7 @@
     "core:window:allow-start-dragging",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:webview:allow-set-webview-zoom",
     "opener:default",
     "dialog:default",
     "dialog:allow-open",

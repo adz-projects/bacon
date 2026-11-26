@@ -20,13 +20,21 @@ import AskBox from '@/components/ask/AskBox';
 import SettingsView from '@/components/settings/SettingsView';
 import { resolveBindings } from '@/lib/hotkeys';
 import { openFind } from '@/lib/findTarget';
+import { applyZoom, zoomStep } from '@/lib/zoom';
+import { isAndroid } from '@/lib/platform';
 import WizardView from '@/components/wizard/WizardView';
 
 export default function App() {
   const view = useRouteStore((s) => s.view);
   const askOpen = useAskStore((s) => s.open);
   const setAskOpen = useAskStore((s) => s.setOpen);
+  const zoom = useConfigStore((s) => s.config?.zoom ?? 1);
   const started = useRef(false);
+
+  // Every window applies the shared zoom (its own webview).
+  useEffect(() => {
+    applyZoom(zoom);
+  }, [zoom]);
 
   // The stores start once (StrictMode mounts effects twice in development).
   useEffect(() => {
@@ -106,6 +114,26 @@ export default function App() {
         e.preventDefault();
         openFind();
         return;
+      }
+      // Page zoom: Ctrl+= / Ctrl+- / Ctrl+0, fixed like a browser's (the
+      // webview's own zoom hotkeys are off). Android has no setZoom.
+      if (!e.defaultPrevented && e.ctrlKey && !e.altKey && !e.metaKey && !isAndroid()) {
+        const k = e.key;
+        const dir =
+          k === '=' || k === '+'
+            ? 1
+            : k === '-' && !e.shiftKey
+              ? -1
+              : k === '0' && !e.shiftKey
+                ? 0
+                : null;
+        if (dir !== null) {
+          e.preventDefault();
+          const next = zoomStep(useConfigStore.getState().config?.zoom ?? 1, dir);
+          applyZoom(next);
+          void ipc.patchConfig({ zoom: next }).catch(() => {});
+          return;
+        }
       }
       // A new note from anywhere: in the open note's folder, else the folder
       // being browsed (To Be Filed when there is none).

@@ -94,6 +94,10 @@ pub struct Config {
     /// (Open Sans, cool). Both come in dark and light.
     #[serde(default = "default_theme_style")]
     pub theme_style: String,
+    /// Whole-page zoom (Appearance, Ctrl+= / Ctrl+- / Ctrl+0): text and
+    /// chrome scale together, the column keeps its measure. 0.5–2.0.
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
     pub ask_shortcut: String,
     /// Keyboard shortcuts the user has changed, action id → `Ctrl+Shift+X`
@@ -157,6 +161,10 @@ fn default_theme_style() -> String {
     "classic".to_string()
 }
 
+fn default_zoom() -> f64 {
+    1.0
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -168,6 +176,7 @@ impl Default for Config {
             vault_autolock_minutes: 15,
             theme: "dark".to_string(),
             theme_style: "classic".to_string(),
+            zoom: 1.0,
             ask_shortcut: "Ctrl+K".to_string(),
             hotkeys: std::collections::BTreeMap::new(),
             ribbon_position: "bottom".to_string(),
@@ -327,6 +336,7 @@ impl Config {
             let old = old.trim().to_string();
             self.ai_defaults.comments.effort = (!old.is_empty() && old != "default").then_some(old);
         }
+        self.zoom = clamp_zoom(self.zoom);
         self.drop_missing_models();
     }
 
@@ -498,7 +508,19 @@ pub fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
 pub fn patched(current: &Config, patch: &serde_json::Value) -> Result<Config, String> {
     let mut value = serde_json::to_value(current).map_err(|e| e.to_string())?;
     merge_patch(&mut value, patch);
-    serde_json::from_value(value).map_err(|e| format!("invalid settings: {e}"))
+    let mut cfg: Config =
+        serde_json::from_value(value).map_err(|e| format!("invalid settings: {e}"))?;
+    cfg.zoom = clamp_zoom(cfg.zoom);
+    Ok(cfg)
+}
+
+/// Zoom stays in 0.5–2.0; anything else (a hand-edited file, a stray patch)
+/// falls back to the range, and a non-number to 1.0.
+pub fn clamp_zoom(z: f64) -> f64 {
+    if !z.is_finite() {
+        return 1.0;
+    }
+    (z.clamp(0.5, 2.0) * 100.0).round() / 100.0
 }
 
 /// The daemon launch pair to use when Bacon is the first app to spawn one.
@@ -586,6 +608,19 @@ mod tests {
         merge_patch(&mut cfg, &json!({"theme": "light"}));
         assert_eq!(cfg["theme"], "light");
         assert_eq!(cfg["ask_shortcut"], "Ctrl+K");
+    }
+
+    #[test]
+    fn zoom_stays_in_range_whatever_the_patch_says() {
+        let cfg = Config::default();
+        assert_eq!(cfg.zoom, 1.0);
+        assert_eq!(patched(&cfg, &json!({"zoom": 5.0})).unwrap().zoom, 2.0);
+        assert_eq!(patched(&cfg, &json!({"zoom": 0.01})).unwrap().zoom, 0.5);
+        assert_eq!(patched(&cfg, &json!({"zoom": 1.25})).unwrap().zoom, 1.25);
+        assert_eq!(clamp_zoom(f64::NAN), 1.0);
+        // An old file without the field reads as 1.0.
+        let old: Config = serde_json::from_value(json!({"theme": "dark"})).unwrap();
+        assert_eq!(old.zoom, 1.0);
     }
 
     #[test]

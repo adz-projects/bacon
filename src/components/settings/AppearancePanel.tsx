@@ -1,4 +1,49 @@
+import { useEffect, useState } from 'react';
+import { ipc } from '@/lib/ipc';
+import { isAndroid } from '@/lib/platform';
 import { useConfigDraft } from './useConfigDraft';
+
+/** The personal dictionary: words added from the editor's right-click menu,
+    each removable. Loaded once when the panel opens. */
+function PersonalDictionary() {
+  const [words, setWords] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void ipc
+      .spellPersonalWords()
+      .then(setWords)
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  const remove = (word: string) => {
+    void ipc
+      .spellRemoveWord(word)
+      .then(() => setWords((w) => (w ? w.filter((x) => x !== word) : w)))
+      .catch((e) => setError(String(e)));
+  };
+
+  if (error) return <p className="form-error">{error}</p>;
+  if (!words) return <p className="hint">Loading your words…</p>;
+  if (words.length === 0)
+    return (
+      <p className="hint">
+        No words yet. Right-click a misspelling in a note and choose “Add to dictionary”.
+      </p>
+    );
+  return (
+    <ul className="personal-dictionary">
+      {words.map((w) => (
+        <li key={w}>
+          <span>{w}</span>
+          <button className="ghost-btn" onClick={() => remove(w)} aria-label={`Remove ${w}`}>
+            Remove
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default function AppearancePanel() {
   const { draft, set, save, saving, error } = useConfigDraft();
@@ -100,6 +145,39 @@ export default function AppearancePanel() {
         own undo step. Turning dashes off keeps the escapes that stop a lone -- from underlining the
         line above.
       </p>
+      {!isAndroid() && (
+        <>
+          <h3>Spelling</h3>
+          <label className="field-row" style={{ fontSize: '0.9rem' }}>
+            <input
+              type="checkbox"
+              checked={draft.spellcheck_enabled}
+              onChange={(e) => set('spellcheck_enabled', e.target.checked)}
+            />
+            Check spelling as I type
+          </label>
+          <div className="field">
+            <label htmlFor="spell-locale">Dictionary</label>
+            <select
+              id="spell-locale"
+              value={draft.spellcheck_locale}
+              onChange={(e) => set('spellcheck_locale', e.target.value)}
+              disabled={!draft.spellcheck_enabled}
+            >
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+            </select>
+            <span className="hint">
+              Misspellings get a wavy underline; right-click one for suggestions or to add it to
+              your dictionary. Code, web addresses and links are never checked.
+            </span>
+          </div>
+          <div className="field">
+            <label>Your words</label>
+            <PersonalDictionary />
+          </div>
+        </>
+      )}
       {error && <p className="form-error">{error}</p>}
       <button className="primary-btn" onClick={() => void save()} disabled={saving}>
         {saving ? 'Saving…' : 'Save'}

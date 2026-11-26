@@ -22,6 +22,10 @@ export interface Config {
   theme_style: string;
   /** Whole-page zoom, 0.5–2.0 (Appearance, Ctrl+= / Ctrl+- / Ctrl+0). */
   zoom: number;
+  /** Bacon's own spellchecker (desktop; Android keeps the keyboard's). */
+  spellcheck_enabled: boolean;
+  /** The spelling dictionary: `en-US` | `en-GB`. */
+  spellcheck_locale: string;
   ask_shortcut: string;
   hotkeys: Record<string, string>;
   ribbon_position: string;

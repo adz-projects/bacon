@@ -827,6 +827,15 @@ button.tree-toggle:hover {
   color: var(--text-muted);
 }
 
+/* A misspelling: a wavy underline in the danger colour. The checker never
+   marks code or addresses, so this only ever lands on prose. */
+.cm-misspelled {
+  text-decoration: underline wavy var(--danger-text);
+  text-decoration-skip-ink: none;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
 .cm-inline-code {
   font-family: var(--font-mono);
   font-size: 0.78em;
@@ -1454,6 +1463,41 @@ button.tree-toggle:hover {
 .form-ok {
   color: var(--ok);
   font-size: 0.82rem;
+}
+
+/* The personal dictionary in Settings: each word with a remove button. */
+.personal-dictionary {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.personal-dictionary li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--surface);
+  border-radius: var(--radius-chip);
+  font-size: 0.85rem;
+}
+
+.personal-dictionary li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personal-dictionary .ghost-btn {
+  flex: none;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
 }
 
 .dialog-backdrop {

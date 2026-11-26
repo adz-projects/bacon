@@ -30,6 +30,7 @@ mod quote;
 mod reference;
 mod reset;
 mod revision;
+mod spellcheck;
 mod state;
 mod util;
 mod vault;
@@ -206,6 +207,11 @@ pub fn run() {
             commands::notes::save_milestone,
             commands::notes::label_version,
             commands::notes::pin_version,
+            spellcheck::spell_check,
+            spellcheck::spell_suggest,
+            spellcheck::spell_add_word,
+            spellcheck::spell_remove_word,
+            spellcheck::spell_personal_words,
             commands::notes::list_filing_log,
             commands::notes::undo_filing,
             commands::search::search,

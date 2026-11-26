@@ -85,8 +85,12 @@ export default function ContextMenu() {
     if (isAndroid()) return; // long-press stays the system's
     const windows = /windows/i.test(navigator.userAgent);
     let last: { target: Element; x: number; y: number } | null = null;
+    // A provider may be async (spelling suggestions). Only the latest
+    // right-click's answer opens a menu; an earlier one still resolving is
+    // dropped (its own request, if any, is answered by the newer flow).
+    let openGeneration = 0;
 
-    const open = (
+    const open = async (
       target: Element,
       at: { x: number; y: number },
       req: {
@@ -96,8 +100,10 @@ export default function ContextMenu() {
         pending: boolean;
       }
     ) => {
+      const generation = ++openGeneration;
       const ctx = { target, editable: req.editable, hasSelection: req.hasSelection };
-      const provided = providerFor(target)?.(ctx) ?? null;
+      const provided = (await providerFor(target)?.(ctx)) ?? null;
+      if (generation !== openGeneration) return;
       const groups = resolveMenu(provided, ctx, req.items);
       if (!groups) {
         if (req.pending) void ipc.contextMenuChoose(null).catch(() => {});
@@ -116,7 +122,7 @@ export default function ContextMenu() {
       // Elsewhere: no native items; Bacon's own menu straight away.
       e.preventDefault();
       const selected = (window.getSelection()?.toString() ?? '') !== '';
-      open(target, at, {
+      void open(target, at, {
         editable: isEditable(target),
         hasSelection: selected,
         items: [],
@@ -130,7 +136,7 @@ export default function ContextMenu() {
           const target = last?.target ?? document.activeElement ?? document.body;
           const at = last ? { x: last.x, y: last.y } : keyboardPoint(target);
           last = null;
-          open(target, at, {
+          void open(target, at, {
             editable: req.editable,
             hasSelection: req.has_selection,
             items: req.items,

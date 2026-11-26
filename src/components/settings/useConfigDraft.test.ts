@@ -12,6 +12,8 @@ const base: Config = {
   theme: 'dark',
   theme_style: 'classic',
   zoom: 1,
+  spellcheck_enabled: true,
+  spellcheck_locale: 'en-US',
   ask_shortcut: 'Ctrl+K',
   citation_style: 'apa',
   ai_defaults: {

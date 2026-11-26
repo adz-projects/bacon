@@ -9,6 +9,7 @@ import { ipc } from '@/lib/ipc';
 import type { HotkeyId } from '@/lib/hotkeys';
 import type { MenuEntry, Provider } from '@/lib/contextMenu';
 import { citeContext, linkCardAt, removeLink, selectionInCode, toggleMark } from './formatting';
+import { matchCase, misspellingAt, recheckSpelling } from './spellcheck';
 
 export interface NoteTextMenuOptions {
   /** Shortcut text for an action, or undefined. */
@@ -36,11 +37,43 @@ function openHref(href: string, onOpenSource?: (id: string) => void) {
 
 /** The menu for right-clicks in an editor view. */
 export function noteTextMenu(view: EditorView, o: NoteTextMenuOptions): Provider {
-  return (ctx) => {
+  return async (ctx) => {
     const state = view.state;
     const editable = !state.readOnly && view.contentDOM.isContentEditable;
     const sel = state.selection.main;
     const groups: MenuEntry[][] = [];
+
+    // On a misspelled word: suggestions and the personal dictionary first.
+    // The wavy underline marks exactly the word's range, so the clicked span
+    // gives its position.
+    const spellEl = ctx.target.closest('.cm-misspelled');
+    if (spellEl) {
+      let pos = -1;
+      try {
+        pos = view.posAtDOM(spellEl, 0);
+      } catch {
+        pos = -1;
+      }
+      const miss = pos >= 0 ? misspellingAt(view, pos) : null;
+      if (miss) {
+        const suggestions = await ipc.spellSuggest(miss.word).catch(() => [] as string[]);
+        const spell: MenuEntry[] = suggestions.map((s) => {
+          const dressed = matchCase(miss.word, s);
+          return item(dressed, () =>
+            view.dispatch({ changes: { from: miss.from, to: miss.to, insert: dressed } })
+          );
+        });
+        spell.push(
+          item('Add to dictionary', () => {
+            void ipc
+              .spellAddWord(miss.word)
+              .then(() => recheckSpelling(view))
+              .catch(() => {});
+          })
+        );
+        groups.push(spell);
+      }
+    }
 
     // On a link: its own actions first.
     const card = linkCardAt(state, sel.head);

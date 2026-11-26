@@ -83,6 +83,9 @@ pub struct AppState {
     /// OpenRouter's model catalog (reasoning levels for `crate::effort`),
     /// loaded from its disk cache and refreshed when stale.
     pub openrouter_catalog: Mutex<Option<crate::openrouter::catalog::OpenRouterCatalog>>,
+    /// The spellchecker's loaded dictionary (locale + personal words), built
+    /// on first use; None until then or after a locale change.
+    pub spell: tokio::sync::Mutex<Option<std::sync::Arc<crate::spellcheck::Engine>>>,
 }
 
 impl AppState {
@@ -103,6 +106,7 @@ impl AppState {
             downloads: Mutex::new(HashMap::new()),
             db: std::sync::OnceLock::new(),
             openrouter_catalog: Mutex::new(crate::openrouter::catalog::load_disk_cache()),
+            spell: tokio::sync::Mutex::new(None),
         }
     }
 

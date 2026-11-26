@@ -67,6 +67,8 @@ import {
 import { diffView, setDiffBase } from './diffView';
 import { seamlessEditing } from './seamless';
 import { richClipboard } from './clipboard';
+import { recheckSpelling, spellcheck } from './spellcheck';
+import { isAndroid } from '@/lib/platform';
 
 export interface EditorController {
   applyStyle: (style: BlockStyle) => void;
@@ -242,6 +244,11 @@ export default function Editor({
   bindingsRef.current = bindings;
   const keymapCompartment = useRef(new Compartment());
   const tableCompartment = useRef(new Compartment());
+  const spellCompartment = useRef(new Compartment());
+  // Bacon's own spellchecker is desktop-only; Android keeps the keyboard's.
+  const spellcheckEnabled = useConfigStore((c) => c.config?.spellcheck_enabled ?? true);
+  const spellLocale = useConfigStore((c) => c.config?.spellcheck_locale ?? 'en-US');
+  const spellOn = spellcheckEnabled && !isAndroid();
   const formattingActions: FormattingActions = {
     list: (ordered) => controllerRef.current?.toggleList(ordered),
     codeBlock: () => controllerRef.current?.toggleCodeBlock(),
@@ -357,9 +364,9 @@ export default function Editor({
             return covered > 0 ? { bottom: covered + 16 } : null;
           }),
           EditorView.contentAttributes.of({
-            spellcheck: 'true',
             'aria-label': 'Note body, markdown',
           }),
+          spellCompartment.current.of(spellcheck(spellOn)),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               callbacks.current.onBodyChange(update.state.doc.toString());
@@ -619,6 +626,15 @@ export default function Editor({
     const view = viewRef.current;
     if (view) pushComments(view);
   }, [threads, activeThreadId, draftComment]);
+
+  // Spelling toggled or the dictionary changed: swap the checker in place and
+  // re-run it (a locale change reloads the Rust dictionary on the next check).
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: spellCompartment.current.reconfigure(spellcheck(spellOn)) });
+    if (spellOn) recheckSpelling(view);
+  }, [spellOn, spellLocale]);
 
   // Diff mode: show inline additions/deletions against the selected previous
   // revision, and flatten pipe tables so cell diffs are visible in place.

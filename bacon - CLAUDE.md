@@ -308,8 +308,10 @@ The editor should feel inviting: a quiet page with one control surface.
 - The style menu is only ever a markdown construct underneath. There are no
   fonts, sizes or colours for the user to set in the editor.
 - Tables, footnotes, links, images, find and replace, undo (no word count, by request).
-- Spell check uses the webview's checker on Windows and the keyboard's on
-  Android, and skips code blocks and URLs.
+- Spell check uses Bacon's own checker on Windows (spellbook with bundled
+  en-US/en-GB dictionaries and a personal dictionary; suggestions and "Add to
+  dictionary" in the right-click menu). Android keeps the keyboard's checker.
+  Both skip code blocks and URLs.
 - Full keyboard operation and screen-reader labels on every control.
 
 ## File reading and export

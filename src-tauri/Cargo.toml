@@ -60,6 +60,10 @@ sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-toki
 argon2 = "0.5"
 aes-gcm = "0.10"
 zeroize = "1"
+# Bacon's own spellchecker (spellcheck.rs): Hunspell-compatible, pure Rust.
+# The en-US/en-GB dictionaries are SCOWL-derived (MIT + BSD), bundled under
+# `dictionaries/` with their licenses.
+spellbook = "0.4"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # keyring 3.x has no Android backend and silently degrades to an in-memory

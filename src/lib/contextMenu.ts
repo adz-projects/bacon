@@ -61,7 +61,10 @@ export interface MenuContext {
   hasSelection: boolean;
 }
 
-export type Provider = (ctx: MenuContext) => ProvidedMenu | null;
+/** A surface's answer. May be async (the editor fetches spelling suggestions
+    before showing its menu); the menu waits for it. */
+export type ProviderResult = ProvidedMenu | null;
+export type Provider = (ctx: MenuContext) => ProviderResult | Promise<ProviderResult>;
 
 const SHORTCUTS: Record<string, string> = {
   cut: 'Ctrl+X',

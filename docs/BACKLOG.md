@@ -17,8 +17,10 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   (tool-created notes); no manual "File all" backfill action yet.
 - Bundle size: main chunk ~850 kB (CodeMirror + React). Code-split if it matters.
 - NSIS uninstall hook purging `%APPDATA%/Bacon` (Kitty has `nsis-hooks.nsh`).
-- Spellcheck: webview checker can't skip code blocks/URLs per-range; a custom
-  checker is needed for full spec compliance.
+- Spellcheck: Bacon's own checker (spellbook, en-US/en-GB + personal dictionary)
+  now runs on desktop and skips code/URLs per-range. Remaining: table cells still
+  use the webview checker (their own `spellcheck` attribute); Android keeps the
+  keyboard's checker — wiring spellbook into the long-press menu is deferred.
 - Interactive approval UI (v1 auto-denies per spec policy; denials surface as
   toasts). `state::PendingApproval` + the pending map are the seam.
 

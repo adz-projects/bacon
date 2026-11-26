@@ -98,6 +98,12 @@ pub struct Config {
     /// chrome scale together, the column keeps its measure. 0.5–2.0.
     #[serde(default = "default_zoom")]
     pub zoom: f64,
+    /// Bacon's own spellchecker (desktop; Android keeps the keyboard's).
+    #[serde(default = "default_true")]
+    pub spellcheck_enabled: bool,
+    /// The spelling dictionary: `en-US` | `en-GB`.
+    #[serde(default = "default_spellcheck_locale")]
+    pub spellcheck_locale: String,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
     pub ask_shortcut: String,
     /// Keyboard shortcuts the user has changed, action id → `Ctrl+Shift+X`
@@ -165,6 +171,10 @@ fn default_zoom() -> f64 {
     1.0
 }
 
+fn default_spellcheck_locale() -> String {
+    "en-US".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -177,6 +187,8 @@ impl Default for Config {
             theme: "dark".to_string(),
             theme_style: "classic".to_string(),
             zoom: 1.0,
+            spellcheck_enabled: true,
+            spellcheck_locale: "en-US".to_string(),
             ask_shortcut: "Ctrl+K".to_string(),
             hotkeys: std::collections::BTreeMap::new(),
             ribbon_position: "bottom".to_string(),
@@ -337,6 +349,8 @@ impl Config {
             self.ai_defaults.comments.effort = (!old.is_empty() && old != "default").then_some(old);
         }
         self.zoom = clamp_zoom(self.zoom);
+        self.spellcheck_locale =
+            crate::spellcheck::normalize_locale(&self.spellcheck_locale).to_string();
         self.drop_missing_models();
     }
 
@@ -511,6 +525,7 @@ pub fn patched(current: &Config, patch: &serde_json::Value) -> Result<Config, St
     let mut cfg: Config =
         serde_json::from_value(value).map_err(|e| format!("invalid settings: {e}"))?;
     cfg.zoom = clamp_zoom(cfg.zoom);
+    cfg.spellcheck_locale = crate::spellcheck::normalize_locale(&cfg.spellcheck_locale).to_string();
     Ok(cfg)
 }
 

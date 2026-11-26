@@ -28,7 +28,9 @@
       "binaries/libwebgpu_dawn.dll": "./",
       "binaries/libGemmaModelConstraintProvider.dll": "./",
       "binaries/litert-lm.dll": "./",
-      "binaries/litert-lm-embed.dll": "./"
+      "binaries/litert-lm-embed.dll": "./",
+      "dictionaries/LICENSE-en-US.txt": "./",
+      "dictionaries/LICENSE-en-GB.txt": "./"
     },
     "windows": {
       "webviewInstallMode": {

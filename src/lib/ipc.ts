@@ -157,6 +157,12 @@ export const ipc = {
   pinVersion: (versionId: string, pinned: boolean) =>
     invoke<void>('pin_version', { versionId, pinned }),
 
+  spellCheck: (words: string[]) => invoke<string[]>('spell_check', { words }),
+  spellSuggest: (word: string) => invoke<string[]>('spell_suggest', { word }),
+  spellAddWord: (word: string) => invoke<void>('spell_add_word', { word }),
+  spellRemoveWord: (word: string) => invoke<void>('spell_remove_word', { word }),
+  spellPersonalWords: () => invoke<string[]>('spell_personal_words'),
+
   listFilingLog: (noteId: string | null) => invoke<FilingEntry[]>('list_filing_log', { noteId }),
   undoFiling: (entryId: string) => invoke<void>('undo_filing', { entryId }),
 

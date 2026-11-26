@@ -15,6 +15,8 @@ export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 /// debounce; anything that leaves the note or rewrites it from outside must
 /// flush first, or the last keystrokes are lost.
 let editorFlush: (() => Promise<void>) | null = null;
+/// Monotonic counter so an older overlapping save never overwrites a newer one.
+let saveGeneration = 0;
 
 export function setEditorFlush(flush: (() => Promise<void>) | null) {
   editorFlush = flush;
@@ -190,6 +192,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     await get().closeNote();
     get().closeSource();
     const [note, tags] = await Promise.all([ipc.getNote(id), ipc.tagsForNote(id)]);
+    saveGeneration += 1;
     set({
       currentNote: note,
       currentTags: tags,
@@ -236,6 +239,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       // no provider / engine down is a silent skip, not an error.
       void ipc.maybeFileNote(currentNote.id).catch(() => {});
     }
+    saveGeneration += 1;
     set({
       currentNote: null,
       currentTags: [],
@@ -269,22 +273,27 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   createNote: async (folderId, body) => {
     await get().closeNote();
+    get().closeSource();
     let note = await ipc.createNote(folderId, null);
     if (body) note = await ipc.updateNote(note.id, null, body);
     await get().refreshLists();
+    saveGeneration += 1;
     set({
       currentNote: note,
       currentTags: [],
       dirty: false,
+      historyOpen: false,
       pendingTitleFocus: note.id,
       saveState: 'idle',
       saveError: null,
     });
+    void ipc.setLastNote(note.id).catch(() => {});
   },
 
   saveCurrent: async (title, bodyMd) => {
     const note = get().currentNote;
     if (!note) return;
+    const generation = ++saveGeneration;
     set({ saveState: 'saving' });
     let updated: Note;
     try {
@@ -292,14 +301,14 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     } catch (e) {
       // A failed save is a state, not a silence: the title bar says so
       // (a locked vault, most often) until the next save succeeds.
-      if (get().currentNote?.id === note.id) {
+      if (generation === saveGeneration && get().currentNote?.id === note.id) {
         set({ saveState: 'error', saveError: String(e) });
       }
       throw e;
     }
-    // Another note may have been opened while this save was in flight: its
-    // result belongs to the old note and must not replace the new one.
-    if (get().currentNote?.id !== note.id) return;
+    // Another note (or a newer save on this one) may have run while this save
+    // was in flight: an older result must never replace a newer one.
+    if (generation !== saveGeneration || get().currentNote?.id !== note.id) return;
     set({ currentNote: updated, dirty: true, saveState: 'saved', saveError: null });
   },
 
@@ -316,14 +325,30 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     const note = get().currentNote;
     if (!note) return;
     await ipc.deleteNote(note.id);
-    set({ currentNote: null, currentTags: [], dirty: false });
+    saveGeneration += 1;
+    set({
+      currentNote: null,
+      currentTags: [],
+      dirty: false,
+      historyOpen: false,
+      saveState: 'idle',
+      saveError: null,
+    });
     await get().refreshLists();
   },
 
   deleteNotes: async (ids) => {
     if (ids.length === 0) return;
     if (get().currentNote && ids.includes(get().currentNote!.id)) {
-      set({ currentNote: null, currentTags: [], dirty: false });
+      saveGeneration += 1;
+      set({
+        currentNote: null,
+        currentTags: [],
+        dirty: false,
+        historyOpen: false,
+        saveState: 'idle',
+        saveError: null,
+      });
     }
     try {
       for (const id of ids) await ipc.deleteNote(id);

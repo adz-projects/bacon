@@ -427,9 +427,14 @@ function NoteEditorView() {
         if (stored?.id !== note.id) return;
         const { title: t, body: b } = latest.current;
         if (t === stored.title && b === stored.body_md) return;
-        // A failed save is recorded in the store (the title bar shows it).
-        await saveCurrent(t, b).catch(() => {});
-        await syncAnchors();
+        // A failed save is recorded in the store (the title bar shows it);
+        // anchors only sync once the body they belong to is saved.
+        try {
+          await saveCurrent(t, b);
+          await syncAnchors();
+        } catch {
+          // Recorded on saveState.
+        }
       })();
     }, SAVE_DELAY_MS);
     return () => clearTimeout(timer);

@@ -171,6 +171,23 @@ pub async fn get(pool: &SqlitePool, version_id: &str) -> Result<Version, String>
     .ok_or_else(|| "That version does not exist".to_string())
 }
 
+async fn ensure_unencrypted(pool: &SqlitePool, version_id: &str) -> Result<(), String> {
+    let encrypted = sqlx::query_scalar::<_, bool>(
+        "SELECT n.encrypted FROM note_versions v
+         JOIN notes n ON n.id = v.note_id
+         WHERE v.id = ?",
+    )
+    .bind(version_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "That version does not exist".to_string())?;
+    if encrypted {
+        return Err("Encrypted vault notes keep no version history".to_string());
+    }
+    Ok(())
+}
+
 /// Name a version (an empty name clears it). Rule 8: a named version is a
 /// milestone and is never thinned.
 pub async fn set_label(
@@ -178,30 +195,26 @@ pub async fn set_label(
     version_id: &str,
     label: Option<&str>,
 ) -> Result<(), String> {
+    ensure_unencrypted(pool, version_id).await?;
     let label = label.map(str::trim).filter(|s| !s.is_empty());
-    let res = sqlx::query("UPDATE note_versions SET label = ? WHERE id = ?")
+    sqlx::query("UPDATE note_versions SET label = ? WHERE id = ?")
         .bind(label)
         .bind(version_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
-    if res.rows_affected() == 0 {
-        return Err("That version does not exist".to_string());
-    }
     Ok(())
 }
 
 /// Pin or unpin a version. Rule 8: a pinned version is never thinned.
 pub async fn set_pinned(pool: &SqlitePool, version_id: &str, pinned: bool) -> Result<(), String> {
-    let res = sqlx::query("UPDATE note_versions SET pinned = ? WHERE id = ?")
+    ensure_unencrypted(pool, version_id).await?;
+    sqlx::query("UPDATE note_versions SET pinned = ? WHERE id = ?")
         .bind(pinned)
         .bind(version_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
-    if res.rows_affected() == 0 {
-        return Err("That version does not exist".to_string());
-    }
     Ok(())
 }
 
@@ -588,6 +601,20 @@ mod tests {
         assert!(!get(&pool, &v.id).await.unwrap().pinned);
         assert!(set_label(&pool, "ver_missing", Some("x")).await.is_err());
         assert!(set_pinned(&pool, "ver_missing", true).await.is_err());
+
+        // Rule 8: encrypted vault notes refuse milestones and labels/pins.
+        let secret = notes::create_note(&pool, Some(crate::db::VAULT), "s")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE notes SET encrypted = 1 WHERE id = ?")
+            .bind(&secret.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(save_milestone(&pool, &secret.id, "Draft").await.is_err());
+        let stray = insert_at(&pool, &secret.id, "x", "2026-01-01T00:00:00+00:00", "edit").await;
+        assert!(set_label(&pool, &stray, Some("Draft")).await.is_err());
+        assert!(set_pinned(&pool, &stray, true).await.is_err());
     }
 
     #[tokio::test]

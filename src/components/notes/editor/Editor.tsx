@@ -68,6 +68,7 @@ import { diffView, setDiffBase } from './diffView';
 import { seamlessEditing } from './seamless';
 import { richClipboard } from './clipboard';
 import { recheckSpelling, spellcheck } from './spellcheck';
+import { onSpellcheckChanged } from '@/lib/ipc';
 import { isAndroid } from '@/lib/platform';
 
 export interface EditorController {
@@ -366,7 +367,7 @@ export default function Editor({
           EditorView.contentAttributes.of({
             'aria-label': 'Note body, markdown',
           }),
-          spellCompartment.current.of(spellcheck(spellOn)),
+          spellCompartment.current.of(spellcheck(spellOn, isAndroid())),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               callbacks.current.onBodyChange(update.state.doc.toString());
@@ -629,12 +630,31 @@ export default function Editor({
 
   // Spelling toggled or the dictionary changed: swap the checker in place and
   // re-run it (a locale change reloads the Rust dictionary on the next check).
+  const spellMounted = useRef(false);
   useEffect(() => {
+    if (!spellMounted.current) {
+      spellMounted.current = true;
+      return;
+    }
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: spellCompartment.current.reconfigure(spellcheck(spellOn)) });
+    view.dispatch({
+      effects: spellCompartment.current.reconfigure(spellcheck(spellOn, isAndroid())),
+    });
     if (spellOn) recheckSpelling(view);
   }, [spellOn, spellLocale]);
+
+  // A word added to or removed from the personal dictionary (in this window or
+  // another) refreshes the open note's underlines at once.
+  useEffect(() => {
+    const unlisten = onSpellcheckChanged(() => {
+      const view = viewRef.current;
+      if (view) recheckSpelling(view);
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [noteId]);
 
   // Diff mode: show inline additions/deletions against the selected previous
   // revision, and flatten pipe tables so cell diffs are visible in place.

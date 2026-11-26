@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
+import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import type { FolderExportPreview } from '@/lib/types';
 
@@ -38,10 +39,16 @@ export default function ExportFolderDialog({
     if (format !== 'word') return;
     let current = true;
     setPreview(null);
-    ipc
-      .previewFolderDocx(folderId, includeSubfolders, order)
-      .then((p) => current && setPreview(p))
-      .catch((e) => current && setMessage({ ok: false, text: String(e) }));
+    void (async () => {
+      await useNotesStore.getState().flushEditor();
+      if (!current) return;
+      try {
+        const p = await ipc.previewFolderDocx(folderId, includeSubfolders, order);
+        if (current) setPreview(p);
+      } catch (e) {
+        if (current) setMessage({ ok: false, text: String(e) });
+      }
+    })();
     return () => {
       current = false;
     };
@@ -54,8 +61,11 @@ export default function ExportFolderDialog({
       if (typeof dir !== 'string') return;
       setBusy(true);
       try {
+        await useNotesStore.getState().flushEditor();
         const paths = await ipc.exportFolderMd(folderId, dir, includeSubfolders);
-        useToastStore.getState().show(`Exported ${paths.length} notes as .md into ${dir}`);
+        useToastStore
+          .getState()
+          .show(`Exported ${paths.length} note${paths.length === 1 ? '' : 's'} as .md into ${dir}`);
         onClose();
       } catch (e) {
         setMessage({ ok: false, text: String(e) });
@@ -64,13 +74,19 @@ export default function ExportFolderDialog({
       }
       return;
     }
+    const safeName =
+      folderName
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .trim()
+        .replace(/\.+$/, '') || 'notes';
     const dest = await save({
-      defaultPath: `${folderName || 'notes'}.docx`,
+      defaultPath: `${safeName}.docx`,
       filters: [{ name: 'Word document', extensions: ['docx'] }],
     });
     if (!dest) return;
     setBusy(true);
     try {
+      await useNotesStore.getState().flushEditor();
       await ipc.exportFolderDocx(folderId, dest, includeSubfolders, order);
       useToastStore.getState().show(`Saved ${dest}`);
       onClose();

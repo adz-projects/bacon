@@ -217,49 +217,58 @@ pub async fn export_folder_md(
         .find(|f| f.id == folder_id)
         .ok_or("That folder does not exist")?;
 
-    let mut included: Vec<crate::db::folders::Folder> = vec![root.clone()];
+    let mut included_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::from([root.id.clone()]);
     if include_subfolders {
         for id in crate::db::search::folder_subtree(&pool, &folder_id).await? {
-            if id != folder_id {
-                if let Some(f) = folders.iter().find(|f| f.id == id) {
-                    included.push(f.clone());
-                }
-            }
+            included_ids.insert(id);
         }
     }
 
-    // A folder's place under the destination: the sanitized names of the
-    // folders between it and the root. The root's own notes sit at the top.
-    fn rel_dir(
-        folder: &crate::db::folders::Folder,
+    // Walk from the root, giving sibling subfolders unique, case-insensitive
+    // directory names (`_2`, `_3`…) so two folders like `Q1/2026` and `Q1:2026`
+    // (or `Docs` and `docs` on Windows) never collide on disk.
+    fn collect_dirs(
+        parent_id: &str,
+        parent_path: &std::path::Path,
         folders: &[crate::db::folders::Folder],
-        root_id: &str,
-    ) -> std::path::PathBuf {
-        let mut names: Vec<String> = Vec::new();
-        let mut cur = folder;
-        while cur.id != root_id {
-            names.push(export::sanitize_filename(&cur.name));
-            match cur
-                .parent_id
-                .as_deref()
-                .and_then(|p| folders.iter().find(|f| f.id == p))
-            {
-                Some(parent) => cur = parent,
-                None => break,
-            }
+        included_ids: &std::collections::HashSet<String>,
+        out: &mut Vec<(String, std::path::PathBuf)>,
+    ) {
+        let mut kids: Vec<&crate::db::folders::Folder> = folders
+            .iter()
+            .filter(|f| f.parent_id.as_deref() == Some(parent_id) && included_ids.contains(&f.id))
+            .collect();
+        kids.sort_by(|a, b| (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id)));
+        let raw_names: Vec<String> = kids.iter().map(|f| f.name.clone()).collect();
+        let dir_names = export::unique_names(&raw_names, "folder", "");
+        for (kid, dir_name) in kids.into_iter().zip(dir_names) {
+            let path = parent_path.join(dir_name);
+            out.push((kid.id.clone(), path.clone()));
+            collect_dirs(&kid.id, &path, folders, included_ids, out);
         }
-        names.reverse();
-        names.iter().collect()
+    }
+
+    let mut folder_paths: Vec<(String, std::path::PathBuf)> =
+        vec![(root.id.clone(), std::path::PathBuf::new())];
+    if include_subfolders {
+        collect_dirs(
+            &root.id,
+            std::path::Path::new(""),
+            &folders,
+            &included_ids,
+            &mut folder_paths,
+        );
     }
 
     let mut dirs: Vec<(std::path::PathBuf, Vec<notes::Note>)> = Vec::new();
-    for f in &included {
-        let mut full = notes::list_full(&pool, &f.id).await?;
+    for (fid, rel) in folder_paths {
+        let mut full = notes::list_full(&pool, &fid).await?;
         if full.is_empty() {
             continue;
         }
         full.sort_by(|a, b| (a.title.to_lowercase(), &a.id).cmp(&(b.title.to_lowercase(), &b.id)));
-        dirs.push((rel_dir(f, &folders, &root.id), full));
+        dirs.push((rel, full));
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
 

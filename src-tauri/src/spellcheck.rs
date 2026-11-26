@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::AppState;
 
@@ -54,10 +54,11 @@ impl Engine {
         })
     }
 
-    /// Whether a word is misspelled. Personal words always pass; spellbook
-    /// applies Hunspell's case rules (Hello/HELLO pass when hello is listed).
+    /// Whether a word is misspelled. Personal words always pass (straight and
+    /// curly apostrophes normalized alike); spellbook applies Hunspell's case
+    /// and ICONV rules (Hello/HELLO pass when hello is listed).
     pub fn misspelled(&self, word: &str) -> bool {
-        if self.personal.contains(&word.to_lowercase()) {
+        if self.personal.contains(&personal_key(word)) {
             return false;
         }
         !self.dict.check(word)
@@ -71,6 +72,13 @@ impl Engine {
     }
 }
 
+/// Normalize curly apostrophes to straight ASCII and lowercase, so a personal
+/// word added from a smart-quoted note (`o’reilly`) matches plain text
+/// (`O'Reilly`) and vice versa.
+fn personal_key(word: &str) -> String {
+    word.trim().replace('’', "'").to_lowercase()
+}
+
 /// The personal dictionary file: one word per line, in the config dir.
 pub fn personal_path() -> Result<PathBuf, String> {
     Ok(crate::config::config_dir()?.join("personal-dictionary.txt"))
@@ -81,9 +89,8 @@ pub fn load_personal_from(path: &Path) -> HashSet<String> {
         return HashSet::new();
     };
     text.lines()
-        .map(str::trim)
+        .map(personal_key)
         .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
         .collect()
 }
 
@@ -159,9 +166,11 @@ pub async fn spell_add_word(app: AppHandle, word: String) -> Result<(), String> 
     }
     let path = personal_path()?;
     let mut words = load_personal_from(&path);
-    words.insert(word.to_lowercase());
+    words.insert(personal_key(word));
     save_personal_to(&path, &words)?;
-    reload_personal(&app, words).await
+    reload_personal(&app, words).await?;
+    let _ = app.emit("spellcheck://changed", ());
+    Ok(())
 }
 
 /// Remove a word from the personal dictionary.
@@ -169,9 +178,11 @@ pub async fn spell_add_word(app: AppHandle, word: String) -> Result<(), String> 
 pub async fn spell_remove_word(app: AppHandle, word: String) -> Result<(), String> {
     let path = personal_path()?;
     let mut words = load_personal_from(&path);
-    words.remove(&word.trim().to_lowercase());
+    words.remove(&personal_key(&word));
     save_personal_to(&path, &words)?;
-    reload_personal(&app, words).await
+    reload_personal(&app, words).await?;
+    let _ = app.emit("spellcheck://changed", ());
+    Ok(())
 }
 
 /// A loaded engine picks up the new personal set at once (the dictionary is
@@ -228,10 +239,15 @@ mod tests {
     #[test]
     fn personal_words_pass_in_any_case_and_locale() {
         let mut personal = HashSet::new();
-        personal.insert("bacon".to_string());
+        personal.insert(personal_key("bacon"));
+        personal.insert(personal_key("o’reilly"));
         let e = Engine::build("en-GB", personal).unwrap();
         assert!(!e.misspelled("bacon"));
         assert!(!e.misspelled("Bacon"));
+        assert!(!e.misspelled("O'Reilly"));
+        assert!(!e.misspelled("O’Reilly"));
+        // Smart-quote contractions also pass in the bundled dictionary via ICONV.
+        assert!(!e.misspelled("don’t"));
         assert!(e.misspelled("baconz"));
     }
 

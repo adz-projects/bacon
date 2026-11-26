@@ -34,7 +34,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
   const [compareId, setCompareId] = useState<string>('current');
   const [selected, setSelected] = useState<Version | null>(null);
   const [compare, setCompare] = useState<Version | null>(null);
-  const [restoring, setRestoring] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [naming, setNaming] = useState<Naming | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,7 +64,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
           ...(onShowDiff
             ? [{ kind: 'item' as const, label: 'Show diff', run: () => onShowDiff(id) }]
             : []),
-          { kind: 'item', label: 'Restore this version…', run: () => setRestoring(true) },
+          { kind: 'item', label: 'Restore this version…', run: () => setRestoringId(id) },
           {
             kind: 'item',
             label: v?.label ? 'Rename…' : 'Name…',
@@ -130,20 +130,23 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
   if (!note) return null;
 
   const restore = async () => {
-    if (!selected) return;
+    if (!restoringId) return;
     try {
       // Unsaved typing is part of "the current state" the restore preserves.
       await useNotesStore.getState().flushEditor();
-      await ipc.restoreVersion(note.id, selected.id);
+      await ipc.restoreVersion(note.id, restoringId);
       const fresh = await ipc.getNote(note.id);
       useNotesStore.setState({ currentNote: fresh, dirty: false });
       await refresh(false);
-      setRestoring(false);
+      setRestoringId(null);
     } catch (e) {
       setError(String(e));
-      setRestoring(false);
+      setRestoringId(null);
     }
   };
+
+  const selectedMeta = selected ? (versions.find((v) => v.id === selected.id) ?? selected) : null;
+  const canSaveName = naming ? Boolean(naming.versionId || nameDraft.trim()) : false;
 
   const saveName = async () => {
     if (!naming) return;
@@ -185,6 +188,31 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
         >
           Save milestone…
         </button>
+        {selectedMeta && (
+          <>
+            <button
+              className="ghost-btn"
+              onClick={() => {
+                setNameDraft(selectedMeta.label ?? '');
+                setNaming({ versionId: selectedMeta.id, label: selectedMeta.label ?? '' });
+              }}
+            >
+              {selectedMeta.label ? 'Rename…' : 'Name…'}
+            </button>
+            <button
+              className="ghost-btn"
+              aria-pressed={selectedMeta.pinned}
+              onClick={() => {
+                void ipc
+                  .pinVersion(selectedMeta.id, !selectedMeta.pinned)
+                  .then(() => refresh())
+                  .catch((e) => setError(String(e)));
+              }}
+            >
+              {selectedMeta.pinned ? 'Unpin' : 'Pin'}
+            </button>
+          </>
+        )}
         {selected && onShowDiff && (
           <button
             className="ghost-btn"
@@ -195,7 +223,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
           </button>
         )}
         {selected && (
-          <button className="ghost-btn" onClick={() => setRestoring(true)}>
+          <button className="ghost-btn" onClick={() => setRestoringId(selected.id)}>
             Restore this version
           </button>
         )}
@@ -272,13 +300,13 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
           </div>
         </div>
       </div>
-      {restoring && selected && (
+      {restoringId && (
         <ConfirmDialog
           title="Restore this version?"
           message="The current note is saved as a version first, so this restore can itself be undone."
           confirmLabel="Restore"
           onConfirm={() => void restore()}
-          onClose={() => setRestoring(false)}
+          onClose={() => setRestoringId(null)}
         />
       )}
       {naming && (
@@ -288,7 +316,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
         >
           <p className="hint" style={{ marginTop: 0 }}>
             {naming.versionId
-              ? 'A named version is a milestone: it is never thinned.'
+              ? 'A named version is a milestone: it is never thinned. Leave the name empty to clear it.'
               : 'The current note is saved as a named, pinned version. It is never thinned.'}
           </p>
           <div className="field">
@@ -299,7 +327,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && nameDraft.trim()) void saveName();
+                if (e.key === 'Enter' && canSaveName) void saveName();
               }}
               placeholder="First complete draft"
             />
@@ -307,10 +335,16 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
           <div className="form-actions">
             <button
               className="primary-btn"
-              disabled={busy || !nameDraft.trim()}
+              disabled={busy || !canSaveName}
               onClick={() => void saveName()}
             >
-              {busy ? 'Saving…' : naming.versionId ? 'Save name' : 'Save milestone'}
+              {busy
+                ? 'Saving…'
+                : naming.versionId
+                  ? nameDraft.trim() || !naming.label
+                    ? 'Save name'
+                    : 'Clear name'
+                  : 'Save milestone'}
             </button>
             <button className="ghost-btn" data-close onClick={() => setNaming(null)}>
               Cancel

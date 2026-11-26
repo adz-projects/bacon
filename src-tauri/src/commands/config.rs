@@ -45,8 +45,12 @@ pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String
         let changed = next.ai_defaults != current.ai_defaults;
         (next, changed)
     };
-    config::save(&next)?;
+    let prev = state.config.lock().unwrap().clone();
     *state.config.lock().unwrap() = next.clone();
+    if let Err(e) = config::save(&next) {
+        *state.config.lock().unwrap() = prev;
+        return Err(e);
+    }
     if models_changed {
         // The engine's app default, row models and the filer's pin follow
         // the choices; new models get their reasoning levels looked up.

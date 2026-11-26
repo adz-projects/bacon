@@ -9,6 +9,7 @@ import { ipc } from '@/lib/ipc';
 import type { HotkeyId } from '@/lib/hotkeys';
 import type { MenuEntry, Provider } from '@/lib/contextMenu';
 import { citeContext, linkCardAt, removeLink, selectionInCode, toggleMark } from './formatting';
+import { isAndroid } from '@/lib/platform';
 import { matchCase, misspellingAt, recheckSpelling } from './spellcheck';
 
 export interface NoteTextMenuOptions {
@@ -59,9 +60,11 @@ export function noteTextMenu(view: EditorView, o: NoteTextMenuOptions): Provider
         const suggestions = await ipc.spellSuggest(miss.word).catch(() => [] as string[]);
         const spell: MenuEntry[] = suggestions.map((s) => {
           const dressed = matchCase(miss.word, s);
-          return item(dressed, () =>
-            view.dispatch({ changes: { from: miss.from, to: miss.to, insert: dressed } })
-          );
+          return item(dressed, () => {
+            if (view.state.sliceDoc(miss.from, miss.to) === miss.word) {
+              view.dispatch({ changes: { from: miss.from, to: miss.to, insert: dressed } });
+            }
+          });
         });
         spell.push(
           item('Add to dictionary', () => {
@@ -131,7 +134,8 @@ export function noteTextMenu(view: EditorView, o: NoteTextMenuOptions): Provider
     groups.push([
       item(editable ? 'Find and replace' : 'Find', () => openSearchPanel(view), 'Ctrl+F'),
     ]);
-    // The editor is text: the native editing items always join in.
-    return { groups, clipboard: true, selectAll: true };
+    // The editor is text: the native editing items always join in; on desktop
+    // Bacon supplies its own spelling group above, so native spelling is off.
+    return { groups, clipboard: true, selectAll: true, spelling: isAndroid() };
   };
 }

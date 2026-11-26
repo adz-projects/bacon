@@ -12,6 +12,7 @@ vi.mock('@/lib/ipc', () => ({
     snapshotNote: vi.fn(async () => {}),
     maybeFileNote: vi.fn(async () => {}),
     createNote: vi.fn(),
+    deleteNote: vi.fn(async () => {}),
     listFolders: vi.fn(async () => []),
     listNotes: vi.fn(async () => []),
     listTags: vi.fn(async () => []),
@@ -108,5 +109,65 @@ describe('save state', () => {
     const s = useNotesStore.getState();
     expect(s.currentNote).toBeNull();
     expect(s.saveState).toBe('idle');
+  });
+
+  it('an older overlapping save never overwrites a newer save on the same note', async () => {
+    let firstResolve: (n: Note) => void = () => {};
+    let secondResolve: (n: Note) => void = () => {};
+    vi.mocked(ipc.updateNote)
+      .mockImplementationOnce(() => new Promise<Note>((r) => (firstResolve = r)))
+      .mockImplementationOnce(() => new Promise<Note>((r) => (secondResolve = r)));
+    useNotesStore.setState({ currentNote: note('note_1', 't', 'b0') });
+
+    const first = useNotesStore.getState().saveCurrent('t', 'b1');
+    const second = useNotesStore.getState().saveCurrent('t', 'b2');
+
+    secondResolve(note('note_1', 't', 'b2'));
+    await second;
+    firstResolve(note('note_1', 't', 'b1'));
+    await first;
+
+    const s = useNotesStore.getState();
+    expect(s.currentNote?.body_md).toBe('b2');
+    expect(s.saveState).toBe('saved');
+  });
+
+  it('creating a note closes any open source, focuses the title and records last note', async () => {
+    const created = note('note_new', '', '');
+    vi.mocked(ipc.createNote).mockResolvedValue(created);
+    useNotesStore.setState({
+      currentSource: {
+        id: 'src_1',
+        folder_id: 'general',
+        kind: 'pdf',
+        title: 'Doc',
+        origin: '/doc.pdf',
+        fingerprint: 'fp',
+        imported_at: '2026-01-01T00:00:00+00:00',
+      },
+    });
+
+    await useNotesStore.getState().createNote('general');
+
+    const s = useNotesStore.getState();
+    expect(s.currentSource).toBeNull();
+    expect(s.currentNote?.id).toBe('note_new');
+    expect(s.pendingTitleFocus).toBe('note_new');
+    expect(ipc.setLastNote).toHaveBeenCalledWith('note_new');
+  });
+
+  it('deleting the open note clears any failed-save state', async () => {
+    useNotesStore.setState({
+      currentNote: note('note_1'),
+      saveState: 'error',
+      saveError: 'locked',
+    });
+
+    await useNotesStore.getState().deleteCurrent();
+
+    const s = useNotesStore.getState();
+    expect(s.currentNote).toBeNull();
+    expect(s.saveState).toBe('idle');
+    expect(s.saveError).toBeNull();
   });
 });

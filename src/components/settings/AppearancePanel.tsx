@@ -48,6 +48,10 @@ function PersonalDictionary() {
 export default function AppearancePanel() {
   const { draft, set, save, saving, error } = useConfigDraft();
   if (!draft) return null;
+  const zoomSteps = Array.from({ length: 16 }, (_, i) => (i + 5) / 10);
+  const zoomOptions = zoomSteps.includes(draft.zoom)
+    ? zoomSteps
+    : [...zoomSteps, draft.zoom].sort((a, b) => a - b);
 
   return (
     <>
@@ -97,24 +101,26 @@ export default function AppearancePanel() {
           to the top of the page, like a word processor's ribbon.
         </span>
       </div>
-      <div className="field">
-        <label htmlFor="zoom-select">Page zoom</label>
-        <select
-          id="zoom-select"
-          value={draft.zoom}
-          onChange={(e) => set('zoom', Number(e.target.value))}
-        >
-          {Array.from({ length: 16 }, (_, i) => (i + 5) / 10).map((z) => (
-            <option key={z} value={z}>
-              {Math.round(z * 100)}%
-            </option>
-          ))}
-        </select>
-        <span className="hint">
-          Scales the whole page — text and controls together — without changing the line length.
-          Ctrl+= zooms in, Ctrl+- out, Ctrl+0 resets.
-        </span>
-      </div>
+      {!isAndroid() && (
+        <div className="field">
+          <label htmlFor="zoom-select">Page zoom</label>
+          <select
+            id="zoom-select"
+            value={draft.zoom}
+            onChange={(e) => set('zoom', Number(e.target.value))}
+          >
+            {zoomOptions.map((z) => (
+              <option key={z} value={z}>
+                {Math.round(z * 100)}%
+              </option>
+            ))}
+          </select>
+          <span className="hint">
+            Scales the whole page — text and controls together — without changing the line length.
+            Ctrl+= zooms in, Ctrl+- out, Ctrl+0 resets.
+          </span>
+        </div>
+      )}
       <h3>While you type</h3>
       <label className="field-row" style={{ fontSize: '0.9rem' }}>
         <input

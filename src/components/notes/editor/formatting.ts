@@ -166,6 +166,20 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
     return;
   }
 
+  // Curly quotes apply inside a pending format too (`Ctrl+B` then `"` → `**“**`),
+  // except when the pending mark itself is inline code.
+  const cfg = useConfigStore.getState().config;
+  let typed = text;
+  if (
+    cfg?.smart_quotes !== false &&
+    pending.code !== true &&
+    (text === '"' || text === "'") &&
+    isPlainText(state, from)
+  ) {
+    const lineBefore = state.sliceDoc(state.doc.lineAt(from).from, from);
+    typed = smartTypography(lineBefore, text, { quotes: true, ellipses: false })?.text ?? text;
+  }
+
   let at = from;
   let before = '';
   let after = '';
@@ -194,10 +208,10 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
     const node = ws && close >= 0 ? markNodeAt(state, close + m.length - 1, ons[0]) : null;
     if (node && node.to === at - ws.length) {
       changes.push({ from: close, to: close + m.length, insert: '' });
-      changes.push({ from: at, insert: text + m });
+      changes.push({ from: at, insert: typed + m });
       view.dispatch({
         changes,
-        selection: EditorSelection.cursor(at - m.length + text.length),
+        selection: EditorSelection.cursor(at - m.length + typed.length),
         userEvent: 'input.type',
       });
       return;
@@ -208,8 +222,8 @@ function insertPending(view: EditorView, from: number, text: string, pending: Pe
     .reverse()
     .map((m) => INLINE_MARKERS[m])
     .join('');
-  const insert = before + opens + text + closes + after;
-  const cursorShift = before.length + opens.length + text.length;
+  const insert = before + opens + typed + closes + after;
+  const cursorShift = before.length + opens.length + typed.length;
   view.dispatch({
     changes: { from: at, insert },
     selection: EditorSelection.cursor(at + cursorShift),
@@ -244,6 +258,23 @@ export function smartDash(
   return null;
 }
 
+/** Whether `s` ends with an unescaped backslash (an odd run of `\`s). */
+function endsWithEscape(s: string): boolean {
+  let count = 0;
+  for (let i = s.length - 1; i >= 0 && s[i] === '\\'; i--) count += 1;
+  return count % 2 === 1;
+}
+
+/** Whether the non-whitespace token ending at `before` is a web/email address
+    being typed (so typography never turns its hyphens or dots into dashes or
+    ellipses before it finishes). */
+function inTypedAddress(before: string): boolean {
+  const token = before.match(/\S+$/)?.[0];
+  if (!token) return false;
+  if (/^(?:https?:\/\/|mailto:|www\.)/i.test(token)) return true;
+  return trailingAddress(before) !== null;
+}
+
 /** Curly quotes and ellipses, as a word processor makes them while you type:
      `...` becomes `…` (the third `.` completes it), straight quotes become
      curly, and an apostrophe in a contraction is a closing quote. `before` is
@@ -259,8 +290,8 @@ export function smartTypography(
     opts.ellipses &&
     typed === '.' &&
     before.endsWith('..') &&
-    !before.endsWith('\\.') &&
-    !before.endsWith('\\..')
+    !(before.endsWith('...') && !endsWithEscape(before.slice(0, -3))) &&
+    !endsWithEscape(before.slice(0, -2))
   ) {
     // The two dots before the cursor and the one typed all go.
     return { back: 2, withTyped: true, text: '…' };
@@ -272,10 +303,12 @@ export function smartTypography(
     return { back: 1, withTyped: false, text: '’' };
   }
   if (typed !== '"' && typed !== "'") return null;
-  if (before.endsWith('\\')) return null;
-  // Opening after nothing, whitespace, an opening bracket or a dash;
-  // closing everywhere else (so `don't` gets an apostrophe).
-  const prev = before.slice(-1);
+  if (endsWithEscape(before)) return null;
+  // Opening after nothing, whitespace, an opening bracket or a dash (looking
+  // past a line-start `>` or an opening inline emphasis marker like `**`);
+  // closing everywhere else (so `don't` and `**word**'s` get an apostrophe).
+  const stripped = before.replace(/^\s*>+/, '').replace(/(^|[\s([{“‘—–-])[*_~]+$/, '$1');
+  const prev = stripped.slice(-1);
   const opening =
     prev === '' ||
     /\s/.test(prev) ||
@@ -406,7 +439,8 @@ export const wordProcessorTyping: Extension = [
     // The while-you-type typography toggles (Settings → Appearance); unset
     // config means the defaults, all on.
     const cfg = useConfigStore.getState().config;
-    const smart = cfg?.smart_dashes === false ? null : smartDash(before, text);
+    const inAddress = inTypedAddress(before);
+    const smart = cfg?.smart_dashes === false || inAddress ? null : smartDash(before, text);
     if (smart && !/^\s*\|/.test(line.text) && isPlainText(state, from)) {
       // As typed first, then the dash as its own undo step: Ctrl+Z right
       // after it gives back exactly what was typed.
@@ -427,10 +461,12 @@ export const wordProcessorTyping: Extension = [
       });
       return true;
     }
-    const typo = smartTypography(before, text, {
-      quotes: cfg?.smart_quotes !== false,
-      ellipses: cfg?.smart_ellipses !== false,
-    });
+    const typo = inAddress
+      ? null
+      : smartTypography(before, text, {
+          quotes: cfg?.smart_quotes !== false,
+          ellipses: cfg?.smart_ellipses !== false,
+        });
     if (typo && !isDelimiterRow(line.text) && isPlainText(state, from)) {
       // Same two steps as the dashes: typed first, conversion its own undo
       // step, so Ctrl+Z gives back exactly what was typed.
@@ -678,24 +714,23 @@ export interface LinkContext {
   existing: boolean;
 }
 
-const NOT_PLAIN = new Set([
-  'InlineCode',
-  'FencedCode',
-  'CodeBlock',
-  'CodeText',
-  'Link',
-  'Image',
-  'Autolink',
-  'HTMLTag',
-  'HTMLBlock',
-]);
+const BLOCK_NOT_PLAIN = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock']);
+const INLINE_NOT_PLAIN = new Set(['InlineCode', 'Link', 'Image', 'Autolink', 'HTMLTag']);
 
-/** Whether `pos` is ordinary text (not code, not already part of a link). */
+/** Whether `pos` is ordinary prose (not inside code, HTML, a link, or a bare URL).
+    Delimited inline nodes (`InlineCode`, `Link`, …) only count strictly between
+    their opening and closing marks, so typing right before `[link](…)` or right
+    after `` `code` `` still gets normal prose typography; a bare `URL` has no
+    closing mark, so its trailing edge is still part of the address. */
 function isPlainText(state: EditorState, pos: number): boolean {
   ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 50);
   for (const side of [-1, 1] as const) {
-    for (const name of ancestorNames(state, pos, side)) {
-      if (NOT_PLAIN.has(name)) return false;
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
+    while (node) {
+      if (BLOCK_NOT_PLAIN.has(node.name)) return false;
+      if (INLINE_NOT_PLAIN.has(node.name) && node.from < pos && pos < node.to) return false;
+      if (node.name === 'URL' && node.from < pos && pos <= node.to) return false;
+      node = node.parent;
     }
   }
   return true;

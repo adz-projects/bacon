@@ -11,6 +11,7 @@ const CAUSE_LABEL: Record<string, string> = {
   suggestion: 'Before suggestion',
   tool: 'Before tool write',
   restore: 'Restore',
+  milestone: 'Milestone',
 };
 
 interface DiffBarProps {
@@ -165,6 +166,7 @@ export default function DiffBar({
             >
               {versions.map((v) => (
                 <option key={v.id} value={v.id}>
+                  {v.label ? `${v.label} — ` : ''}
                   {new Date(v.created_at).toLocaleString()} · {CAUSE_LABEL[v.cause] ?? v.cause}
                 </option>
               ))}

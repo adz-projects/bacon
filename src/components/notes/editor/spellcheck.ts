@@ -3,7 +3,7 @@
 // en-US/en-GB dictionary plus the personal one, and misspellings drawn with
 // a wavy underline. Right-click offers suggestions (editor/contextMenu.ts).
 // Android keeps the keyboard's checker; this extension is not installed there.
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { EditorState, type Extension } from '@codemirror/state';
 import {
   Decoration,
@@ -61,18 +61,32 @@ export function checkableWord(token: string): string | null {
     range. Pure over the editor state (the syntax tree decides what prose
     is); the same reading everywhere, tested. */
 export function proseWordRanges(state: EditorState): WordRange[] {
+  const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
   const skipped: { from: number; to: number }[] = [];
-  syntaxTree(state).iterate({
+  tree.iterate({
     enter(node) {
       if (SKIP.has(node.name)) {
         skipped.push({ from: node.from, to: node.to });
         return false;
+      }
+      // A reference link's `[id]` (`[text][id]` or `[id]: url`) is an identifier,
+      // not prose; a shortcut `[word]` starts at the link's own start and stays in.
+      if (node.name === 'LinkLabel') {
+        const parent = node.node.parent;
+        if (
+          parent?.name === 'LinkReference' ||
+          (parent?.name === 'Link' && state.sliceDoc(parent.from, node.from).includes(']'))
+        ) {
+          skipped.push({ from: node.from, to: node.to });
+          return false;
+        }
       }
       return undefined;
     },
   });
   const out: WordRange[] = [];
   const doc = state.doc;
+  const limit = Math.min(doc.length, tree.length);
   const scan = (from: number, to: number) => {
     if (to <= from) return;
     const text = doc.sliceString(from, to);
@@ -86,24 +100,25 @@ export function proseWordRanges(state: EditorState): WordRange[] {
   };
   let cursor = 0;
   for (const s of skipped) {
-    scan(cursor, s.from);
+    scan(cursor, Math.min(s.from, limit));
     cursor = Math.max(cursor, s.to);
   }
-  scan(cursor, doc.length);
+  scan(cursor, limit);
   return out;
 }
 
 /** A suggestion dressed like the word it replaces (HELLO → WORLD,
-    Hello → World). */
+    Hello → World, curly apostrophes preserved). */
 export function matchCase(original: string, suggestion: string): string {
+  const apostrophe = original.includes('’') ? suggestion.replace(/'/g, '’') : suggestion;
   if (original === original.toUpperCase() && original !== original.toLowerCase()) {
-    return suggestion.toUpperCase();
+    return apostrophe.toUpperCase();
   }
   const first = original[0];
   if (first && first === first.toUpperCase() && first !== first.toLowerCase()) {
-    return suggestion.charAt(0).toUpperCase() + suggestion.slice(1);
+    return apostrophe.charAt(0).toUpperCase() + apostrophe.slice(1);
   }
-  return suggestion;
+  return apostrophe;
 }
 
 const misspelledMark = Decoration.mark({ class: 'cm-misspelled' });
@@ -120,7 +135,11 @@ class SpellcheckPlugin {
   }
 
   update(update: ViewUpdate) {
-    if (update.docChanged) this.schedule(update.view, 400);
+    if (update.docChanged) {
+      this.schedule(update.view, 400);
+    } else if (syntaxTree(update.startState) !== syntaxTree(update.state)) {
+      this.schedule(update.view, 50);
+    }
   }
 
   destroy() {
@@ -173,12 +192,13 @@ export function recheckSpelling(view: EditorView): void {
   view.plugin(spellcheckPlugin)?.schedule(view, 0);
 }
 
-/** The extension for one enabled/disabled state. When on, the webview's own
-    checker is switched off so there is only one set of underlines; table
-    cells keep their own spellcheck attribute. */
-export function spellcheck(enabled: boolean): Extension {
+/** The extension for one enabled/disabled state. On desktop, the webview's
+    own checker is always off (either Bacon's checker runs, or the user turned
+    spellcheck off); `nativeSpellcheck` is true only on Android, where the
+    keyboard's checker handles prose. */
+export function spellcheck(enabled: boolean, nativeSpellcheck = false): Extension {
   return [
-    EditorView.contentAttributes.of({ spellcheck: enabled ? 'false' : 'true' }),
+    EditorView.contentAttributes.of({ spellcheck: nativeSpellcheck ? 'true' : 'false' }),
     ...(enabled ? [spellcheckPlugin] : []),
   ];
 }

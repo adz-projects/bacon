@@ -286,17 +286,39 @@ const MAX_HEADING: usize = 6;
 /// fenced code alone, so a note's own `# Heading` nests under its title in
 /// the assembled document.
 pub fn shift_headings(body: &str, by: usize) -> String {
-    let mut in_fence = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut out: Vec<String> = Vec::new();
     for line in body.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            out.push(line.to_string());
-            continue;
+        let first = trimmed.as_bytes().first().copied().unwrap_or(0);
+        if first == b'`' || first == b'~' {
+            let ticks = trimmed.bytes().take_while(|&b| b == first).count();
+            if ticks >= 3 {
+                let ch = first as char;
+                match fence {
+                    None if ch == '~' || !trimmed[ticks..].contains('`') => {
+                        fence = Some((ch, ticks));
+                        out.push(line.to_string());
+                        continue;
+                    }
+                    Some((open_ch, open_len))
+                        if ch == open_ch
+                            && ticks >= open_len
+                            && trimmed[ticks..].trim().is_empty() =>
+                    {
+                        fence = None;
+                        out.push(line.to_string());
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
         }
         let level = trimmed.chars().take_while(|c| *c == '#').count();
-        if !in_fence && (1..=MAX_HEADING).contains(&level) && trimmed[level..].starts_with(' ') {
+        if fence.is_none()
+            && (1..=MAX_HEADING).contains(&level)
+            && trimmed[level..].starts_with(' ')
+        {
             let new_level = (level + by).min(MAX_HEADING);
             out.push(format!(
                 "{} {}",
@@ -407,70 +429,118 @@ pub fn export_folder_csv(
     Ok(())
 }
 
+fn is_windows_reserved(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
+    let trimmed = cleaned
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let trimmed = trimmed.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
     if trimmed.is_empty() {
-        "note".to_string()
+        return "note".to_string();
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    if is_windows_reserved(stem) {
+        format!("_{trimmed}")
     } else {
-        trimmed.chars().take(80).collect()
+        trimmed.to_string()
     }
 }
 
-/// Markdown file names for one folder's notes: the sanitized title, with
-/// `_2`, `_3`… suffixes when names collide. Assigned in A–Z order (ties by
-/// the order given, which the caller sorts by id). Each plain name belongs
-/// to the first note that uses it; suffixes skip names another note owns,
-/// so a note literally titled `Foo_2` keeps `Foo_2.md` and a second `Foo`
-/// becomes `Foo_3.md`. The same folder always produces the same names.
-pub fn md_filenames(titles: &[String]) -> Vec<String> {
-    let bases: Vec<String> = titles
+/// Unique, case-insensitive filesystem names for sibling items (files or
+/// subdirectories), with `_2`, `_3`… suffixes when sanitized names collide.
+/// Assigned in A–Z order (ties by the order given, which the caller sorts by
+/// id). Each plain name belongs to the first item that uses it; suffixes skip
+/// names another item owns (case-insensitively, for Windows and macOS), so an
+/// item literally named `Foo_2` keeps `Foo_2` and a second `Foo` becomes
+/// `Foo_3`.
+pub fn unique_names(raw: &[String], fallback: &str, ext: &str) -> Vec<String> {
+    let bases: Vec<String> = raw
         .iter()
         .map(|t| {
             let t = t.trim();
-            sanitize_filename(if t.is_empty() { "Untitled" } else { t })
+            sanitize_filename(if t.is_empty() { fallback } else { t })
         })
         .collect();
-    let mut order: Vec<usize> = (0..titles.len()).collect();
+    let mut order: Vec<usize> = (0..raw.len()).collect();
     order.sort_by(|&a, &b| {
         bases[a]
             .to_lowercase()
             .cmp(&bases[b].to_lowercase())
             .then(a.cmp(&b))
     });
-    // Each plain name belongs to the first note (in that order) that uses it.
+    // Each plain name (case-folded) belongs to the first item in `order` that uses it.
     let mut owner: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for &i in &order {
-        owner.entry(format!("{}.md", bases[i])).or_insert(i);
+        owner
+            .entry(format!("{}{ext}", bases[i]).to_lowercase())
+            .or_insert(i);
     }
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut out = vec![String::new(); titles.len()];
+    let mut out = vec![String::new(); raw.len()];
     for i in order {
-        let plain = format!("{}.md", bases[i]);
-        let name = if owner[&plain] == i {
+        let plain = format!("{}{ext}", bases[i]);
+        let plain_key = plain.to_lowercase();
+        let name = if owner[&plain_key] == i && !taken.contains(&plain_key) {
             plain
         } else {
             let mut n = 2;
-            let mut cand = format!("{}_{}.md", bases[i], n);
-            while taken.contains(&cand) || owner.contains_key(&cand) {
+            let mut cand = format!("{}_{n}{ext}", bases[i]);
+            while taken.contains(&cand.to_lowercase()) || owner.contains_key(&cand.to_lowercase()) {
                 n += 1;
-                cand = format!("{}_{}.md", bases[i], n);
+                cand = format!("{}_{n}{ext}", bases[i]);
             }
             cand
         };
-        taken.insert(name.clone());
+        taken.insert(name.to_lowercase());
         out[i] = name;
     }
     out
+}
+
+/// Markdown file names for one folder's notes: the sanitized title, with
+/// `_2`, `_3`… suffixes when names collide (including case-only collisions on
+/// Windows). Deterministic: the same folder always produces the same names.
+pub fn md_filenames(titles: &[String]) -> Vec<String> {
+    unique_names(titles, "Untitled", ".md")
 }
 
 #[cfg(test)]
@@ -654,6 +724,9 @@ mod tests {
     fn filenames_are_sanitized() {
         assert_eq!(sanitize_filename("a/b:c*?"), "a_b_c__");
         assert_eq!(sanitize_filename("   "), "note");
+        assert_eq!(sanitize_filename(".."), "note");
+        assert_eq!(sanitize_filename("AUX"), "_AUX");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
     }
 
     #[test]
@@ -662,10 +735,10 @@ mod tests {
             note_markdown("My Note", "# Alpha\ntext\n\n## Beta\nmore"),
             "# My Note\n\n## Alpha\ntext\n\n### Beta\nmore"
         );
-        // Fenced code keeps its `#` lines; an empty body is just the title.
+        // Fenced code keeps its `#` lines, even with inner `~~~` or shorter fences.
         assert_eq!(
-            note_markdown("T", "```\n# not a heading\n```"),
-            "# T\n\n```\n# not a heading\n```"
+            note_markdown("T", "````\n~~~\n# not a heading\n```\n````"),
+            "# T\n\n````\n~~~\n# not a heading\n```\n````"
         );
         assert_eq!(note_markdown("  ", "  "), "# Untitled");
     }
@@ -688,13 +761,14 @@ mod tests {
     }
 
     #[test]
-    fn md_filenames_never_overwrite_a_literal_suffix_name() {
+    fn md_filenames_never_overwrite_a_literal_suffix_or_case_variant() {
         // A note literally titled "Foo_2" keeps its name; the second "Foo"
-        // skips past it instead of colliding.
-        let titles = vec!["Foo".to_string(), "Foo_2".to_string(), "Foo".to_string()];
+        // skips past it instead of colliding. Case-only variants get distinct
+        // names too so Windows never overwrites one with the other.
+        let titles = vec!["Foo".to_string(), "foo_2".to_string(), "foo".to_string()];
         let names = md_filenames(&titles);
         assert_eq!(names[0], "Foo.md");
-        assert_eq!(names[1], "Foo_2.md");
-        assert_eq!(names[2], "Foo_3.md");
+        assert_eq!(names[1], "foo_2.md");
+        assert_eq!(names[2], "foo_3.md");
     }
 }

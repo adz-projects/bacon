@@ -16,7 +16,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   load: async () => {
     const config = await ipc.getConfig();
     set({ config });
-    await applyTheme(config.theme, config.theme_style);
+    applyTheme(config.theme, config.theme_style);
   },
   init: async () => {
     const recovered = await ipc.getConfigRecovered().catch(() => false);

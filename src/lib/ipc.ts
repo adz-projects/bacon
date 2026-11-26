@@ -371,6 +371,8 @@ export const onProviderSwitched = (cb: (p: ProviderSwitched) => void): Promise<U
   listen<ProviderSwitched>('providers://failover', (e) => cb(e.payload));
 export const onFilingChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('filing://changed', () => cb());
+export const onSpellcheckChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('spellcheck://changed', () => cb());
 /** A right-click in THIS window (the WebView2 bridge): only this window's. */
 export const onContextMenuRequested = (cb: (p: MenuRequest) => void): Promise<UnlistenFn> =>
   getCurrentWebviewWindow().listen<MenuRequest>('context-menu://requested', (e) => cb(e.payload));

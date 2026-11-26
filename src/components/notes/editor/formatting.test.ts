@@ -481,13 +481,16 @@ describe('smart quotes and ellipses', () => {
     expect(smartTypography('wait..', '.', on)).toEqual({ back: 2, withTyped: true, text: '…' });
     expect(smartTypography('wait.', '.', on)).toBeNull();
     expect(smartTypography('..', '.', on)).toEqual({ back: 2, withTyped: true, text: '…' });
-    // Escaped dots stay as typed.
+    // Escaped dots stay as typed; an escaped backslash (`\\`) lets `...` convert;
+    // a fourth dot after `...` stays literal instead of making `.…`.
     expect(smartTypography('wait\\..', '.', on)).toBeNull();
     expect(smartTypography('wait\\.\\.', '.', on)).toBeNull();
+    expect(smartTypography('wait\\\\..', '.', on)).toEqual({ back: 2, withTyped: true, text: '…' });
+    expect(smartTypography('wait...', '.', on)).toBeNull();
     expect(smartTypography('wait..', '.', { quotes: true, ellipses: false })).toBeNull();
   });
 
-  it('quotes open after space, brackets and dashes, close elsewhere', () => {
+  it('quotes open after space, brackets, dashes and opening emphasis, close elsewhere', () => {
     expect(smartTypography('', '"', on)?.text).toBe('“');
     expect(smartTypography('say ', '"', on)?.text).toBe('“');
     expect(smartTypography('say', '"', on)?.text).toBe('”');
@@ -495,8 +498,13 @@ describe('smart quotes and ellipses', () => {
     expect(smartTypography('don', "'", on)?.text).toBe('’');
     expect(smartTypography('word—', '"', on)?.text).toBe('“');
     expect(smartTypography('“', "'", on)?.text).toBe('‘');
-    // Escaped quotes stay straight; the toggle turns it all off.
+    expect(smartTypography('**', '"', on)?.text).toBe('“');
+    expect(smartTypography('say **', '"', on)?.text).toBe('“');
+    expect(smartTypography('**word**', "'", on)?.text).toBe('’');
+    expect(smartTypography('>', '"', on)?.text).toBe('“');
+    // Escaped quotes stay straight; `\\"` curls; the toggle turns it all off.
     expect(smartTypography('\\', '"', on)).toBeNull();
+    expect(smartTypography('\\\\', '"', on)?.text).toBe('”');
     expect(smartTypography('say ', '"', { quotes: false, ellipses: true })).toBeNull();
   });
 
@@ -544,7 +552,7 @@ describe('smart quotes and ellipses', () => {
     decade.destroy();
   });
 
-  it('code, links and escaped quotes stay literal', () => {
+  it('code, links, web addresses and escaped quotes stay literal, while prose beside links curls', () => {
     const code = makeView('use `..` here', 7);
     type(code, '.');
     expect(code.state.doc.toString()).toBe('use `...` here');
@@ -557,10 +565,22 @@ describe('smart quotes and ellipses', () => {
     const escaped = makeView('say \\', 5);
     type(escaped, '"');
     expect(escaped.state.doc.toString()).toBe('say \\"');
+    const url = makeView('see https://example.com/2026-', 29);
+    type(url, '1');
+    expect(url.state.doc.toString()).toBe('see https://example.com/2026-1');
+    const compareUrl = makeView('https://github.com/a/b/compare/v1..', 35);
+    type(compareUrl, '.');
+    expect(compareUrl.state.doc.toString()).toBe('https://github.com/a/b/compare/v1...');
+    const afterLink = makeView('“[hi](https://x.y)', 18);
+    type(afterLink, '"');
+    expect(afterLink.state.doc.toString()).toBe('“[hi](https://x.y)”');
     code.destroy();
     block.destroy();
     link.destroy();
     escaped.destroy();
+    url.destroy();
+    compareUrl.destroy();
+    afterLink.destroy();
   });
 
   it('table cells convert, delimiter rows do not', () => {

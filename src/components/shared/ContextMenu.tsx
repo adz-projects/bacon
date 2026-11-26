@@ -86,9 +86,20 @@ export default function ContextMenu() {
     const windows = /windows/i.test(navigator.userAgent);
     let last: { target: Element; x: number; y: number } | null = null;
     // A provider may be async (spelling suggestions). Only the latest
-    // right-click's answer opens a menu; an earlier one still resolving is
-    // dropped (its own request, if any, is answered by the newer flow).
+    // right-click's answer opens a menu; an earlier one still resolving (or
+    // cancelled by a click, key press, scroll or blur) is dropped and any
+    // held WebView2 deferral is answered cleanly.
     let openGeneration = 0;
+    let inflightPending = false;
+
+    const cancelInflight = () => {
+      if (!inflightPending && openGeneration === 0) return;
+      openGeneration += 1;
+      if (inflightPending) {
+        inflightPending = false;
+        void ipc.contextMenuChoose(null).catch(() => {});
+      }
+    };
 
     const open = async (
       target: Element,
@@ -101,9 +112,16 @@ export default function ContextMenu() {
       }
     ) => {
       const generation = ++openGeneration;
+      inflightPending = req.pending;
       const ctx = { target, editable: req.editable, hasSelection: req.hasSelection };
-      const provided = (await providerFor(target)?.(ctx)) ?? null;
+      let provided = null;
+      try {
+        provided = (await providerFor(target)?.(ctx)) ?? null;
+      } catch {
+        provided = null;
+      }
       if (generation !== openGeneration) return;
+      inflightPending = false;
       const groups = resolveMenu(provided, ctx, req.items);
       if (!groups) {
         if (req.pending) void ipc.contextMenuChoose(null).catch(() => {});
@@ -111,6 +129,16 @@ export default function ContextMenu() {
         return;
       }
       useContextMenuStore.getState().show({ ...at, groups, pending: req.pending });
+    };
+
+    const onCancelPointer = (e: MouseEvent) => {
+      if (e.button !== 2 && inflightPending) cancelInflight();
+    };
+    const onCancelKey = () => {
+      if (inflightPending) cancelInflight();
+    };
+    const onCancelPassive = () => {
+      if (inflightPending) cancelInflight();
     };
 
     const onDom = (e: MouseEvent) => {
@@ -130,6 +158,10 @@ export default function ContextMenu() {
       });
     };
     document.addEventListener('contextmenu', onDom, true);
+    window.addEventListener('mousedown', onCancelPointer, true);
+    window.addEventListener('keydown', onCancelKey, true);
+    window.addEventListener('scroll', onCancelPassive, true);
+    window.addEventListener('blur', onCancelPassive);
 
     const unlisten = windows
       ? onContextMenuRequested((req) => {
@@ -145,7 +177,12 @@ export default function ContextMenu() {
         })
       : null;
     return () => {
+      cancelInflight();
       document.removeEventListener('contextmenu', onDom, true);
+      window.removeEventListener('mousedown', onCancelPointer, true);
+      window.removeEventListener('keydown', onCancelKey, true);
+      window.removeEventListener('scroll', onCancelPassive, true);
+      window.removeEventListener('blur', onCancelPassive);
       void unlisten?.then((fn) => fn());
     };
   }, []);

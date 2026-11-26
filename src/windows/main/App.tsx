@@ -129,21 +129,25 @@ export default function App() {
                 : null;
         if (dir !== null) {
           e.preventDefault();
-          const next = zoomStep(useConfigStore.getState().config?.zoom ?? 1, dir);
+          const curCfg = useConfigStore.getState().config;
+          const next = zoomStep(curCfg?.zoom ?? 1, dir);
+          if (curCfg) useConfigStore.setState({ config: { ...curCfg, zoom: next } });
           applyZoom(next);
           void ipc.patchConfig({ zoom: next }).catch(() => {});
           return;
         }
       }
-      // A new note from anywhere: in the open note's folder, else the folder
-      // being browsed (To Be Filed when there is none).
+      // A new note from anywhere: in the open note's (or source's) folder,
+      // else the folder being browsed (To Be Filed when there is none).
       const newNote = parseShortcut(bindings.newNote);
-      if (newNote && matchesShortcut(e, newNote)) {
+      if (!e.defaultPrevented && newNote && matchesShortcut(e, newNote)) {
         e.preventDefault();
         const route = useRouteStore.getState();
         if (route.view === 'wizard') return;
+        if (useAskStore.getState().open) setAskOpen(false);
         const notes = useNotesStore.getState();
-        const folder = notes.currentNote?.folder_id ?? notes.selectedFolderId;
+        const folder =
+          notes.currentNote?.folder_id ?? notes.currentSource?.folder_id ?? notes.selectedFolderId;
         route.goto('notes');
         void notes
           .createNote(folder === TO_BE_FILED ? null : folder)
@@ -152,7 +156,7 @@ export default function App() {
       }
       // Another window over the same notes.
       const newWindow = parseShortcut(bindings.newWindow);
-      if (newWindow && matchesShortcut(e, newWindow)) {
+      if (!e.defaultPrevented && newWindow && matchesShortcut(e, newWindow)) {
         e.preventDefault();
         void ipc.newWindow().catch((err) => useToastStore.getState().show(String(err), 'warn'));
       }

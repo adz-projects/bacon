@@ -10,6 +10,15 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function safeDefaultName(raw: string, fallback: string): string {
+  return (
+    raw
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .trim()
+      .replace(/\.+$/, '') || fallback
+  );
+}
+
 interface AltState {
   alt: string;
   busy: boolean;
@@ -30,10 +39,17 @@ export default function ExportNoteDialog({
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [alts, setAlts] = useState<Record<number, AltState>>({});
 
+  const flushIfOpen = async () => {
+    if (useNotesStore.getState().currentNote?.id === note.id) {
+      await useNotesStore.getState().flushEditor();
+    }
+  };
+
   const startWord = async () => {
     setBusy(true);
     setMessage(null);
     try {
+      await flushIfOpen();
       const found = await ipc.preexportChecks(note.id);
       if (found.length > 0) {
         setChecks(found);
@@ -87,12 +103,13 @@ export default function ExportNoteDialog({
 
   const writeWord = async () => {
     const dest = await save({
-      defaultPath: `${note.title || 'note'}.docx`,
+      defaultPath: `${safeDefaultName(note.title, 'note')}.docx`,
       filters: [{ name: 'Word document', extensions: ['docx'] }],
     });
     if (!dest) return;
     setBusy(true);
     try {
+      await flushIfOpen();
       await ipc.exportNoteDocx(note.id, dest);
       // Done: close the dialog and say where the file went.
       useToastStore.getState().show(`Exported to ${dest}`);
@@ -106,13 +123,14 @@ export default function ExportNoteDialog({
 
   const writeMarkdown = async () => {
     const dest = await save({
-      defaultPath: `${note.title || 'note'}.md`,
+      defaultPath: `${safeDefaultName(note.title, 'note')}.md`,
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
     if (!dest) return;
     setBusy(true);
     setMessage(null);
     try {
+      await flushIfOpen();
       await ipc.exportNoteMd(note.id, dest);
       useToastStore.getState().show(`Exported to ${dest}`);
       onClose();
@@ -129,6 +147,7 @@ export default function ExportNoteDialog({
     setBusy(true);
     setMessage(null);
     try {
+      await flushIfOpen();
       const paths = await ipc.exportNoteCsv(note.id, dir);
       useToastStore.getState().show(`Exported ${paths.length} table(s) to ${dir}`);
       onClose();

@@ -19,6 +19,8 @@ import { baconMarkdown } from '@/lib/footnotes';
 import { hrefFor } from '@/lib/linkify';
 import { BACON_MIME, htmlHasFormatting, htmlToInlineMarkdown } from '@/lib/clipboardText';
 import { ipc } from '@/lib/ipc';
+import { isAndroid } from '@/lib/platform';
+import { useConfigStore } from '@/stores/configStore';
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>;
 
@@ -511,13 +513,15 @@ class TableWidget extends WidgetType {
       const tr = shapeSame ? table.rows[r] : table.insertRow();
       cells.forEach((text, c) => {
         let cell = shapeSame ? (tr.cells[c] as HTMLElement) : null;
+        const allowSpell =
+          isAndroid() || useConfigStore.getState().config?.spellcheck_enabled !== false;
         if (!cell) {
           cell = document.createElement(r === 0 ? 'th' : 'td');
           cell.dataset.row = String(r);
           cell.dataset.col = String(c);
           if (this.canEdit) {
             cell.contentEditable = 'true';
-            cell.spellcheck = true;
+            cell.spellcheck = allowSpell;
             cell.setAttribute('role', 'textbox');
             cell.setAttribute(
               'aria-label',
@@ -525,6 +529,8 @@ class TableWidget extends WidgetType {
             );
           }
           tr.appendChild(cell);
+        } else if (this.canEdit && cell.spellcheck !== allowSpell) {
+          cell.spellcheck = allowSpell;
         }
         cell.style.textAlign = model.aligns[c] ?? '';
         if (this.canEdit && cell === active) {

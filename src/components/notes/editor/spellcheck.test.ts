@@ -4,7 +4,8 @@ import { EditorState } from '@codemirror/state';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Footnotes } from '@/lib/footnotes';
-import { checkableWord, matchCase, proseWordRanges } from './spellcheck';
+import { EditorView } from '@codemirror/view';
+import { checkableWord, matchCase, proseWordRanges, spellcheck } from './spellcheck';
 
 /** The checkable words in `doc`, in order. */
 function words(doc: string): string[] {
@@ -35,10 +36,16 @@ describe('spellcheck: prose extraction', () => {
     expect(words('before\n\n    indentedword\n\nafter')).toEqual(['before', 'after']);
   });
 
-  it('checks link labels but never addresses or titles', () => {
+  it('checks link labels but never addresses, emails, reference ids or titles', () => {
     expect(words('see [the docs](https://example.com) now')).toEqual(['see', 'the', 'docs', 'now']);
     expect(words('visit https://example.com today')).toEqual(['visit', 'today']);
+    expect(words('mail sarah@example.com soon')).toEqual(['mail', 'soon']);
     expect(words('[label](https://x.com "titleword") end')).toEqual(['label', 'end']);
+    expect(words('see [the docs][refid]\n\n[refid]: https://example.com')).toEqual([
+      'see',
+      'the',
+      'docs',
+    ]);
   });
 
   it('checks footnote bodies but not the reference labels', () => {
@@ -87,5 +94,20 @@ describe('spellcheck: word shaping', () => {
     expect(matchCase('hello', 'world')).toBe('world');
     expect(matchCase('Hello', 'world')).toBe('World');
     expect(matchCase('HELLO', 'world')).toBe('WORLD');
+    expect(matchCase('do’nt', "don't")).toBe('don’t');
+  });
+
+  it('disabling desktop spellcheck keeps the webview checker off unless Android fallback is requested', () => {
+    const desktopOff = new EditorView({
+      state: EditorState.create({ doc: 'hello', extensions: [spellcheck(false, false)] }),
+    });
+    expect(desktopOff.contentDOM.getAttribute('spellcheck')).toBe('false');
+    desktopOff.destroy();
+
+    const androidFallback = new EditorView({
+      state: EditorState.create({ doc: 'hello', extensions: [spellcheck(false, true)] }),
+    });
+    expect(androidFallback.contentDOM.getAttribute('spellcheck')).toBe('true');
+    androidFallback.destroy();
   });
 });

@@ -1,0 +1,46 @@
+/* The 80s terminal by day: continuous IBM greenbar paper with crisp dark-forest
+   terminal ink, quiet greenbar rules, emerald for what can be acted on, and
+   mint-green for what has been marked. Monospace end to end. */
+:root {
+  --font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-chat: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-serif: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --bg: #f2f7f1;
+  --surface: #e4ede3;
+  --surface-2: #d4e3d3;
+  --thread-card-bg: #f2f7f1;
+  --text: #102413;
+  --text-muted: #3c5c40;
+  --accent: #136628;
+  --accent-fill: #136628;
+  --accent-text: #f2f7f1;
+  --highlight: #b5e3bc;
+  --border: #b6cfb8;
+  --radius: 0px;
+  --radius-chip: 0px;
+  --radius-bar: 0px;
+  --selection: #c8ebd0;
+  --overlay-opacity: rgba(16, 36, 19, 0.34);
+  --overlay-shadow: 4px 4px 0 #9fc2a2;
+  --ok: #136628;
+  --ok-bg: rgba(19, 102, 40, 0.1);
+  --warn-text: #755200;
+  --warn-bg: rgba(117, 82, 0, 0.1);
+  --danger-text: #9e2a2b;
+  --danger-bg: rgba(158, 42, 43, 0.09);
+  --heading4-style: normal;
+  --heading4-weight: 700;
+  --heading5-caps: normal;
+  --heading5-spacing: 0.04em;
+  --heading-weight: 700;
+  --heading-tracking: 0.02em;
+  --editor-font-size: 15px;
+  --editor-line-height: 1.62;
+  --editor-measure: 42em;
+  --editor-num-variant: lining-nums;
+  --quote-style: normal;
+  --quote-size: 0.85rem;
+  --quote-border: 2px solid var(--accent);
+  --quote-pad: 0.55rem;
+}

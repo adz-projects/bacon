@@ -1,3 +1,5 @@
+import cliDarkCss from '@/themes/cli-dark.css?raw';
+import cliLightCss from '@/themes/cli-light.css?raw';
 import darkCss from '@/themes/dark.css?raw';
 import lightCss from '@/themes/light.css?raw';
 import modernDarkCss from '@/themes/modern-dark.css?raw';
@@ -9,6 +11,14 @@ let applyGeneration = 0;
 let currentTheme: string = 'dark';
 let currentStyle: string = 'classic';
 let systemListenerInstalled = false;
+
+export type ThemeStyle = 'classic' | 'modern' | 'cli';
+
+export function resolveThemeStyle(style: string): ThemeStyle {
+  if (style === 'modern') return 'modern';
+  if (style === 'cli') return 'cli';
+  return 'classic';
+}
 
 export function resolveThemeName(configured: string): 'dark' | 'light' {
   if (configured === 'light') return 'light';
@@ -37,16 +47,15 @@ export function applyTheme(configured: string, style: string = 'classic'): void 
     styleEl.id = 'app-theme';
     document.head.appendChild(styleEl);
   }
-  const modern = style === 'modern';
-  styleEl.textContent = modern
-    ? name === 'light'
-      ? modernLightCss
-      : modernDarkCss
-    : name === 'light'
-      ? lightCss
-      : darkCss;
+  const resolved = resolveThemeStyle(style);
+  const sheets: Record<ThemeStyle, { dark: string; light: string }> = {
+    classic: { dark: darkCss, light: lightCss },
+    modern: { dark: modernDarkCss, light: modernLightCss },
+    cli: { dark: cliDarkCss, light: cliLightCss },
+  };
+  styleEl.textContent = sheets[resolved][name];
   document.documentElement.setAttribute('data-theme', name);
-  document.documentElement.setAttribute('data-theme-style', modern ? 'modern' : 'classic');
+  document.documentElement.setAttribute('data-theme-style', resolved);
 }
 
 export function initTheme(config: Config): void {

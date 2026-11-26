@@ -9,6 +9,7 @@
   --bg: #f8f7f4;
   --surface: #f0efeb;
   --surface-2: #e6e4df;
+  --thread-card-bg: var(--surface);
   --text: #262422;
   --text-muted: #5c5955;
   --accent: #3c5a44;
@@ -33,4 +34,14 @@
   --heading4-weight: 500;
   --heading5-caps: all-small-caps;
   --heading5-spacing: 0.08em;
+  --heading-weight: 500;
+  --heading-tracking: 0;
+  --editor-font-size: 19.5px;
+  --editor-line-height: 1.62;
+  --editor-measure: 30em;
+  --editor-num-variant: oldstyle-nums;
+  --quote-style: italic;
+  --quote-size: 0.98rem;
+  --quote-border: none;
+  --quote-pad: 0;
 }

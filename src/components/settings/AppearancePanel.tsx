@@ -79,7 +79,8 @@ export default function AppearancePanel() {
           onChange={(e) => set('theme_style', e.target.value)}
         >
           <option value="classic">Classic (serif, warm)</option>
-          <option value="modern">Modern (Open Sans, cool)</option>
+          <option value="modern">Modern (Open Sans, monochrome)</option>
+          <option value="cli">80s CLI (P39 phosphor, monospace)</option>
         </select>
         <span className="hint">
           The page face and palette. Both styles come in dark and light; controls and chats keep

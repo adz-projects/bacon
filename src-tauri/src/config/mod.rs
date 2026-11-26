@@ -91,7 +91,7 @@ pub struct Config {
     /// `dark` | `light` | `system`.
     pub theme: String,
     /// The palette and page face: `classic` (serif, warm) | `modern`
-    /// (Open Sans, cool). Both come in dark and light.
+    /// (Open Sans, monochrome) | `cli` (P39 phosphor, monospace). Both dark and light.
     #[serde(default = "default_theme_style")]
     pub theme_style: String,
     /// Whole-page zoom (Appearance, Ctrl+= / Ctrl+- / Ctrl+0): text and

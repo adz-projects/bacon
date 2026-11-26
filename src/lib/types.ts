@@ -18,7 +18,7 @@ export interface Config {
   /** Minutes of vault inactivity before it locks itself (0 = only when asked). */
   vault_autolock_minutes: number;
   theme: string;
-  /** The palette and page face: `classic` (serif, warm) | `modern` (Open Sans, cool). */
+  /** The palette and page face: `classic` | `modern` | `cli`. */
   theme_style: string;
   /** Whole-page zoom, 0.5–2.0 (Appearance, Ctrl+= / Ctrl+- / Ctrl+0). */
   zoom: number;

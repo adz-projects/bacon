@@ -12,6 +12,8 @@ const THEMES: Record<string, string> = {
   'classic light': read('light.css'),
   'modern dark': read('modern-dark.css'),
   'modern light': read('modern-light.css'),
+  'cli dark': read('cli-dark.css'),
+  'cli light': read('cli-light.css'),
 };
 
 function tokens(css: string): Record<string, string> {
@@ -75,6 +77,15 @@ describe('theme tokens', () => {
   it('the modern styles set the page in Open Sans', () => {
     for (const name of ['modern dark', 'modern light']) {
       expect(tokens(THEMES[name])['font-serif']).toContain('Open Sans');
+    }
+  });
+
+  it('the cli styles set everything in monospace with sharp corners', () => {
+    for (const name of ['cli dark', 'cli light']) {
+      const t = tokens(THEMES[name]);
+      expect(t['font-serif']).toContain('monospace');
+      expect(t['font-family']).toContain('monospace');
+      expect(t.radius).toBe('0px');
     }
   });
 

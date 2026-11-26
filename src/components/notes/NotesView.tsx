@@ -422,12 +422,18 @@ function NoteEditorView() {
   useEffect(() => {
     const timer = setTimeout(() => {
       void (async () => {
-        await saveCurrent(latest.current.title, latest.current.body);
+        // Nothing typed since the last save: no write, no "Saved" flash.
+        const stored = useNotesStore.getState().currentNote;
+        if (stored?.id !== note.id) return;
+        const { title: t, body: b } = latest.current;
+        if (t === stored.title && b === stored.body_md) return;
+        // A failed save is recorded in the store (the title bar shows it).
+        await saveCurrent(t, b).catch(() => {});
         await syncAnchors();
       })();
     }, SAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [title, body, saveCurrent, syncAnchors]);
+  }, [title, body, saveCurrent, syncAnchors, note.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

@@ -3,6 +3,7 @@ import { breadcrumbFor } from '@/lib/breadcrumb';
 import { isAndroid } from '@/lib/platform';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
+import SaveStatus from '@/components/shared/SaveStatus';
 
 export default function TitleBar() {
   const note = useNotesStore((s) => s.currentNote);
@@ -99,6 +100,9 @@ export default function TitleBar() {
             Settings
           </button>
         )}
+      </div>
+      <div className="titlebar-status">
+        <SaveStatus />
       </div>
       <div className="titlebar-buttons">
         <button onClick={() => void win.minimize()} aria-label="Minimize">

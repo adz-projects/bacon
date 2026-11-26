@@ -7,6 +7,10 @@ export const GENERAL = 'general';
 /** The vault: notes only, never read by a model, optionally encrypted. */
 export const VAULT = 'vault';
 
+/** How the open note's last save went. `idle` shows nothing; `saved` fades
+    back to `idle` after a moment (the title bar owns that timer). */
+export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
+
 /// The open editor's "save what is on screen now" hook. Typing is saved on a
 /// debounce; anything that leaves the note or rewrites it from outside must
 /// flush first, or the last keystrokes are lost.
@@ -27,6 +31,8 @@ interface NotesState {
   currentSource: Source | null;
   currentTags: Tag[];
   dirty: boolean;
+  saveState: SaveState;
+  saveError: string | null;
   treeOpen: boolean;
   historyOpen: boolean;
   /// A passage to scroll to once the note's editor is mounted (citations).
@@ -108,6 +114,8 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   currentSource: null,
   currentTags: [],
   dirty: false,
+  saveState: 'idle',
+  saveError: null,
   treeOpen: true,
   historyOpen: false,
   pendingReveal: null,
@@ -182,7 +190,14 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     await get().closeNote();
     get().closeSource();
     const [note, tags] = await Promise.all([ipc.getNote(id), ipc.tagsForNote(id)]);
-    set({ currentNote: note, currentTags: tags, dirty: false, historyOpen: false });
+    set({
+      currentNote: note,
+      currentTags: tags,
+      dirty: false,
+      historyOpen: false,
+      saveState: 'idle',
+      saveError: null,
+    });
     void ipc.setLastNote(note.id).catch(() => {});
   },
 
@@ -221,7 +236,14 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       // no provider / engine down is a silent skip, not an error.
       void ipc.maybeFileNote(currentNote.id).catch(() => {});
     }
-    set({ currentNote: null, currentTags: [], dirty: false, historyOpen: false });
+    set({
+      currentNote: null,
+      currentTags: [],
+      dirty: false,
+      historyOpen: false,
+      saveState: 'idle',
+      saveError: null,
+    });
   },
 
   openSource: async (id) => {
@@ -250,17 +272,35 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     let note = await ipc.createNote(folderId, null);
     if (body) note = await ipc.updateNote(note.id, null, body);
     await get().refreshLists();
-    set({ currentNote: note, currentTags: [], dirty: false, pendingTitleFocus: note.id });
+    set({
+      currentNote: note,
+      currentTags: [],
+      dirty: false,
+      pendingTitleFocus: note.id,
+      saveState: 'idle',
+      saveError: null,
+    });
   },
 
   saveCurrent: async (title, bodyMd) => {
     const note = get().currentNote;
     if (!note) return;
-    const updated = await ipc.updateNote(note.id, title, bodyMd);
+    set({ saveState: 'saving' });
+    let updated: Note;
+    try {
+      updated = await ipc.updateNote(note.id, title, bodyMd);
+    } catch (e) {
+      // A failed save is a state, not a silence: the title bar says so
+      // (a locked vault, most often) until the next save succeeds.
+      if (get().currentNote?.id === note.id) {
+        set({ saveState: 'error', saveError: String(e) });
+      }
+      throw e;
+    }
     // Another note may have been opened while this save was in flight: its
     // result belongs to the old note and must not replace the new one.
     if (get().currentNote?.id !== note.id) return;
-    set({ currentNote: updated, dirty: true });
+    set({ currentNote: updated, dirty: true, saveState: 'saved', saveError: null });
   },
 
   snapshotIfDirty: async () => {

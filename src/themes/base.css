@@ -198,6 +198,29 @@ button:focus-visible,
   align-items: center;
 }
 
+/* The save indicator, just left of the window buttons. */
+.titlebar-status {
+  position: absolute;
+  right: 130px;
+  display: flex;
+  align-items: center;
+  max-width: 260px;
+  pointer-events: none;
+}
+
+.save-status {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.save-status.save-error {
+  color: var(--warn-text);
+  pointer-events: auto;
+}
+
 .banners {
   flex: none;
 }

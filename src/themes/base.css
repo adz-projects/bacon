@@ -1537,6 +1537,25 @@ button.tree-toggle:hover {
   letter-spacing: 0.05em;
 }
 
+.history-list .version-top {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.history-list .version-pin {
+  margin-left: auto;
+  font-size: 0.7rem;
+}
+
+.history-list .version-label {
+  font-weight: 600;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .history-diff {
   flex: 1;
   overflow: auto;

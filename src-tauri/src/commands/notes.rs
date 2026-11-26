@@ -249,6 +249,33 @@ pub async fn snapshot_note(app: AppHandle, note_id: String) -> Result<bool, Stri
     )
 }
 
+/// Save a named, pinned milestone of the note's current state (rule 8).
+/// The frontend flushes unsaved typing first.
+#[tauri::command]
+pub async fn save_milestone(
+    app: AppHandle,
+    note_id: String,
+    label: String,
+) -> Result<versions::VersionMeta, String> {
+    versions::save_milestone(&pool(&app)?, &note_id, &label).await
+}
+
+/// Name a version (null or empty clears the name).
+#[tauri::command]
+pub async fn label_version(
+    app: AppHandle,
+    version_id: String,
+    label: Option<String>,
+) -> Result<(), String> {
+    versions::set_label(&pool(&app)?, &version_id, label.as_deref()).await
+}
+
+/// Pin or unpin a version; pinned versions are never thinned.
+#[tauri::command]
+pub async fn pin_version(app: AppHandle, version_id: String, pinned: bool) -> Result<(), String> {
+    versions::set_pinned(&pool(&app)?, &version_id, pinned).await
+}
+
 #[tauri::command]
 pub async fn list_filing_log(
     app: AppHandle,

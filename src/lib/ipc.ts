@@ -150,6 +150,12 @@ export const ipc = {
   restoreVersion: (noteId: string, versionId: string) =>
     invoke<Note>('restore_version', { noteId, versionId }),
   snapshotNote: (noteId: string) => invoke<boolean>('snapshot_note', { noteId }),
+  saveMilestone: (noteId: string, label: string) =>
+    invoke<VersionMeta>('save_milestone', { noteId, label }),
+  labelVersion: (versionId: string, label: string | null) =>
+    invoke<void>('label_version', { versionId, label }),
+  pinVersion: (versionId: string, pinned: boolean) =>
+    invoke<void>('pin_version', { versionId, pinned }),
 
   listFilingLog: (noteId: string | null) => invoke<FilingEntry[]>('list_filing_log', { noteId }),
   undoFiling: (entryId: string) => invoke<void>('undo_filing', { entryId }),

@@ -209,7 +209,11 @@ export interface VersionMeta {
   id: string;
   title: string;
   created_at: string;
-  cause: 'edit' | 'suggestion' | 'tool' | 'restore';
+  cause: 'edit' | 'suggestion' | 'tool' | 'restore' | 'milestone';
+  /** A milestone's name; null for an ordinary version. */
+  label: string | null;
+  /** Pinned versions are never thinned. */
+  pinned: boolean;
 }
 
 export interface Version extends VersionMeta {

@@ -245,13 +245,19 @@ filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
 3. Restoring is itself a new version. History is only ever added to; no
    action in the app rewrites or drops a version except the thinning below.
 4. Thinning: keep every version for 30 days, then one per day. Versions
-   saved before a suggestion or a tool write are never thinned.
+   saved before a suggestion or a tool write, and named or pinned versions
+   (rule 8), are never thinned.
 5. The history view shows a readable diff between any two versions and
    labels each with its cause.
 6. After a restore, comment anchors are re-found by their quoted text; a
    thread whose text no longer exists is kept and marked detached.
 7. Versions are not chunked, embedded or searched. Search covers the current
    note only.
+8. Milestones: any version can be given a name and/or pinned from the history
+   view. "Save milestone" names and pins the note's current state (flushing
+   unsaved typing first); when nothing changed since the latest version, that
+   one is named instead of duplicating it. Named or pinned versions are never
+   thinned. Encrypted vault notes keep no history and refuse milestones.
 
 ## Ask everything rules
 

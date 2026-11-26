@@ -1,4 +1,4 @@
-//! Version history (spec rules 1–7):
+//! Version history (spec rules 1–8):
 //! 1. A version is saved BEFORE anything other than the user's own typing
 //!    changes a note (restore here; suggestion/tool writes in later phases).
 //! 2. The user's own edits become a version on close/idle — never per
@@ -6,6 +6,7 @@
 //! 3. Restoring is itself a new version; history is only ever added to.
 //! 4. Thinning: keep every version for 30 days, then one per day; versions
 //!    saved before a suggestion or a tool write are never thinned.
+//! 8. A named or pinned version (a milestone) is never thinned either.
 
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -23,6 +24,10 @@ pub struct Version {
     pub body_md: String,
     pub created_at: String,
     pub cause: String,
+    /// A milestone's name (rule 8); null for an ordinary version.
+    pub label: Option<String>,
+    /// Pinned versions are never thinned (rule 8).
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +36,8 @@ pub struct VersionMeta {
     pub title: String,
     pub created_at: String,
     pub cause: String,
+    pub label: Option<String>,
+    pub pinned: bool,
 }
 
 /// Snapshot the note's current state if it differs from the latest version
@@ -62,6 +69,8 @@ pub async fn snapshot_if_changed(
         body_md: note.body_md,
         created_at: now(),
         cause: cause.to_string(),
+        label: None,
+        pinned: false,
     };
     insert(pool, &version).await?;
     Ok(Some(version))
@@ -69,8 +78,8 @@ pub async fn snapshot_if_changed(
 
 async fn insert(pool: &SqlitePool, v: &Version) -> Result<(), String> {
     sqlx::query(
-        "INSERT INTO note_versions (id, note_id, title, body_md, created_at, cause)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO note_versions (id, note_id, title, body_md, created_at, cause, label, pinned)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&v.id)
     .bind(&v.note_id)
@@ -78,6 +87,8 @@ async fn insert(pool: &SqlitePool, v: &Version) -> Result<(), String> {
     .bind(&v.body_md)
     .bind(&v.created_at)
     .bind(&v.cause)
+    .bind(&v.label)
+    .bind(v.pinned)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -85,8 +96,20 @@ async fn insert(pool: &SqlitePool, v: &Version) -> Result<(), String> {
 }
 
 pub async fn latest(pool: &SqlitePool, note_id: &str) -> Result<Option<Version>, String> {
-    let row = sqlx::query_as::<_, (String, String, String, String, String, String)>(
-        "SELECT id, note_id, title, body_md, created_at, cause FROM note_versions
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            bool,
+        ),
+    >(
+        "SELECT id, note_id, title, body_md, created_at, cause, label, pinned FROM note_versions
          WHERE note_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
     .bind(note_id)
@@ -100,12 +123,14 @@ pub async fn latest(pool: &SqlitePool, note_id: &str) -> Result<Option<Version>,
         body_md: r.3,
         created_at: r.4,
         cause: r.5,
+        label: r.6,
+        pinned: r.7,
     }))
 }
 
 pub async fn list(pool: &SqlitePool, note_id: &str) -> Result<Vec<VersionMeta>, String> {
-    let rows = sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT id, title, created_at, cause FROM note_versions
+    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, bool)>(
+        "SELECT id, title, created_at, cause, label, pinned FROM note_versions
          WHERE note_id = ? ORDER BY created_at DESC, rowid DESC",
     )
     .bind(note_id)
@@ -119,13 +144,15 @@ pub async fn list(pool: &SqlitePool, note_id: &str) -> Result<Vec<VersionMeta>, 
             title: r.1,
             created_at: r.2,
             cause: r.3,
+            label: r.4,
+            pinned: r.5,
         })
         .collect())
 }
 
 pub async fn get(pool: &SqlitePool, version_id: &str) -> Result<Version, String> {
-    let row = sqlx::query_as::<_, (String, String, String, String, String, String)>(
-        "SELECT id, note_id, title, body_md, created_at, cause FROM note_versions WHERE id = ?",
+    let row = sqlx::query_as::<_, (String, String, String, String, String, String, Option<String>, bool)>(
+        "SELECT id, note_id, title, body_md, created_at, cause, label, pinned FROM note_versions WHERE id = ?",
     )
     .bind(version_id)
     .fetch_optional(pool)
@@ -138,8 +165,79 @@ pub async fn get(pool: &SqlitePool, version_id: &str) -> Result<Version, String>
         body_md: r.3,
         created_at: r.4,
         cause: r.5,
+        label: r.6,
+        pinned: r.7,
     })
     .ok_or_else(|| "That version does not exist".to_string())
+}
+
+/// Name a version (an empty name clears it). Rule 8: a named version is a
+/// milestone and is never thinned.
+pub async fn set_label(
+    pool: &SqlitePool,
+    version_id: &str,
+    label: Option<&str>,
+) -> Result<(), String> {
+    let label = label.map(str::trim).filter(|s| !s.is_empty());
+    let res = sqlx::query("UPDATE note_versions SET label = ? WHERE id = ?")
+        .bind(label)
+        .bind(version_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Err("That version does not exist".to_string());
+    }
+    Ok(())
+}
+
+/// Pin or unpin a version. Rule 8: a pinned version is never thinned.
+pub async fn set_pinned(pool: &SqlitePool, version_id: &str, pinned: bool) -> Result<(), String> {
+    let res = sqlx::query("UPDATE note_versions SET pinned = ? WHERE id = ?")
+        .bind(pinned)
+        .bind(version_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Err("That version does not exist".to_string());
+    }
+    Ok(())
+}
+
+/// Save a milestone: the note's current state as a named, pinned version.
+/// When nothing changed since the latest version, that one is named instead
+/// — a milestone never duplicates an identical row. Encrypted vault notes
+/// keep no history and refuse.
+pub async fn save_milestone(
+    pool: &SqlitePool,
+    note_id: &str,
+    label: &str,
+) -> Result<VersionMeta, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("Give the milestone a name".to_string());
+    }
+    let note = super::notes::get(pool, note_id).await?;
+    if note.encrypted {
+        return Err("Encrypted vault notes keep no version history".to_string());
+    }
+    let version = match snapshot_if_changed(pool, note_id, "milestone").await? {
+        Some(v) => v,
+        None => latest(pool, note_id)
+            .await?
+            .ok_or("There is nothing to save yet")?,
+    };
+    set_label(pool, &version.id, Some(label)).await?;
+    set_pinned(pool, &version.id, true).await?;
+    Ok(VersionMeta {
+        id: version.id,
+        title: version.title,
+        created_at: version.created_at,
+        cause: version.cause,
+        label: Some(label.to_string()),
+        pinned: true,
+    })
 }
 
 /// Restore an earlier version. Rule 1: the current state is snapshotted
@@ -166,6 +264,8 @@ pub async fn restore(
         body_md: note.body_md.clone(),
         created_at: now(),
         cause: "restore".to_string(),
+        label: None,
+        pinned: false,
     };
     insert(pool, &restored).await?;
     // Rule 6: comments re-find their text in the restored body; one whose
@@ -176,13 +276,14 @@ pub async fn restore(
 
 /// Rule 4 thinning. For each note: every version from the last 30 days is
 /// kept; older ones collapse to the newest per calendar day; versions with
-/// a protected cause are never dropped. Returns how many were removed.
+/// a protected cause, and named or pinned ones (rule 8), are never dropped.
+/// Returns how many were removed.
 pub async fn thin(
     pool: &SqlitePool,
     now_utc: chrono::DateTime<chrono::Utc>,
 ) -> Result<u64, String> {
-    let rows = sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT id, note_id, created_at, cause FROM note_versions",
+    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, bool)>(
+        "SELECT id, note_id, created_at, cause, label, pinned FROM note_versions",
     )
     .fetch_all(pool)
     .await
@@ -193,8 +294,8 @@ pub async fn thin(
         std::collections::HashMap::new();
     let mut drop: Vec<String> = Vec::new();
 
-    for (id, note_id, created_at, cause) in rows {
-        if PROTECTED_CAUSES.contains(&cause.as_str()) {
+    for (id, note_id, created_at, cause, label, pinned) in rows {
+        if PROTECTED_CAUSES.contains(&cause.as_str()) || pinned || label.is_some() {
             continue;
         }
         let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(&created_at) else {
@@ -376,6 +477,14 @@ mod tests {
         let old_keep = insert_at(&pool, &note.id, "old-3", &day(40, 3), "edit").await;
         insert_at(&pool, &note.id, "old-1", &day(40, 1), "edit").await;
         insert_at(&pool, &note.id, "old-2", &day(40, 2), "edit").await;
+        // Rule 8: a pinned version survives even when it is not the day's
+        // newest, and so does a named one.
+        let pinned_old = insert_at(&pool, &note.id, "pinned", &day(40, 0), "edit").await;
+        set_pinned(&pool, &pinned_old, true).await.unwrap();
+        let named_old = insert_at(&pool, &note.id, "named", &day(39, 0), "edit").await;
+        set_label(&pool, &named_old, Some("Before the rewrite"))
+            .await
+            .unwrap();
         // 39 days ago: a protected version plus two ordinary ones.
         let protected = insert_at(&pool, &note.id, "tool-write", &day(39, 1), "tool").await;
         insert_at(&pool, &note.id, "s", &day(39, 2), "suggestion").await;
@@ -393,10 +502,92 @@ mod tests {
             .into_iter()
             .map(|v| v.id)
             .collect();
-        for kept in [&old_keep, &protected, &keep39, &recent] {
+        for kept in [
+            &old_keep,
+            &pinned_old,
+            &named_old,
+            &protected,
+            &keep39,
+            &recent,
+        ] {
             assert!(ids.contains(kept), "{kept} should survive");
         }
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), 7);
+    }
+
+    /// Rule 8: a milestone names and pins the note's current state.
+    #[tokio::test]
+    async fn a_milestone_names_and_pins_the_current_state() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("draft"))
+            .await
+            .unwrap();
+
+        let meta = save_milestone(&pool, &note.id, "First complete draft")
+            .await
+            .unwrap();
+        assert_eq!(meta.label.as_deref(), Some("First complete draft"));
+        assert!(meta.pinned);
+        assert_eq!(meta.cause, "milestone");
+
+        let history = list(&pool, &note.id).await.unwrap();
+        assert_eq!(history.len(), 1);
+        let v = get(&pool, &meta.id).await.unwrap();
+        assert_eq!(v.body_md, "draft");
+        assert!(v.pinned);
+    }
+
+    /// With nothing changed since the latest version, the milestone names
+    /// that one — it never duplicates an identical row.
+    #[tokio::test]
+    async fn a_milestone_on_an_unchanged_note_names_the_latest_version() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("draft"))
+            .await
+            .unwrap();
+        let v = snapshot_if_changed(&pool, &note.id, "edit")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let meta = save_milestone(&pool, &note.id, "Done").await.unwrap();
+        assert_eq!(meta.id, v.id);
+        let history = list(&pool, &note.id).await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].label.as_deref(), Some("Done"));
+        assert!(history[0].pinned);
+    }
+
+    #[tokio::test]
+    async fn a_milestone_needs_a_name_and_labels_round_trip() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        notes::update(&pool, &note.id, None, Some("draft"))
+            .await
+            .unwrap();
+        assert!(save_milestone(&pool, &note.id, "   ").await.is_err());
+
+        let v = snapshot_if_changed(&pool, &note.id, "edit")
+            .await
+            .unwrap()
+            .unwrap();
+        set_label(&pool, &v.id, Some("  A name  ")).await.unwrap();
+        assert_eq!(
+            get(&pool, &v.id).await.unwrap().label.as_deref(),
+            Some("A name")
+        );
+        // An empty name clears it; the pin stays independent.
+        set_pinned(&pool, &v.id, true).await.unwrap();
+        set_label(&pool, &v.id, Some("")).await.unwrap();
+        let v = get(&pool, &v.id).await.unwrap();
+        assert_eq!(v.label, None);
+        assert!(v.pinned);
+        set_pinned(&pool, &v.id, false).await.unwrap();
+        assert!(!get(&pool, &v.id).await.unwrap().pinned);
+        assert!(set_label(&pool, "ver_missing", Some("x")).await.is_err());
+        assert!(set_pinned(&pool, "ver_missing", true).await.is_err());
     }
 
     #[tokio::test]

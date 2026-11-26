@@ -350,6 +350,24 @@ pub fn assemble_document(parts: &[AssemblePart]) -> String {
     out.join("\n\n")
 }
 
+/// One note as a standalone markdown document: its title as a level-1
+/// heading, its own headings shifted beneath it (fenced code untouched) —
+/// the same shape the Word export and the folder assembly give a note.
+/// Pure: the same note gives the same text.
+pub fn note_markdown(title: &str, body: &str) -> String {
+    let title = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title.trim()
+    };
+    let body = shift_headings(body.trim(), 1);
+    if body.trim().is_empty() {
+        format!("# {title}")
+    } else {
+        format!("# {title}\n\n{body}")
+    }
+}
+
 /// One CSV per table in the note, written into `dest_dir`. Returns the paths.
 pub fn export_tables_csv(title: &str, body: &str, dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let tables = parse_tables(body);
@@ -389,7 +407,7 @@ pub fn export_folder_csv(
     Ok(())
 }
 
-fn sanitize_filename(name: &str) -> String {
+pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -406,6 +424,53 @@ fn sanitize_filename(name: &str) -> String {
     } else {
         trimmed.chars().take(80).collect()
     }
+}
+
+/// Markdown file names for one folder's notes: the sanitized title, with
+/// `_2`, `_3`… suffixes when names collide. Assigned in A–Z order (ties by
+/// the order given, which the caller sorts by id). Each plain name belongs
+/// to the first note that uses it; suffixes skip names another note owns,
+/// so a note literally titled `Foo_2` keeps `Foo_2.md` and a second `Foo`
+/// becomes `Foo_3.md`. The same folder always produces the same names.
+pub fn md_filenames(titles: &[String]) -> Vec<String> {
+    let bases: Vec<String> = titles
+        .iter()
+        .map(|t| {
+            let t = t.trim();
+            sanitize_filename(if t.is_empty() { "Untitled" } else { t })
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..titles.len()).collect();
+    order.sort_by(|&a, &b| {
+        bases[a]
+            .to_lowercase()
+            .cmp(&bases[b].to_lowercase())
+            .then(a.cmp(&b))
+    });
+    // Each plain name belongs to the first note (in that order) that uses it.
+    let mut owner: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for &i in &order {
+        owner.entry(format!("{}.md", bases[i])).or_insert(i);
+    }
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = vec![String::new(); titles.len()];
+    for i in order {
+        let plain = format!("{}.md", bases[i]);
+        let name = if owner[&plain] == i {
+            plain
+        } else {
+            let mut n = 2;
+            let mut cand = format!("{}_{}.md", bases[i], n);
+            while taken.contains(&cand) || owner.contains_key(&cand) {
+                n += 1;
+                cand = format!("{}_{}.md", bases[i], n);
+            }
+            cand
+        };
+        taken.insert(name.clone());
+        out[i] = name;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -589,5 +654,47 @@ mod tests {
     fn filenames_are_sanitized() {
         assert_eq!(sanitize_filename("a/b:c*?"), "a_b_c__");
         assert_eq!(sanitize_filename("   "), "note");
+    }
+
+    #[test]
+    fn note_markdown_nests_the_notes_headings_under_its_title() {
+        assert_eq!(
+            note_markdown("My Note", "# Alpha\ntext\n\n## Beta\nmore"),
+            "# My Note\n\n## Alpha\ntext\n\n### Beta\nmore"
+        );
+        // Fenced code keeps its `#` lines; an empty body is just the title.
+        assert_eq!(
+            note_markdown("T", "```\n# not a heading\n```"),
+            "# T\n\n```\n# not a heading\n```"
+        );
+        assert_eq!(note_markdown("  ", "  "), "# Untitled");
+    }
+
+    #[test]
+    fn md_filenames_are_unique_and_deterministic() {
+        let titles = vec![
+            "Beta".to_string(),
+            "Alpha".to_string(),
+            "Alpha".to_string(),
+            "  ".to_string(),
+        ];
+        let names = md_filenames(&titles);
+        // Assigned in A–Z order: the two Alphas take Alpha.md and Alpha_2.md.
+        assert_eq!(names[0], "Beta.md");
+        assert_eq!(names[1], "Alpha.md");
+        assert_eq!(names[2], "Alpha_2.md");
+        assert_eq!(names[3], "Untitled.md");
+        assert_eq!(names, md_filenames(&titles));
+    }
+
+    #[test]
+    fn md_filenames_never_overwrite_a_literal_suffix_name() {
+        // A note literally titled "Foo_2" keeps its name; the second "Foo"
+        // skips past it instead of colliding.
+        let titles = vec!["Foo".to_string(), "Foo_2".to_string(), "Foo".to_string()];
+        let names = md_filenames(&titles);
+        assert_eq!(names[0], "Foo.md");
+        assert_eq!(names[1], "Foo_2.md");
+        assert_eq!(names[2], "Foo_3.md");
     }
 }

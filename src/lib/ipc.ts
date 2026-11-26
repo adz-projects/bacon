@@ -197,6 +197,7 @@ export const ipc = {
   preexportChecks: (noteId: string) => invoke<ExportCheck[]>('preexport_checks', { noteId }),
   exportNoteDocx: (noteId: string, dest: string) =>
     invoke<void>('export_note_docx', { noteId, dest }),
+  exportNoteMd: (noteId: string, dest: string) => invoke<void>('export_note_md', { noteId, dest }),
   exportNoteCsv: (noteId: string, destDir: string) =>
     invoke<string[]>('export_note_csv', { noteId, destDir }),
   lookupReference: (kind: string, value: string) =>
@@ -205,6 +206,8 @@ export const ipc = {
     invoke<FolderExportPreview>('preview_folder_docx', { folderId, includeSubfolders, order }),
   exportFolderDocx: (folderId: string, dest: string, includeSubfolders: boolean, order: string) =>
     invoke<void>('export_folder_docx', { folderId, dest, includeSubfolders, order }),
+  exportFolderMd: (folderId: string, destDir: string, includeSubfolders: boolean) =>
+    invoke<string[]>('export_folder_md', { folderId, destDir, includeSubfolders }),
   exportFolderCsv: (folderId: string, dest: string) =>
     invoke<void>('export_folder_csv', { folderId, dest }),
   exportSourceText: (sourceId: string, dest: string) =>

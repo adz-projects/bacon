@@ -183,6 +183,120 @@ pub async fn export_folder_docx(
         .map_err(|e| format!("export task panicked: {e}"))?
 }
 
+/// One note as markdown (.md): its title as a level-1 heading, its own
+/// headings nested beneath — the same shape the Word export gives it.
+/// Deterministic: the same note, the same file.
+#[tauri::command]
+pub async fn export_note_md(app: AppHandle, note_id: String, dest: String) -> Result<(), String> {
+    let note = notes::get(&pool(&app)?, &note_id).await?;
+    let dest = std::path::PathBuf::from(dest);
+    let title = note.title.clone();
+    let body = note.body_md.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&dest, export::note_markdown(&title, &body)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("export task panicked: {e}"))?
+}
+
+/// Every note in a folder (and optionally its subfolders) as its own `.md`
+/// file under `dest_dir`: subfolders become subdirectories, empty ones are
+/// skipped, and same-titled notes get `_2`, `_3` suffixes. Deterministic like
+/// the Word assembly. Returns the paths written.
+#[tauri::command]
+pub async fn export_folder_md(
+    app: AppHandle,
+    folder_id: String,
+    dest_dir: String,
+    include_subfolders: bool,
+) -> Result<Vec<String>, String> {
+    let pool = pool(&app)?;
+    let folders = crate::db::folders::list(&pool).await?;
+    let root = folders
+        .iter()
+        .find(|f| f.id == folder_id)
+        .ok_or("That folder does not exist")?;
+
+    let mut included: Vec<crate::db::folders::Folder> = vec![root.clone()];
+    if include_subfolders {
+        for id in crate::db::search::folder_subtree(&pool, &folder_id).await? {
+            if id != folder_id {
+                if let Some(f) = folders.iter().find(|f| f.id == id) {
+                    included.push(f.clone());
+                }
+            }
+        }
+    }
+
+    // A folder's place under the destination: the sanitized names of the
+    // folders between it and the root. The root's own notes sit at the top.
+    fn rel_dir(
+        folder: &crate::db::folders::Folder,
+        folders: &[crate::db::folders::Folder],
+        root_id: &str,
+    ) -> std::path::PathBuf {
+        let mut names: Vec<String> = Vec::new();
+        let mut cur = folder;
+        while cur.id != root_id {
+            names.push(export::sanitize_filename(&cur.name));
+            match cur
+                .parent_id
+                .as_deref()
+                .and_then(|p| folders.iter().find(|f| f.id == p))
+            {
+                Some(parent) => cur = parent,
+                None => break,
+            }
+        }
+        names.reverse();
+        names.iter().collect()
+    }
+
+    let mut dirs: Vec<(std::path::PathBuf, Vec<notes::Note>)> = Vec::new();
+    for f in &included {
+        let mut full = notes::list_full(&pool, &f.id).await?;
+        if full.is_empty() {
+            continue;
+        }
+        full.sort_by(|a, b| (a.title.to_lowercase(), &a.id).cmp(&(b.title.to_lowercase(), &b.id)));
+        dirs.push((rel_dir(f, &folders, &root.id), full));
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    for (dir, full) in dirs {
+        let titles: Vec<String> = full.iter().map(|n| n.title.clone()).collect();
+        let names = export::md_filenames(&titles);
+        for (note, name) in full.iter().zip(names) {
+            files.push((
+                dir.join(name),
+                export::note_markdown(&note.title, &note.body_md),
+            ));
+        }
+    }
+    if files.is_empty() {
+        return Err("There are no notes in this folder to export".to_string());
+    }
+    let dest = std::path::PathBuf::from(dest_dir);
+    let paths: Vec<String> = files
+        .iter()
+        .map(|(p, _)| dest.join(p).to_string_lossy().into_owned())
+        .collect();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        for (rel, content) in files {
+            let path = dest.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, content).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("export task panicked: {e}"))??;
+    Ok(paths)
+}
+
 #[tauri::command]
 pub async fn export_note_csv(
     app: AppHandle,

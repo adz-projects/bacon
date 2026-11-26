@@ -104,6 +104,25 @@ export default function ExportNoteDialog({
     }
   };
 
+  const writeMarkdown = async () => {
+    const dest = await save({
+      defaultPath: `${note.title || 'note'}.md`,
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (!dest) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await ipc.exportNoteMd(note.id, dest);
+      useToastStore.getState().show(`Exported to ${dest}`);
+      onClose();
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const writeCsv = async () => {
     const dir = await open({ directory: true, multiple: false });
     if (!dir || typeof dir !== 'string') return;
@@ -131,6 +150,9 @@ export default function ExportNoteDialog({
           <div className="form-actions" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <button className="primary-btn" onClick={() => void startWord()} disabled={busy}>
               Word (.docx)
+            </button>
+            <button className="ghost-btn" onClick={() => void writeMarkdown()} disabled={busy}>
+              Markdown (.md)
             </button>
             <button className="ghost-btn" onClick={() => void writeCsv()} disabled={busy}>
               Tables as CSV (one file per table)

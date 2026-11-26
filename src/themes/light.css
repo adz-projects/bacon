@@ -28,4 +28,9 @@
   --warn-bg: rgba(122, 85, 16, 0.1);
   --danger-text: #9a3a2c;
   --danger-bg: rgba(154, 58, 44, 0.09);
+  /* The serif face ranks its smallest headings by italic and small caps. */
+  --heading4-style: italic;
+  --heading4-weight: 500;
+  --heading5-caps: all-small-caps;
+  --heading5-spacing: 0.08em;
 }

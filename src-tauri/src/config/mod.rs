@@ -90,6 +90,10 @@ pub struct Config {
     pub vault_autolock_minutes: u32,
     /// `dark` | `light` | `system`.
     pub theme: String,
+    /// The palette and page face: `classic` (serif, warm) | `modern`
+    /// (Open Sans, cool). Both come in dark and light.
+    #[serde(default = "default_theme_style")]
+    pub theme_style: String,
     /// Ask-everything shortcut, rebindable (spec: default Ctrl+K).
     pub ask_shortcut: String,
     /// Keyboard shortcuts the user has changed, action id → `Ctrl+Shift+X`
@@ -149,6 +153,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_theme_style() -> String {
+    "classic".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -159,6 +167,7 @@ impl Default for Config {
             provider_timeout_secs: DEFAULT_PROVIDER_TIMEOUT_SECS,
             vault_autolock_minutes: 15,
             theme: "dark".to_string(),
+            theme_style: "classic".to_string(),
             ask_shortcut: "Ctrl+K".to_string(),
             hotkeys: std::collections::BTreeMap::new(),
             ribbon_position: "bottom".to_string(),

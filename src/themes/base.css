@@ -792,15 +792,17 @@ button.tree-toggle:hover {
 
 .cm-heading4 {
   font-size: 1.1em;
-  font-style: italic;
+  font-style: var(--heading4-style);
+  font-weight: var(--heading4-weight);
 }
 
-/* The two smallest are run-in labels: letterspaced small capitals. */
+/* The two smallest are run-in labels: letterspaced small capitals in the
+   serif face, weight-ranked in the sans one (the tokens decide). */
 .cm-heading5,
 .cm-heading6 {
   font-weight: 600;
-  font-variant-caps: all-small-caps;
-  letter-spacing: 0.08em;
+  font-variant-caps: var(--heading5-caps);
+  letter-spacing: var(--heading5-spacing);
 }
 
 .cm-heading5 {

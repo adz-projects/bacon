@@ -23,6 +23,21 @@ export default function AppearancePanel() {
         </span>
       </div>
       <div className="field">
+        <label htmlFor="theme-style-select">Style</label>
+        <select
+          id="theme-style-select"
+          value={draft.theme_style}
+          onChange={(e) => set('theme_style', e.target.value)}
+        >
+          <option value="classic">Classic (serif, warm)</option>
+          <option value="modern">Modern (Open Sans, cool)</option>
+        </select>
+        <span className="hint">
+          The page face and palette. Both styles come in dark and light; controls and chats keep
+          their own faces.
+        </span>
+      </div>
+      <div className="field">
         <label htmlFor="ribbon-position">Formatting ribbon</label>
         <select
           id="ribbon-position"

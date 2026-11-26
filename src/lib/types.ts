@@ -18,6 +18,8 @@ export interface Config {
   /** Minutes of vault inactivity before it locks itself (0 = only when asked). */
   vault_autolock_minutes: number;
   theme: string;
+  /** The palette and page face: `classic` (serif, warm) | `modern` (Open Sans, cool). */
+  theme_style: string;
   ask_shortcut: string;
   hotkeys: Record<string, string>;
   ribbon_position: string;

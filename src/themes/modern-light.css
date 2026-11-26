@@ -1,0 +1,36 @@
+/* The modern reading room by day: cool paper and ink, steel blue for what
+   can be acted on, ochre for what has been marked. The page face is Open
+   Sans; controls stay Montserrat. */
+:root {
+  --font-family: 'Montserrat', system-ui, sans-serif;
+  --font-chat: 'Open Sans Variable', 'Open Sans', 'Segoe UI', Roboto, sans-serif;
+  --font-serif: 'Open Sans Variable', 'Open Sans', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --bg: #f5f7fa;
+  --surface: #eceff3;
+  --surface-2: #e2e6ec;
+  --text: #1c2128;
+  --text-muted: #545e6b;
+  --accent: #2f5d8a;
+  --accent-fill: #2f5d8a;
+  --accent-text: #f5f7fa;
+  --highlight: #a8842f;
+  --border: #d5dae2;
+  --radius: 4px;
+  --radius-chip: 3px;
+  --radius-bar: 9px;
+  --selection: #d8e2ee;
+  --overlay-opacity: rgba(28, 33, 40, 0.32);
+  --overlay-shadow: 0 1px 2px rgba(28, 33, 40, 0.08), 0 10px 28px rgba(28, 33, 40, 0.13);
+  --ok: #2f6b45;
+  --ok-bg: rgba(47, 107, 69, 0.1);
+  --warn-text: #7a5510;
+  --warn-bg: rgba(122, 85, 16, 0.1);
+  --danger-text: #9a3a2c;
+  --danger-bg: rgba(154, 58, 44, 0.09);
+  /* Headings rank by weight in the sans face, not italic and small caps. */
+  --heading4-style: normal;
+  --heading4-weight: 600;
+  --heading5-caps: normal;
+  --heading5-spacing: 0.02em;
+}

@@ -22,6 +22,7 @@ import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/lin
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
 import type { HotkeyId } from '@/lib/hotkeys';
 import { toCodeMirrorKey } from '@/lib/shortcut';
+import { useConfigStore } from '@/stores/configStore';
 
 export interface MarkState {
   bold: boolean;
@@ -243,6 +244,62 @@ export function smartDash(
   return null;
 }
 
+/** Curly quotes and ellipses, as a word processor makes them while you type:
+     `...` becomes `…` (the third `.` completes it), straight quotes become
+     curly, and an apostrophe in a contraction is a closing quote. `before` is
+     the line up to the cursor, `typed` the character being typed. Returns how
+     many characters before the cursor to replace, and with what; null when
+     nothing changes. Escaped characters stay as typed. */
+export function smartTypography(
+  before: string,
+  typed: string,
+  opts: { quotes: boolean; ellipses: boolean }
+): { back: number; withTyped: boolean; text: string } | null {
+  if (
+    opts.ellipses &&
+    typed === '.' &&
+    before.endsWith('..') &&
+    !before.endsWith('\\.') &&
+    !before.endsWith('\\..')
+  ) {
+    // The two dots before the cursor and the one typed all go.
+    return { back: 2, withTyped: true, text: '…' };
+  }
+  if (!opts.quotes) return null;
+  // A digit typed right after an opening single quote is a decade (`'90s`):
+  // the quote is an apostrophe, not an opening quotation mark.
+  if (/^\d$/.test(typed) && before.endsWith('‘')) {
+    return { back: 1, withTyped: false, text: '’' };
+  }
+  if (typed !== '"' && typed !== "'") return null;
+  if (before.endsWith('\\')) return null;
+  // Opening after nothing, whitespace, an opening bracket or a dash;
+  // closing everywhere else (so `don't` gets an apostrophe).
+  const prev = before.slice(-1);
+  const opening =
+    prev === '' ||
+    /\s/.test(prev) ||
+    '([{'.includes(prev) ||
+    prev === '“' ||
+    prev === '‘' ||
+    prev === '—' ||
+    prev === '–' ||
+    prev === '-';
+  if (typed === '"') {
+    return { back: 0, withTyped: true, text: opening ? '“' : '”' };
+  }
+  return { back: 0, withTyped: true, text: opening ? '‘' : '’' };
+}
+
+/** A GFM table delimiter row (`| --- | :--: |`): only pipes, dashes, colons
+     and spaces. Typography converts in table cells (prose), not here. The
+     punctuation being typed is stripped first, so a row stays a delimiter
+     even once a stray dot or quote has landed in it. */
+function isDelimiterRow(lineText: string): boolean {
+  const stripped = lineText.replace(/[."'“”‘’…]/g, '');
+  return /^[\s|:-]+$/.test(stripped) && stripped.includes('|') && stripped.includes('-');
+}
+
 /** Characters markdown lets a backslash escape. */
 const ESCAPABLE = /[!-/:-@[-`{-~]/;
 
@@ -346,7 +403,10 @@ export const wordProcessorTyping: Extension = [
         return true;
       }
     }
-    const smart = smartDash(before, text);
+    // The while-you-type typography toggles (Settings → Appearance); unset
+    // config means the defaults, all on.
+    const cfg = useConfigStore.getState().config;
+    const smart = cfg?.smart_dashes === false ? null : smartDash(before, text);
     if (smart && !/^\s*\|/.test(line.text) && isPlainText(state, from)) {
       // As typed first, then the dash as its own undo step: Ctrl+Z right
       // after it gives back exactly what was typed.
@@ -361,6 +421,30 @@ export const wordProcessorTyping: Extension = [
         changes: { from: at, to: end, insert: smart.dash },
         selection: EditorSelection.cursor(
           at + smart.dash.length + (smart.withTyped ? 0 : text.length)
+        ),
+        userEvent: 'input.autoformat',
+        annotations: isolateHistory.of('full'),
+      });
+      return true;
+    }
+    const typo = smartTypography(before, text, {
+      quotes: cfg?.smart_quotes !== false,
+      ellipses: cfg?.smart_ellipses !== false,
+    });
+    if (typo && !isDelimiterRow(line.text) && isPlainText(state, from)) {
+      // Same two steps as the dashes: typed first, conversion its own undo
+      // step, so Ctrl+Z gives back exactly what was typed.
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+        userEvent: 'input.type',
+      });
+      const at = from - typo.back;
+      const end = typo.withTyped ? from + text.length : from;
+      view.dispatch({
+        changes: { from: at, to: end, insert: typo.text },
+        selection: EditorSelection.cursor(
+          at + typo.text.length + (typo.withTyped ? 0 : text.length)
         ),
         userEvent: 'input.autoformat',
         annotations: isolateHistory.of('full'),

@@ -36,6 +36,11 @@ export interface Config {
   grant_mentioned_paths: boolean;
   /** Tag marking notes to include as author context in Partner, Critique, and Comments. */
   author_context_tag: string;
+  /** While-you-type typography (Appearance), each on by default. The dash
+      toggle governs only the conversions, not the markdown-correctness escapes. */
+  smart_quotes: boolean;
+  smart_ellipses: boolean;
+  smart_dashes: boolean;
   filing: FilingConfig;
 }
 

@@ -23,7 +23,10 @@ import {
   wordProcessorTyping,
   lineBreakPoint,
   smartDash,
+  smartTypography,
 } from './formatting';
+import { useConfigStore } from '@/stores/configStore';
+import type { Config } from '@/lib/types';
 
 /** A real editor over `doc` with the selection `[from, to]`, parsed as the app parses it. */
 function makeView(doc: string, from: number, to = from) {
@@ -468,6 +471,134 @@ describe('smart dashes', () => {
     type(code, '-');
     expect(code.state.doc.toString()).toBe('use `a--` here');
     code.destroy();
+  });
+});
+
+describe('smart quotes and ellipses', () => {
+  const on = { quotes: true, ellipses: true };
+
+  it('the third dot completes an ellipsis', () => {
+    expect(smartTypography('wait..', '.', on)).toEqual({ back: 2, withTyped: true, text: '…' });
+    expect(smartTypography('wait.', '.', on)).toBeNull();
+    expect(smartTypography('..', '.', on)).toEqual({ back: 2, withTyped: true, text: '…' });
+    // Escaped dots stay as typed.
+    expect(smartTypography('wait\\..', '.', on)).toBeNull();
+    expect(smartTypography('wait\\.\\.', '.', on)).toBeNull();
+    expect(smartTypography('wait..', '.', { quotes: true, ellipses: false })).toBeNull();
+  });
+
+  it('quotes open after space, brackets and dashes, close elsewhere', () => {
+    expect(smartTypography('', '"', on)?.text).toBe('“');
+    expect(smartTypography('say ', '"', on)?.text).toBe('“');
+    expect(smartTypography('say', '"', on)?.text).toBe('”');
+    expect(smartTypography('(', "'", on)?.text).toBe('‘');
+    expect(smartTypography('don', "'", on)?.text).toBe('’');
+    expect(smartTypography('word—', '"', on)?.text).toBe('“');
+    expect(smartTypography('“', "'", on)?.text).toBe('‘');
+    // Escaped quotes stay straight; the toggle turns it all off.
+    expect(smartTypography('\\', '"', on)).toBeNull();
+    expect(smartTypography('say ', '"', { quotes: false, ellipses: true })).toBeNull();
+  });
+
+  it('a digit after an opening single quote makes it an apostrophe (decades)', () => {
+    expect(smartTypography('‘', '9', on)).toEqual({ back: 1, withTyped: false, text: '’' });
+    expect(smartTypography('‘', 'x', on)).toBeNull();
+  });
+
+  it('typing ... gives an ellipsis, and Ctrl+Z gives the dots back', () => {
+    const view = makeView('wait', 4);
+    type(view, '.');
+    type(view, '.');
+    type(view, '.');
+    expect(view.state.doc.toString()).toBe('wait…');
+    expect(view.state.selection.main.head).toBe(5);
+    undo(view);
+    expect(view.state.doc.toString()).toBe('wait...');
+    view.destroy();
+  });
+
+  it('quotes curl as they are typed, each its own undo step', () => {
+    const view = makeView('', 0);
+    type(view, '"');
+    type(view, 'H');
+    type(view, 'i');
+    type(view, '"');
+    expect(view.state.doc.toString()).toBe('“Hi”');
+    undo(view);
+    expect(view.state.doc.toString()).toBe('“Hi"');
+    view.destroy();
+  });
+
+  it('contractions and decades get apostrophes', () => {
+    const view = makeView('don', 3);
+    type(view, "'");
+    type(view, 't');
+    expect(view.state.doc.toString()).toBe('don’t');
+    const decade = makeView('', 0);
+    type(decade, "'");
+    type(decade, '9');
+    type(decade, '0');
+    type(decade, 's');
+    expect(decade.state.doc.toString()).toBe('’90s');
+    view.destroy();
+    decade.destroy();
+  });
+
+  it('code, links and escaped quotes stay literal', () => {
+    const code = makeView('use `..` here', 7);
+    type(code, '.');
+    expect(code.state.doc.toString()).toBe('use `...` here');
+    const block = makeView('```\n..\n```', 6);
+    type(block, '.');
+    expect(block.state.doc.toString()).toBe('```\n...\n```');
+    const link = makeView('[a "b"](https://x.y)', 4);
+    type(link, '"');
+    expect(link.state.doc.toString()).toBe('[a ""b"](https://x.y)');
+    const escaped = makeView('say \\', 5);
+    type(escaped, '"');
+    expect(escaped.state.doc.toString()).toBe('say \\"');
+    code.destroy();
+    block.destroy();
+    link.destroy();
+    escaped.destroy();
+  });
+
+  it('table cells convert, delimiter rows do not', () => {
+    const cell = makeView('| say |', 6);
+    type(cell, '"');
+    expect(cell.state.doc.toString()).toBe('| say “|');
+    const delim = makeView('| --- |', 6);
+    type(delim, '.');
+    type(delim, '.');
+    type(delim, '.');
+    expect(delim.state.doc.toString()).toBe('| --- ...|');
+    cell.destroy();
+    delim.destroy();
+  });
+
+  it('the Appearance toggles turn each conversion off', () => {
+    useConfigStore.setState({
+      config: {
+        smart_quotes: false,
+        smart_ellipses: false,
+        smart_dashes: false,
+      } as unknown as Config,
+    });
+    try {
+      const view = makeView('wait.. say', 6);
+      type(view, '.');
+      type(view, ' ');
+      type(view, '"');
+      expect(view.state.doc.toString()).toBe('wait... " say');
+      const dash = makeView('word', 4);
+      type(dash, '-');
+      type(dash, '-');
+      expect(dash.state.doc.toString()).toBe('word--');
+      view.destroy();
+      dash.destroy();
+    } finally {
+      useConfigStore.setState({ config: null });
+    }
   });
 });
 

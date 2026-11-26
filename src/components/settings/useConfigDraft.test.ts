@@ -29,6 +29,9 @@ const base: Config = {
   partner_mcp_servers: [],
   grant_mentioned_paths: true,
   author_context_tag: 'author-context',
+  smart_quotes: true,
+  smart_ellipses: true,
+  smart_dashes: true,
   filing: { confidence_threshold: 0.7, max_new_tags: 3 },
 };
 

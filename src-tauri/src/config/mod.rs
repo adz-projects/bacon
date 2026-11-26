@@ -133,7 +133,20 @@ pub struct Config {
     /// Tag marking notes to include as author context in Partner, Critique, and
     /// Comments (Settings → AI models). Empty = off.
     pub author_context_tag: String,
+    /// While-you-type typography (Settings → Appearance), each on by default.
+    /// The dash toggle governs only the `--` → em / digit-`-`-digit → en
+    /// conversions; the escapes that keep markdown correct stay on regardless.
+    #[serde(default = "default_true")]
+    pub smart_quotes: bool,
+    #[serde(default = "default_true")]
+    pub smart_ellipses: bool,
+    #[serde(default = "default_true")]
+    pub smart_dashes: bool,
     pub filing: FilingConfig,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -163,6 +176,9 @@ impl Default for Config {
             partner_mcp_servers: Vec::new(),
             grant_mentioned_paths: true,
             author_context_tag: "author-context".to_string(),
+            smart_quotes: true,
+            smart_ellipses: true,
+            smart_dashes: true,
             filing: FilingConfig::default(),
         }
     }

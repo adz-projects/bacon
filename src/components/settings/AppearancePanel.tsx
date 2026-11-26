@@ -37,6 +37,36 @@ export default function AppearancePanel() {
           to the top of the page, like a word processor's ribbon.
         </span>
       </div>
+      <h3>While you type</h3>
+      <label className="field-row" style={{ fontSize: '0.9rem' }}>
+        <input
+          type="checkbox"
+          checked={draft.smart_quotes}
+          onChange={(e) => set('smart_quotes', e.target.checked)}
+        />
+        Curly quotes (“ ” ‘ ’)
+      </label>
+      <label className="field-row" style={{ fontSize: '0.9rem' }}>
+        <input
+          type="checkbox"
+          checked={draft.smart_ellipses}
+          onChange={(e) => set('smart_ellipses', e.target.checked)}
+        />
+        Ellipses (... becomes …)
+      </label>
+      <label className="field-row" style={{ fontSize: '0.9rem' }}>
+        <input
+          type="checkbox"
+          checked={draft.smart_dashes}
+          onChange={(e) => set('smart_dashes', e.target.checked)}
+        />
+        Em and en dashes (-- becomes —, 1-2 becomes 1–2)
+      </label>
+      <p className="hint">
+        Conversions happen as you type, never in code, links or web addresses, and each one is its
+        own undo step. Turning dashes off keeps the escapes that stop a lone -- from underlining the
+        line above.
+      </p>
       {error && <p className="form-error">{error}</p>}
       <button className="primary-btn" onClick={() => void save()} disabled={saving}>
         {saving ? 'Saving…' : 'Save'}

@@ -102,26 +102,24 @@ export default function AppearancePanel() {
           to the top of the page, like a word processor's ribbon.
         </span>
       </div>
-      {!isAndroid() && (
-        <div className="field">
-          <label htmlFor="zoom-select">Page zoom</label>
-          <select
-            id="zoom-select"
-            value={draft.zoom}
-            onChange={(e) => set('zoom', Number(e.target.value))}
-          >
-            {zoomOptions.map((z) => (
-              <option key={z} value={z}>
-                {Math.round(z * 100)}%
-              </option>
-            ))}
-          </select>
-          <span className="hint">
-            Scales the whole page — text and controls together — without changing the line length.
-            Ctrl+= zooms in, Ctrl+- out, Ctrl+0 resets.
-          </span>
-        </div>
-      )}
+      <div className="field">
+        <label htmlFor="zoom-select">Note zoom</label>
+        <select
+          id="zoom-select"
+          value={draft.zoom}
+          onChange={(e) => set('zoom', Number(e.target.value))}
+        >
+          {zoomOptions.map((z) => (
+            <option key={z} value={z}>
+              {Math.round(z * 100)}%
+            </option>
+          ))}
+        </select>
+        <span className="hint">
+          Makes the text of the open note larger or smaller; the rest of the window stays as it is.
+          Ctrl+= zooms in, Ctrl+- out, Ctrl+0 resets.
+        </span>
+      </div>
       <h3>While you type</h3>
       <label className="field-row" style={{ fontSize: '0.9rem' }}>
         <input

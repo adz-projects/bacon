@@ -29,6 +29,14 @@ pub struct TurnOutcome {
     /// The provider refused the reasoning-effort setting (engine
     /// `error_type: "effort_rejected"`); the turn can be resent without it.
     pub effort_rejected: bool,
+    /// The user pressed Stop (`crate::turns`): whatever text came back is
+    /// kept, nothing else is done with the turn — no fallback, no reminder,
+    /// no queue, no write.
+    pub stopped: bool,
+    /// The engine compacted the session's history during this turn, so
+    /// material sent in earlier turns may now be summarised
+    /// (`crate::note_context` sends the whole note again next time).
+    pub compacted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -234,6 +242,7 @@ fn handle_event(event: &SSEEvent, outcome: &mut TurnOutcome, on_delta: &mut impl
                 on_delta(content);
             }
         }
+        SSEEventType::Compaction => outcome.compacted = true,
         SSEEventType::Error | SSEEventType::ProviderError => {
             let message = event
                 .error_message

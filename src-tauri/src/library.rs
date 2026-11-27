@@ -83,7 +83,8 @@ document a passage belongs to.
 
 WHAT YOU ARE GIVEN EACH TIME
 1. LIBRARY MAP: a complete listing of the folders and, under each, every note and source (title, \
-tags, size, dates). Use it to answer \"what do I have\", \"what is in folder X\" and \"where is Y\" \
+tags, size, dates). When it says it is unchanged, or gives changes, it is the map from your \
+previous turn in this conversation (with those changes). Use it to answer \"what do I have\", \"what is in folder X\" and \"where is Y\" \
 questions, and to see which document is likely to hold the answer. It lists documents, not their \
 contents.
 2. PASSAGES: the excerpts Bacon retrieved as the best matches for this question, each starting \
@@ -91,9 +92,10 @@ with its id in the form [chunk:ID]. These are the only document contents you can
 in the map whose text is not among the passages has NOT been read by you for this question.
 3. The user's message, last, inside <user_message> tags.
 
-You cannot browse files, run tools or search further. If the answer is probably in a document the \
-map shows but no passage from it was supplied, say which document and suggest asking about it by \
-name (a question that names a document pulls it in).
+You cannot browse files, run tools or search further yourself. If the answer is probably in a \
+document the map shows but no passage from it was supplied, ask Bacon to read it as READING MORE \
+below describes when that section is there; otherwise say which document and suggest asking about \
+it by name (a question that names a document pulls it in).
 
 CITING
 - After every claim taken from a passage, cite it with its id exactly as given: [chunk:ID]. Put the \
@@ -370,6 +372,9 @@ pub async fn retrieve(
 /// - extra passages from any folder the question names (when not already
 ///   scoped to one).
 ///
+/// - the opening passages of `focus`: documents the user has put in front of
+///   the conversation (the note open beside Ask), before anything else.
+///
 /// Named documents come first, then folder matches, then the general ranking;
 /// duplicates are dropped and the result is capped by size.
 pub async fn retrieve_context(
@@ -378,6 +383,7 @@ pub async fn retrieve_context(
     question: &str,
     previous_question: Option<&str>,
     scope: Option<&[String]>,
+    focus: &[String],
 ) -> Result<Vec<search::SearchHit>, String> {
     let query = match previous_question {
         Some(prev) if !prev.trim().is_empty() => format!("{prev} {question}"),
@@ -389,6 +395,10 @@ pub async fn retrieve_context(
     // `@` mentions first, and whole (within the budget): the user pointed at
     // them. A previous question's mentions count too, for follow-ups.
     let mut mentioned: Vec<search::SearchHit> = Vec::new();
+    // Chunks of a vault note never come back (`chunks_of_item`'s backstop).
+    for id in focus {
+        mentioned.extend(search::chunks_of_item(pool, id, MENTIONED_DOC_CHUNKS).await?);
+    }
     for id in mentioned_documents(pool, &query.to_lowercase()).await? {
         mentioned.extend(search::chunks_of_item(pool, &id, MENTIONED_DOC_CHUNKS).await?);
     }

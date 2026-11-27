@@ -465,6 +465,13 @@ pub async fn send_turn_choosing_with_status(
             let emit_start = first_attempt.swap(false, AtomicOrdering::SeqCst);
             let c = c.clone();
             async move {
+                // Stopped before this model was even asked: nothing to send.
+                if crate::turns::session_stopped(session_id) {
+                    return Ok(Step::Done(TurnOutcome {
+                        stopped: true,
+                        ..Default::default()
+                    }));
+                }
                 // Only a model with another behind it is hurried along.
                 let limit = (!is_last).then_some(timeout);
                 let mut forward = |delta: &str| {
@@ -487,6 +494,13 @@ pub async fn send_turn_choosing_with_status(
                     &mut forward_status,
                 )
                 .await?;
+                if crate::turns::session_stopped(session_id) {
+                    // The user stopped it: keep what came, try nothing else.
+                    outcome.stopped = true;
+                    outcome.error = None;
+                    outcome.failover = false;
+                    return Ok(Step::Done(outcome));
+                }
                 if outcome.effort_rejected && !effort_rejected(&c.id) {
                     // The model takes no effort setting: ask again at its default.
                     tracing::info!("{} refused the reasoning effort; using its default", c.name);

@@ -332,6 +332,8 @@ export interface CommentThread {
   finding: string | null;
   /** A personal margin note saved without asking the model. */
   user_note: string | null;
+  /** Set on the threads of one partner Revise (each a change to review). */
+  revision_id: string | null;
 }
 
 export interface Suggestion {
@@ -360,6 +362,8 @@ export interface SourceNote {
 
 export interface ThreadView extends CommentThread {
   suggestions: Suggestion[];
+  /** Comments waiting for a model to be reachable (offline). */
+  waiting: number;
 }
 
 export interface HistoryMessage {
@@ -379,8 +383,36 @@ export interface Conversation {
 
 export interface AskContext {
   engine_up: boolean;
+  /** The Ask model and its provider, "model (provider)". */
   provider_name: string | null;
+  /** The Ask model's own name. */
+  model_name: string | null;
+  /** The comments model's name. */
+  comments_model: string | null;
   embedding_available: boolean;
+  /** Questions to start with, drawn from the library. */
+  starters: string[];
+}
+
+/** What the user has in front of them while asking. */
+export interface AskFocus {
+  note_id: string | null;
+  selection: string | null;
+}
+
+/** Which chat surface a Stop is for. */
+export type TurnKind = 'ask' | 'comment' | 'partner';
+
+/** A partner Revise whose changes wait for review in the note. */
+export interface PendingRevision {
+  id: string;
+  pending: number;
+}
+
+export interface AcceptedRevision {
+  note: Note;
+  applied: number;
+  skipped: number;
 }
 
 /** A note or source the chat composers' `@` list offers. */
@@ -414,6 +446,8 @@ export interface AskDone {
   error: string | null;
   citations: Citation[];
   changes: AppliedChanges | null;
+  /** The user pressed Stop. */
+  stopped?: boolean;
 }
 
 export interface CommentDone {
@@ -444,6 +478,8 @@ export interface PartnerSettings {
   critique_brief: boolean;
   /** Passages the last critique marked under "What's strong (protect these)". */
   protected_spans: ProtectedSpan[];
+  /** A Revise whose changes wait for review in the note. */
+  pending_revision: PendingRevision | null;
 }
 
 /** What a critique run marked in the note. */
@@ -473,6 +509,10 @@ export interface PartnerDone {
   had_prior_text: boolean;
   /** Titles of critique-protected passages altered by this Write/Revise. */
   protected_touched?: string[];
+  /** The user pressed Stop. */
+  stopped?: boolean;
+  /** Set when a Revise marked its changes in the note for review. */
+  revision?: PendingRevision | null;
 }
 
 /** A comment's live position as the editor sees it (UTF-8 byte offsets). */

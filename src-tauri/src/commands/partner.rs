@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::bigtiny::{chat, failover};
 use crate::db::{comments, notes, partners, versions};
 use crate::library::{self, Citation};
+use crate::note_context::Sent;
 use crate::progress::StatusPhase;
 
 use super::pool;
@@ -53,7 +54,9 @@ what replaces it
 Keep each SEARCH to the sentence or paragraph that changes, but long enough to occur only once in \
 the note. To delete, leave the replacement empty; to add, SEARCH the passage the addition follows \
 and repeat it with the addition after it. Everything you do not SEARCH stays exactly as it is. \
-Only if the user asked to rewrite most of the note, return the complete note in a single block \
+Each change is shown to the user in the note as its own suggestion to accept or reject, so make \
+every SEARCH stand on its own: never SEARCH text another of your edits produces, and never let \
+two edits touch the same passage. Only if the user asked to rewrite most of the note, return the complete note in a single block \
 labelled `draft` instead. No [chunk:] markers inside either block. Do not fix, polish or \
 restructure anything unrequested; list such observations outside the block instead.";
 
@@ -106,7 +109,7 @@ impl Turn {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PartnerReply {
     pub text: String,
     pub error: Option<String>,
@@ -123,20 +126,26 @@ pub struct PartnerReply {
     pub had_prior_text: bool,
     /// Titles of critique-protected passages altered by this Write/Revise.
     pub protected_touched: Vec<String>,
+    /// The user pressed Stop: the text that came is kept, nothing was done
+    /// with it (no write, no marking, no reminder).
+    pub stopped: bool,
+    /// Some when a Revise marked its changes as suggestions for review.
+    pub revision: Option<comments::PendingRevision>,
 }
 
 impl PartnerReply {
     fn failed(error: String) -> Self {
         PartnerReply {
-            text: String::new(),
             error: Some(error),
-            citations: Vec::new(),
-            note: None,
-            new_note: None,
-            critique: None,
-            version_id: None,
-            had_prior_text: false,
-            protected_touched: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    fn stopped(text: String) -> Self {
+        PartnerReply {
+            text,
+            stopped: true,
+            ..Default::default()
         }
     }
 }
@@ -203,6 +212,7 @@ pub async fn send_partner(
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
     crate::bigtiny::client::ensure_client(&app)?;
+    crate::turns::begin(&crate::turns::partner_key(&note_id), None);
     emit_partner_status(&app, &note_id, "Reading note…", StatusPhase::Prep);
     tauri::async_runtime::spawn(async move {
         run_partner_turn(&app, &note_id, &message, Turn::Chat, selection).await;
@@ -237,6 +247,7 @@ pub async fn write_with_partner(
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| default_message(turn).to_string());
+    crate::turns::begin(&crate::turns::partner_key(&note_id), None);
     emit_partner_status(&app, &note_id, "Reading note…", StatusPhase::Prep);
     tauri::async_runtime::spawn(async move {
         run_partner_turn(&app, &note_id, &message, turn, selection).await;
@@ -288,6 +299,7 @@ pub async fn critique_with_partner(
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| default_message(turn).to_string());
+    crate::turns::begin(&crate::turns::partner_key(&note_id), None);
     emit_partner_status(&app, &note_id, "Reading note…", StatusPhase::Prep);
     tauri::async_runtime::spawn(async move {
         run_partner_turn(&app, &note_id, &message, turn, None).await;
@@ -340,6 +352,8 @@ pub struct PartnerSettings {
     pub critique_brief: bool,
     /// Passages the last critique marked under "What's strong (protect these)".
     pub protected_spans: Vec<partners::ProtectedSpan>,
+    /// A Revise whose changes wait for review in the note.
+    pub pending_revision: Option<comments::PendingRevision>,
 }
 
 #[tauri::command]
@@ -354,6 +368,7 @@ pub async fn partner_settings(app: AppHandle, note_id: String) -> Result<Partner
         critique_brief: partner.as_ref().is_some_and(|p| p.critique_brief),
         effort: partner.and_then(|p| p.effort),
         protected_spans,
+        pending_revision: comments::pending_revision(&pool, &note_id).await?,
     })
 }
 
@@ -406,9 +421,17 @@ async fn run_partner_turn(
     turn: Turn,
     selection: Option<SelectionInput>,
 ) {
+    let key = crate::turns::partner_key(note_id);
     let reply = partner_turn(app, note_id, message, turn, selection)
         .await
-        .unwrap_or_else(PartnerReply::failed);
+        .unwrap_or_else(|e| {
+            if crate::turns::stopped(&key) {
+                PartnerReply::stopped(String::new())
+            } else {
+                PartnerReply::failed(e)
+            }
+        });
+    crate::turns::finish(&key);
     emit_done(app, note_id, &reply);
 }
 
@@ -422,7 +445,8 @@ async fn open_threads_context(
     };
     let open: Vec<_> = threads
         .into_iter()
-        .filter(|t| t.status == "open")
+        // A Revise's own proposals are not the user's comments.
+        .filter(|t| t.status == "open" && t.revision_id.is_none())
         .take(12)
         .collect();
     if open.is_empty() {
@@ -503,6 +527,7 @@ async fn partner_turn(
             id
         }
     };
+    crate::turns::attach(&crate::turns::partner_key(note_id), &session_id);
 
     // The library first, as for comments: the note itself goes in whole, so
     // its own passages are left out. A retrieval failure degrades to a
@@ -535,7 +560,7 @@ async fn partner_turn(
             None => sel_cue,
         });
     }
-    let mut hits = library::retrieve_context(app, &pool, &query, follow_up.as_deref(), None)
+    let mut hits = library::retrieve_context(app, &pool, &query, follow_up.as_deref(), None, &[])
         .await
         .unwrap_or_default();
     hits.retain(|h| h.note_id.as_deref() != Some(note.id.as_str()));
@@ -583,12 +608,25 @@ async fn partner_turn(
         _ => (note.body_md.clone(), None),
     };
 
+    // A chat turn sends the note whole only when it has to (note_context);
+    // a write or a critique always reads it whole.
+    let note_sent_text = if critiquing {
+        note.body_md.clone()
+    } else {
+        note_for_prompt.clone()
+    };
+    let sent = if turn == Turn::Chat {
+        crate::note_context::plan(&session_id, crate::note_context::NOTE, &note_sent_text)
+    } else {
+        Sent::Full
+    };
     let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
     let prompt = crate::grants::annotate(
         match turn {
             Turn::Chat => partner_prompt_with(
                 &note.title,
                 &note_for_prompt,
+                &sent,
                 selected_quote,
                 &context,
                 author_ctx.as_deref(),
@@ -659,7 +697,19 @@ async fn partner_turn(
             emit_partner_status(&app_status, &nid_status, update.status, update.phase);
         },
     )
-    .await?;
+    .await
+    .inspect_err(|_| crate::note_context::forget(&session_id))?;
+    crate::note_context::settle(
+        &session_id,
+        crate::note_context::NOTE,
+        &note_sent_text,
+        &sent,
+        !outcome.text.trim().is_empty(),
+        outcome.compacted,
+    );
+    if outcome.stopped {
+        return Ok(PartnerReply::stopped(outcome.text));
+    }
     if outcome.error.is_some() && outcome.text.trim().is_empty() {
         return Err(outcome
             .error
@@ -688,6 +738,9 @@ async fn partner_turn(
         )
         .await;
         if let Ok(retry) = retry {
+            if retry.stopped {
+                return Ok(PartnerReply::stopped(outcome.text));
+            }
             if retry.error.is_none() && write_block(turn, &retry.text).is_some() {
                 outcome.text = format!("{}\n\n{}", outcome.text.trim_end(), retry.text);
             }
@@ -719,9 +772,7 @@ async fn partner_turn(
         note: None,
         new_note: None,
         critique: None,
-        version_id: None,
-        had_prior_text: false,
-        protected_touched: Vec::new(),
+        ..Default::default()
     };
     if turn == Turn::CritiqueBrief && reply.error.is_none() {
         partners::set_critique_brief(&pool, note_id, true).await?;
@@ -777,6 +828,7 @@ async fn partner_turn(
         // Applied to the note as it is now: the user may have typed meanwhile.
         let mut current = notes::get(&pool, note_id).await?.body_md;
         let first_reply = reply.text.clone();
+        let mut retry_reply: Option<String> = None;
         let mut revised = revised_body(&current, &first_reply);
         if let Err(Revision::Unplaced(misses)) = &revised {
             // Asked once to send the edits again, with the misses named.
@@ -798,14 +850,48 @@ async fn partner_turn(
             )
             .await
             {
+                if retry.stopped {
+                    return Ok(PartnerReply::stopped(reply.text));
+                }
                 if retry.error.is_none() {
                     reply.text = format!("{}\n\n{}", reply.text.trim_end(), retry.text);
                     current = notes::get(&pool, note_id).await?.body_md;
                     revised = revised_body_after_retry(&current, &first_reply, &retry.text);
+                    retry_reply = Some(retry.text);
                 }
             }
         }
+        // Changes that each stand alone are shown as suggestions to review
+        // (one by one, or all at once); edits that build on each other, and a
+        // whole draft, still go straight in (History keeps the text before).
+        let review = match &revised {
+            Ok(_) => settled_edits(&current, &first_reply, retry_reply.as_deref())
+                .and_then(|edits| crate::revision::place(&current, &edits))
+                .filter(|placed| !placed.is_empty()),
+            Err(_) => None,
+        };
         match revised {
+            Ok(body) if review.is_some() => {
+                emit_partner_status(
+                    app,
+                    note_id,
+                    "Marking the changes in your note…",
+                    StatusPhase::Post,
+                );
+                refuse_in_vault(&pool, note_id).await?;
+                let changes: Vec<comments::RevisionChange> = review
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| comments::RevisionChange {
+                        start: p.start,
+                        end: p.end,
+                        replacement: p.replacement,
+                    })
+                    .collect();
+                reply.revision =
+                    comments::propose_revision(&pool, note_id, &current, &changes).await?;
+                reply.protected_touched = changed_protected_titles(&current, &body, &protected);
+            }
             Ok(body) => {
                 emit_partner_status(
                     app,
@@ -939,6 +1025,32 @@ fn revised_body_after_retry(
     crate::revision::apply(current, &combined).map_err(Revision::Unplaced)
 }
 
+/// The edits a revise reply settled on - after a retry, the ones
+/// `revised_body_after_retry` applies; `None` for a whole draft.
+fn settled_edits(
+    current: &str,
+    first_reply: &str,
+    retry_reply: Option<&str>,
+) -> Option<Vec<crate::revision::Edit>> {
+    let Some(retry) = retry_reply else {
+        return crate::revision::parse(first_reply);
+    };
+    let retry_edits = crate::revision::parse(retry)?;
+    let orig = crate::revision::parse(first_reply).unwrap_or_default();
+    if retry_edits.len() >= orig.len() {
+        return Some(retry_edits);
+    }
+    let mut combined: Vec<crate::revision::Edit> = orig
+        .into_iter()
+        .filter(|e| {
+            !retry_edits.iter().any(|r| r.search == e.search)
+                && crate::revision::apply(current, std::slice::from_ref(e)).is_ok()
+        })
+        .collect();
+    combined.extend(retry_edits);
+    Some(combined)
+}
+
 /// Titles of critique-protected passages that existed in `before` and were
 /// altered or removed in `after`. Flagged to the user (non-blocking, since the
 /// user may have intentionally asked to edit a protected passage).
@@ -1048,6 +1160,8 @@ fn emit_done(app: &AppHandle, note_id: &str, reply: &PartnerReply) {
             "version_id": reply.version_id,
             "had_prior_text": reply.had_prior_text,
             "protected_touched": reply.protected_touched,
+            "stopped": reply.stopped,
+            "revision": reply.revision,
         }),
     );
 }
@@ -1140,8 +1254,9 @@ fn partner_guide() -> String {
          this conversation; when asked, summarize it. Do not write the piece until the user asks.\n\n\
          WRITING ON THE USER'S BEHALF\n\
          - The user has a Write button (Revise once the note has text). Pressing it is how the note \
-         gets written: Write asks for the whole note, Revise for only the changes, and either goes \
-         straight into the note. In ordinary chat, do not write the piece out; discuss and propose. \
+         gets written: Write asks for the whole note, which goes straight into the note; Revise asks \
+         for only the changes, which the user reviews in the note as suggestions to accept or \
+         reject. In ordinary chat, do not write the piece out; discuss and propose. \
          If asked to see a passage, show just that passage.\n\
          - When asked to write, put the whole note in a single fenced code block labelled `draft`, \
          and nothing else inside it - no [chunk:] markers, no labels, no commentary. When asked to \
@@ -1162,13 +1277,24 @@ fn partner_sourcing() -> String {
 
 #[cfg(test)]
 fn partner_prompt(title: &str, body: &str, passages: &str, message: &str) -> String {
-    partner_prompt_with(title, body, None, passages, None, &[], "", message)
+    partner_prompt_with(
+        title,
+        body,
+        &Sent::Full,
+        None,
+        passages,
+        None,
+        &[],
+        "",
+        message,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn partner_prompt_with(
     title: &str,
     body: &str,
+    sent: &Sent,
     selection: Option<&str>,
     passages: &str,
     author_context: Option<&str>,
@@ -1200,9 +1326,10 @@ fn partner_prompt_with(
          {protected_block}\
          {open_comments}\
          <library_passages>\n{passages}</library_passages>\n\n\
-         <note title=\"{title}\">\n{body}\n</note>\n\n\
+         {note}\n\n\
          {selection_block}\
          {message}",
+        note = crate::note_context::note_block(title, body, sent),
         guide = partner_guide(),
         sourcing = partner_sourcing(),
         message = chat::wrap_user_message(message),
@@ -1820,6 +1947,7 @@ mod tests {
         let prompt = partner_prompt_with(
             "T",
             "BODY",
+            &Sent::Full,
             Some("BODY"),
             "PASSAGES",
             Some("Voice: dry"),

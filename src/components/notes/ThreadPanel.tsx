@@ -18,10 +18,11 @@ import {
 } from '@/lib/chatStatus';
 import { ipc, onCommentDelta, onCommentDone, onCommentStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
+import { displayModelName } from '@/lib/models';
 import { extractFindingSlots, hasHumanSlot } from '@/lib/critiqueSlots';
 import { splitCommentEdits, streamingCommentFenceStatus, streamingCommentProse } from '@/lib/draft';
 import { computeInlineDiff } from '@/lib/noteDiff';
-import type { HistoryMessage, ThreadView } from '@/lib/types';
+import type { AskContext, HistoryMessage, ThreadView } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
@@ -30,6 +31,8 @@ import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useContextMenu } from '@/components/shared/ContextMenu';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
+import SendButton from '@/components/shared/SendButton';
+import { useStackStore } from '@/stores/stackStore';
 import { DRAFT_THREAD_ID } from './editor/commentAnchors';
 import PartnerPanel from './PartnerPanel';
 
@@ -156,6 +159,29 @@ export default function ThreadPanel({
   const [showResolved, setShowResolved] = useState(false);
   const currentNote = useNotesStore((s) => s.currentNote);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  // A card's reply box shows only on the card in use, so a busy margin stays
+  // short; Reply on another card makes it the one in use and focuses its box.
+  const composerRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const replyFocus = useRef<string | null>(null);
+  const [context, setContext] = useState<AskContext | null>(null);
+  const stackStatus = useStackStore((s) => s.status);
+  useEffect(() => {
+    let live = true;
+    void ipc
+      .askContext()
+      .then((c) => live && setContext(c))
+      .catch(() => live && setContext(null));
+    return () => {
+      live = false;
+    };
+  }, [stackStatus]);
+  const offline = context !== null && (!context.engine_up || !context.comments_model);
+  useEffect(() => {
+    const id = replyFocus.current;
+    if (!id || id !== activeThreadId) return;
+    replyFocus.current = null;
+    requestAnimationFrame(() => composerRefs.current[id]?.focus());
+  }, [activeThreadId]);
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
 
   const active = threads.filter((t) => t.status !== 'resolved');
@@ -428,6 +454,27 @@ export default function ThreadPanel({
     }
   };
 
+  const stop = (threadId: string) => {
+    void ipc.stopTurn('comment', threadId).catch(() => {});
+  };
+
+  /** Take queued comments back into the reply box (offline). */
+  const takeBack = async (thread: ThreadView) => {
+    try {
+      const text = await ipc.cancelWaitingComments(thread.id);
+      setDrafts((prev) => ({
+        ...prev,
+        [thread.id]: [prev[thread.id]?.trim(), text].filter(Boolean).join('\n\n'),
+      }));
+      replyFocus.current = thread.id;
+      onFocusThread(thread.id);
+      await loadHistories();
+      await onChanged();
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
   const accept = async (
     suggestionId: string,
     customReplacement: string | null,
@@ -655,6 +702,15 @@ export default function ThreadPanel({
                 detached
               </span>
             )}
+            {thread.revision_id && !isResolved && (
+              <span
+                className="badge"
+                style={{ marginLeft: '0.4rem' }}
+                title="A change your writing partner proposed with Revise"
+              >
+                revision
+              </span>
+            )}
           </button>
           <span className="thread-actions">
             {isResolved ? (
@@ -711,6 +767,22 @@ export default function ThreadPanel({
           </div>
         )}
         {(histories[thread.id] ?? []).map((m, i, all) => {
+          if (m.role === 'assistant' && thread.waiting > 0 && i === all.length - 1) {
+            // The offline placeholder: the comment is queued, not lost.
+            return (
+              <div key={i} className="thread-msg assistant thread-queued" role="status">
+                <span>{m.text}</span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => void takeBack(thread)}
+                  title="Take the waiting comment back into the reply box"
+                >
+                  Take back
+                </button>
+              </div>
+            );
+          }
           if (m.role !== 'assistant') {
             return (
               <div key={i} className={`thread-msg ${m.role}`}>
@@ -857,30 +929,56 @@ export default function ThreadPanel({
                 </div>
               );
             })}
-        {thread.status === 'open' && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send(thread.id);
-            }}
-            className="field-row"
-            style={{ marginTop: '0.5rem' }}
-          >
-            <GrowingTextarea
-              maxLines={4}
-              value={drafts[thread.id] ?? ''}
-              onValueChange={(v) => setDrafts((prev) => ({ ...prev, [thread.id]: v }))}
-              onSubmit={() => void send(thread.id)}
-              placeholder={currentNote ? 'Comment… @ brings in a note' : ''}
-              aria-label="Comment on the selected passage"
-              style={{ flex: 1, fontSize: '0.82rem' }}
-              disabled={busy === thread.id}
-            />
-            <button type="submit" className="ghost-btn" disabled={busy === thread.id}>
-              Send
+        {thread.status === 'open' &&
+          (thread.id === activeThreadId ||
+          isThreadBusy ||
+          (drafts[thread.id] ?? '').trim() !== '' ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send(thread.id);
+              }}
+              className="field-row"
+              style={{ marginTop: '0.5rem' }}
+            >
+              <GrowingTextarea
+                ref={(el) => {
+                  composerRefs.current[thread.id] = el;
+                }}
+                maxLines={4}
+                value={drafts[thread.id] ?? ''}
+                onValueChange={(v) => setDrafts((prev) => ({ ...prev, [thread.id]: v }))}
+                onSubmit={() => void send(thread.id)}
+                placeholder={
+                  offline
+                    ? 'Comment… (saved and answered once a model can be reached)'
+                    : currentNote
+                      ? 'Comment… @ brings in a note'
+                      : ''
+                }
+                aria-label="Comment on the selected passage"
+                style={{ flex: 1, fontSize: '0.82rem' }}
+                disabled={isThreadBusy}
+              />
+              <SendButton
+                busy={isThreadBusy}
+                onStop={() => stop(thread.id)}
+                disabled={!(drafts[thread.id] ?? '').trim()}
+                className="ghost-btn"
+              />
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="link-btn thread-reply-link"
+              onClick={() => {
+                replyFocus.current = thread.id;
+                onFocusThread(thread.id);
+              }}
+            >
+              Reply
             </button>
-          </form>
-        )}
+          ))}
       </div>
     );
   };
@@ -933,6 +1031,23 @@ export default function ThreadPanel({
               ✕
             </button>
           </div>
+          {tab === 'comments' && offline && (
+            <p className="hint thread-margin-hint thread-offline" role="status">
+              {context && !context.engine_up
+                ? 'The engine is not running.'
+                : 'No comments model is set (Settings → AI models).'}{' '}
+              Comments you send are saved and answered automatically once a model can be reached.
+              The partner and Ask need a connection.
+            </p>
+          )}
+          {tab === 'comments' && !offline && context?.comments_model && (
+            <p
+              className="hint thread-model"
+              title="Comments, the note and the passages retrieved for them are sent to this model (Settings → AI models)"
+            >
+              Comments answered by {displayModelName(context.comments_model)}
+            </p>
+          )}
           {tab === 'comments' && active.length === 0 && !draftComment && (
             <p className="hint thread-margin-hint">
               Select text in the note and press Comment to start a thread. The commented passage

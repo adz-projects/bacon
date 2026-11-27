@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { ZOOM_MAX, ZOOM_MIN, clampZoom, zoomStep } from './zoom';
+import { ZOOM_MAX, ZOOM_MIN, applyZoom, clampZoom, zoomStep } from './zoom';
 
-describe('page zoom', () => {
+describe('note zoom', () => {
+  it('scales the note text only, through a CSS factor', () => {
+    applyZoom(1.3);
+    expect(document.documentElement.style.getPropertyValue('--note-zoom')).toBe('1.3');
+    applyZoom(9);
+    expect(document.documentElement.style.getPropertyValue('--note-zoom')).toBe(String(ZOOM_MAX));
+    applyZoom(1);
+  });
+
   it('stays in range and never drifts', () => {
     expect(clampZoom(1)).toBe(1);
     expect(clampZoom(0.1)).toBe(ZOOM_MIN);

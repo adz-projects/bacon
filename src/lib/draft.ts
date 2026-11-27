@@ -239,9 +239,10 @@ export function streamingAskFenceStatus(text: string): string | null {
     if (fence) {
       const label = fence.info.trim().toLowerCase();
       const isActions = label === 'bacon-actions';
-      const found = findClosingFence(text, nextOffset, fence.ticks, isActions);
+      const isRead = label === 'bacon-read';
+      const found = findClosingFence(text, nextOffset, fence.ticks, isActions || isRead);
       if (!found) {
-        return isActions ? 'Organizing your library…' : null;
+        return isActions ? 'Organizing your library…' : isRead ? 'Looking for more…' : null;
       }
       offset = found.fenceEnd;
       continue;

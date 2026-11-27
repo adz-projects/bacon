@@ -97,7 +97,13 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
         status: omit(s.status, p.note_id),
         error: { ...s.error, [p.note_id]: p.error },
         doneSeq: { ...s.doneSeq, [p.note_id]: (s.doneSeq[p.note_id] ?? 0) + 1 },
-        lastVersionId: p.note ? { ...s.lastVersionId, [p.note_id]: p.version_id } : s.lastVersionId,
+        // A Revise that left its changes to review wrote nothing: there is no
+        // write to diff or undo.
+        lastVersionId: p.note
+          ? { ...s.lastVersionId, [p.note_id]: p.version_id }
+          : p.revision
+            ? { ...s.lastVersionId, [p.note_id]: null }
+            : s.lastVersionId,
         autoDiff:
           p.note && p.had_prior_text && p.version_id && openNow
             ? {
@@ -124,6 +130,16 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
           useToastStore
             .getState()
             .show('Revision applied. The previous text is in History.', 'info');
+        }
+      } else if (p.revision) {
+        if (!visible || !openNow) {
+          const n = p.revision.pending;
+          useToastStore
+            .getState()
+            .show(
+              `The partner proposed ${n} change${n === 1 ? '' : 's'}; they are marked in the note to accept or reject.`,
+              'info'
+            );
         }
       } else if (p.new_note) {
         // The new note sits beside this one; the lists show it at once.

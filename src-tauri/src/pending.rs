@@ -13,8 +13,9 @@ pub const COMMENT: &str = "comment";
 pub const FILING: &str = "filing";
 
 /// What a queued comment shows in its thread until it is answered.
-pub const WAITING_REPLY: &str =
-    "Your AI provider isn't available right now. This will be answered when it comes back online.";
+pub const WAITING_REPLY: &str = "No model could be reached, so this comment is saved and waiting. \
+It will be answered automatically once one can be reached - you can keep writing, or close the \
+note or Bacon, in the meantime.";
 
 /// A filing that keeps failing (not just offline) is given up after this many
 /// tries; the note is tried again the next time it is closed.
@@ -104,6 +105,24 @@ pub async fn remove(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// How many comments wait on each thread of a note.
+pub async fn waiting_counts(
+    pool: &SqlitePool,
+    note_id: &str,
+) -> Result<std::collections::HashMap<String, i64>, String> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT p.target_id, count(*) FROM pending_tasks p
+         JOIN comment_threads t ON t.id = p.target_id
+         WHERE p.kind = ? AND t.note_id = ? GROUP BY p.target_id",
+    )
+    .bind(COMMENT)
+    .bind(note_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Forget everything queued for a thread or note (it was deleted).

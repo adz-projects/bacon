@@ -1,9 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { resolveVisibleStatus } from '@/lib/chatStatus';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts, streamingPartnerFenceStatus, streamingProse } from '@/lib/draft';
 import { groupByProvider, modelKey, modelLabel, parseModelKey, sameModel } from '@/lib/models';
+import {
+  critiqueMessage,
+  DEFAULT_CRITIQUE_OPTIONS,
+  GENRES,
+  STAGES,
+  type CritiqueOptions,
+  type Genre,
+  type Stage,
+} from '@/lib/critiqueOptions';
 import type {
   AskContext,
   HistoryMessage,
@@ -20,12 +37,15 @@ import AnswerText from '@/components/shared/AnswerText';
 import ChatStatusLine from '@/components/shared/ChatStatusLine';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
+import SendButton from '@/components/shared/SendButton';
+import FloatingPanel from './editor/FloatingPanel';
 
 const DEFAULT_SETTINGS: PartnerSettings = {
   model: null,
   effort: null,
   critique_brief: false,
   protected_spans: [],
+  pending_revision: null,
 };
 
 interface PartnerPanelProps {
@@ -50,12 +70,14 @@ interface PartnerPanelProps {
   onRevealQuote?: (quote: string) => void;
 }
 
-/** Partner mode: plan a piece of writing in conversation. Send talks; Write
-    (Revise once the note has text) sends what was typed with the instruction
-    to write the note, and the partner's text goes straight into the note
-    after a version snapshot. Critique has the partner read the note as an
-    editor: it proposes a brief, Run critique returns the memo here and marks
-    the findings in the note as comment threads (`critique.rs`). */
+/** Partner mode: plan a piece of writing in conversation. Send talks (and
+    becomes Stop while the partner answers); the menu beside it holds the
+    rest. Write puts the partner's text into an empty note after a version
+    snapshot; Revise marks its changes in the note as suggestions to accept or
+    reject, one by one or all at once. Critique has the partner read the note
+    as an editor: the card sets genre, stage and checks, the partner proposes
+    a brief, and Run critique returns the memo here and marks the findings in
+    the note as comment threads (`critique.rs`). */
 export default function PartnerPanel({
   noteId,
   noteBody,
@@ -74,6 +96,12 @@ export default function PartnerPanel({
   const [settings, setSettings] = useState<PartnerSettings>(DEFAULT_SETTINGS);
   const [protectedOpen, setProtectedOpen] = useState(false);
   const [dismissedSelKey, setDismissedSelKey] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [critiqueOpen, setCritiqueOpen] = useState(false);
+  const [critiqueOptions, setCritiqueOptions] = useState<CritiqueOptions>(DEFAULT_CRITIQUE_OPTIONS);
+  const [reviewing, setReviewing] = useState(false);
+  const menuAnchorRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   // The switched-on models of every provider (refetched when they change).
   const providersKey = useConfigStore((s) =>
     JSON.stringify(s.config?.providers.map((p) => [p.id, p.name, p.models, p.disabled_models]))
@@ -163,9 +191,10 @@ export default function PartnerPanel({
     };
   }, [noteId]);
 
-  // A critique turn sets or clears the waiting brief and protected spans.
+  // A critique turn sets or clears the waiting brief and protected spans; a
+  // Revise leaves changes to review, which the comments tab may take one by one.
   useEffect(() => {
-    if (doneSeq === 0) return;
+    if (doneSeq === 0 && openCommentCount === 0) return;
     let cancelled = false;
     void ipc
       .partnerSettings(noteId)
@@ -175,6 +204,7 @@ export default function PartnerPanel({
             ...prev,
             critique_brief: s.critique_brief,
             protected_spans: s.protected_spans,
+            pending_revision: s.pending_revision,
           }));
         }
       })
@@ -182,7 +212,7 @@ export default function PartnerPanel({
     return () => {
       cancelled = true;
     };
-  }, [noteId, doneSeq]);
+  }, [noteId, doneSeq, openCommentCount]);
 
   useEffect(() => {
     let live = true;
@@ -225,6 +255,11 @@ export default function PartnerPanel({
   useEffect(() => {
     inputRef.current?.focus();
   }, [noteId, focusTick]);
+
+  useEffect(() => {
+    setCritiqueOpen(false);
+    setMenuOpen(false);
+  }, [noteId]);
 
   const visibleStream = streamingProse(streaming);
   const fenceStatus = streaming ? streamingPartnerFenceStatus(streaming) : null;
@@ -300,17 +335,18 @@ export default function PartnerPanel({
   /** Critique (the brief) or, once a brief is waiting, Run critique. What was
       typed goes with the click: options before a brief, corrections before
       a run. */
-  const critique = async () => {
+  const critique = async (composed?: string) => {
     const target = noteId;
     if (busy || degraded || !hasText) return;
     const run = settings.critique_brief;
-    const message = input.trim();
+    const message = (composed ?? input).trim();
     setError(target, null);
     setBusy(target, 'critique', 'Reading note…');
     setInput(target, '');
     const shown = message || (run ? 'Run the critique.' : 'Critique this note.');
     const optimistic: HistoryMessage = { role: 'user', text: shown, citations: [] };
     setMessages((prev) => [...prev, optimistic]);
+    setCritiqueOpen(false);
     try {
       await onBeforeSend?.();
       await ipc.critiqueWithPartner(target, message || null, run);
@@ -324,7 +360,53 @@ export default function PartnerPanel({
     }
   };
 
+  const stop = () => {
+    void ipc.stopTurn('partner', noteId).catch(() => {});
+  };
+
+  const refreshRevision = async () => {
+    const target = noteId;
+    const s = await ipc.partnerSettings(target).catch(() => null);
+    if (s && noteRef.current === target) {
+      setSettings((prev) => ({ ...prev, pending_revision: s.pending_revision }));
+    }
+  };
+
+  /** Accept or reject every change a Revise marked in the note. */
+  const settleRevision = async (accept: boolean) => {
+    const revision = settings.pending_revision;
+    if (!revision || reviewing) return;
+    setReviewing(true);
+    try {
+      await onBeforeSend?.();
+      if (accept) {
+        const done = await ipc.acceptRevision(noteId, revision.id);
+        useNotesStore.setState({ currentNote: done.note, dirty: false });
+        const skipped =
+          done.skipped > 0
+            ? ` ${done.skipped} could not be placed: their passage is gone from the note.`
+            : '';
+        useToastStore
+          .getState()
+          .show(
+            `Accepted ${done.applied} change${done.applied === 1 ? '' : 's'}. The text before is in History.${skipped}`,
+            'info',
+            onShowDiff ? { label: 'Show diff', run: () => onShowDiff(null) } : undefined
+          );
+      } else {
+        await ipc.rejectRevision(noteId, revision.id);
+      }
+      await onChanged();
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    } finally {
+      setReviewing(false);
+      await refreshRevision();
+    }
+  };
+
   const cancelBrief = async () => {
+    setCritiqueOpen(false);
     try {
       await ipc.cancelCritiqueBrief(noteId);
       setSettings((prev) => ({ ...prev, critique_brief: false }));
@@ -433,6 +515,19 @@ export default function PartnerPanel({
           );
         }
         const isLatestWrite = i === lastWriteIdx;
+        // A Revise's changes: marked in the note for review, unless they had
+        // to go straight in (edits that build on each other).
+        const isEdits = seg.text.includes('<<<<<<< SEARCH');
+        if (isEdits && !(isLatestWrite && lastVersionId)) {
+          const pending = isLatestWrite ? settings.pending_revision : null;
+          return (
+            <p key={j} className="hint partner-written">
+              {pending
+                ? `Proposed ${pending.pending} change${pending.pending === 1 ? '' : 's'}, marked in the note to accept or reject.`
+                : 'Proposed changes to the note.'}
+            </p>
+          );
+        }
         return (
           <div key={j} className="partner-critique-line">
             <p className="hint partner-written">
@@ -557,7 +652,7 @@ export default function PartnerPanel({
       {degraded && (
         <p className="hint partner-hint">
           {!context?.engine_up
-            ? 'The engine is down — the partner cannot answer until it is back.'
+            ? 'The engine is down, so the partner cannot answer until it is back. Partner messages are not saved for later the way comments are: what you type stays in the box to send then.'
             : 'No provider is set — add one in Settings to talk to the partner.'}
         </p>
       )}
@@ -600,19 +695,131 @@ export default function PartnerPanel({
           void send();
         }}
       >
-        {settings.critique_brief && (
-          <div className="partner-context-bar">
+        {settings.pending_revision && (
+          <div
+            className="partner-context-bar partner-revision-bar"
+            role="group"
+            aria-label="Proposed changes"
+          >
             <span className="hint">
-              Critique brief ready — type adjustments or press Run critique.
+              {settings.pending_revision.pending} proposed change
+              {settings.pending_revision.pending === 1 ? ' is' : 's are'} marked in the note.
             </span>
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={busy !== null}
-              onClick={() => void cancelBrief()}
-            >
-              Cancel
-            </button>
+            <div className="partner-revision-actions">
+              {onShowComments && (
+                <button type="button" className="ghost-btn" onClick={onShowComments}>
+                  Review
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary-btn"
+                disabled={reviewing || busy !== null}
+                onClick={() => void settleRevision(true)}
+              >
+                Accept all
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={reviewing || busy !== null}
+                onClick={() => void settleRevision(false)}
+              >
+                Reject all
+              </button>
+            </div>
+          </div>
+        )}
+        {(critiqueOpen || settings.critique_brief) && hasText && (
+          <div className="partner-critique-card" role="group" aria-label="Critique">
+            {settings.critique_brief ? (
+              <p className="hint">
+                The brief is ready. Type any corrections below, then run the critique.
+              </p>
+            ) : (
+              <>
+                <div className="partner-critique-fields">
+                  <label>
+                    <span>Kind of writing</span>
+                    <select
+                      value={critiqueOptions.genre}
+                      onChange={(e) =>
+                        setCritiqueOptions((o) => ({ ...o, genre: e.target.value as Genre }))
+                      }
+                    >
+                      {GENRES.map((g) => (
+                        <option key={g.value} value={g.value}>
+                          {g.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Stage</span>
+                    <select
+                      value={critiqueOptions.stage}
+                      onChange={(e) =>
+                        setCritiqueOptions((o) => ({ ...o, stage: e.target.value as Stage }))
+                      }
+                    >
+                      {STAGES.map((st) => (
+                        <option key={st.value} value={st.value}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={critiqueOptions.factCheck}
+                    onChange={(e) =>
+                      setCritiqueOptions((o) => ({ ...o, factCheck: e.target.checked }))
+                    }
+                  />
+                  Check facts against my library
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={critiqueOptions.sketches}
+                    onChange={(e) =>
+                      setCritiqueOptions((o) => ({ ...o, sketches: e.target.checked }))
+                    }
+                  />
+                  Sketch rewrites for the fixes
+                </label>
+                <p className="hint">
+                  The editor first proposes a brief (reader, purpose, what to protect) for you to
+                  confirm. Anything typed below goes with it.
+                </p>
+              </>
+            )}
+            <div className="form-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                disabled={busy !== null || degraded}
+                onClick={() =>
+                  void critique(
+                    settings.critique_brief ? input : critiqueMessage(critiqueOptions, input)
+                  )
+                }
+              >
+                {settings.critique_brief ? 'Run critique' : 'Ask for a brief'}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={busy !== null}
+                onClick={() =>
+                  settings.critique_brief ? void cancelBrief() : setCritiqueOpen(false)
+                }
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
         {activeSelection && (
@@ -632,7 +839,7 @@ export default function PartnerPanel({
             </button>
           </div>
         )}
-        {openCommentCount > 0 && !input.trim() && !busy && (
+        {openCommentCount > 0 && !input.trim() && !busy && !settings.pending_revision && (
           <div className="partner-cues">
             <button
               type="button"
@@ -657,61 +864,69 @@ export default function PartnerPanel({
           placeholder={
             settings.critique_brief
               ? 'Corrections to the brief, or press Run critique…'
-              : activeSelection
-                ? 'Ask about the selected passage, or ask Revise to change it…'
-                : 'Talk through your plan… @ brings in a note'
+              : critiqueOpen
+                ? 'Anything else for the editor (optional)…'
+                : activeSelection
+                  ? 'Ask about the selected passage, or choose Revise to change it…'
+                  : 'Talk through your plan… @ brings in a note'
           }
           aria-label="Message the writing partner"
           disabled={busy !== null || degraded}
         />
         <div className="form-actions">
-          <button
-            type="submit"
-            className="primary-btn"
-            disabled={busy !== null || degraded || !input.trim()}
-          >
-            Send
-          </button>
-          <span className="partner-actions-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busy !== null || degraded || (messages.length === 0 && !input.trim())}
-            onClick={() => void write(false)}
-            title={
-              hasText
-                ? 'Send this and have the partner revise the note itself; the current text is kept in History'
-                : 'Send this and have the partner write the note'
-            }
-          >
-            {hasText ? 'Revise' : 'Write'}
-          </button>
-          {hasText && (
-            // The piece as a separate note; this note stays as it is.
+          <div className="split-btn">
+            <SendButton busy={busy !== null} onStop={stop} disabled={degraded || !input.trim()} />
             <button
+              ref={menuAnchorRef}
               type="button"
-              className="ghost-btn"
-              disabled={busy !== null || degraded || (messages.length === 0 && !input.trim())}
-              onClick={() => void write(true)}
-              title="Send this and have the partner write the piece as a new note beside this one; this note is not changed"
-            >
-              Save as new note
-            </button>
-          )}
-          {hasText && (
-            <button
-              type="button"
-              className="ghost-btn"
+              className="primary-btn split-btn-toggle"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="More: write, revise, save as a new note, critique"
+              title="Write, revise, save as a new note, critique"
               disabled={busy !== null || degraded}
-              onClick={() => void critique()}
-              title={
-                settings.critique_brief
-                  ? 'Run the critique: the memo comes back here and its findings are marked in the note as comments. Anything typed goes with it as corrections to the brief.'
-                  : 'Have the partner critique this note as an editor. It first proposes a brief (genre, reader, stage) for you to confirm. Type options first if you like, e.g. memo polish factcheck.'
-              }
+              onClick={() => setMenuOpen((v) => !v)}
             >
-              {settings.critique_brief ? 'Run critique' : 'Critique'}
+              ▾
             </button>
+          </div>
+          {menuOpen && (
+            <SendMenu
+              anchorRef={menuAnchorRef}
+              menuRef={menuRef}
+              onClose={() => setMenuOpen(false)}
+              items={[
+                {
+                  label: hasText ? 'Revise the note' : 'Write the note',
+                  hint: hasText
+                    ? 'Its changes are marked in the note for you to accept or reject'
+                    : 'The draft goes into this note',
+                  disabled: messages.length === 0 && !input.trim(),
+                  run: () => void write(false),
+                },
+                ...(hasText
+                  ? [
+                      {
+                        label: 'Save as new note',
+                        hint: 'Writes the piece as a separate note; this one is not changed',
+                        disabled: messages.length === 0 && !input.trim(),
+                        run: () => void write(true),
+                      },
+                      settings.critique_brief
+                        ? {
+                            label: 'Run critique',
+                            hint: 'The memo comes back here; findings are marked as comments',
+                            run: () => void critique(),
+                          }
+                        : {
+                            label: 'Critique…',
+                            hint: 'Read the note as an editor: choose the kind of writing and stage first',
+                            run: () => setCritiqueOpen(true),
+                          },
+                    ]
+                  : []),
+              ]}
+            />
           )}
         </div>
       </form>
@@ -726,5 +941,108 @@ export default function PartnerPanel({
         />
       )}
     </div>
+  );
+}
+
+interface SendMenuItem {
+  label: string;
+  hint: string;
+  disabled?: boolean;
+  run: () => void;
+}
+
+/** The menu beside Send: what else the partner can do with the message.
+    ↑/↓ move, Enter chooses, Escape closes. */
+function SendMenu({
+  anchorRef,
+  menuRef,
+  items,
+  onClose,
+}: {
+  anchorRef: RefObject<HTMLButtonElement>;
+  menuRef: RefObject<HTMLDivElement>;
+  items: SendMenuItem[];
+  onClose: () => void;
+}) {
+  const [active, setActive] = useState(() =>
+    Math.max(
+      0,
+      items.findIndex((i) => !i.disabled)
+    )
+  );
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    itemRefs.current[active]?.focus();
+  }, [active]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
+      onClose();
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [anchorRef, menuRef, onClose]);
+
+  const move = (step: number) => {
+    const n = items.length;
+    for (let k = 1; k <= n; k += 1) {
+      const next = (active + step * k + n * k) % n;
+      if (!items[next].disabled) {
+        setActive(next);
+        return;
+      }
+    }
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      move(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      move(-1);
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      anchorRef.current?.focus();
+    }
+  };
+
+  return (
+    <FloatingPanel
+      anchorRef={anchorRef}
+      panelRef={menuRef}
+      className="send-menu"
+      role="menu"
+      ariaLabel="More ways to send"
+    >
+      <div onKeyDown={onKey}>
+        {items.map((item, i) => (
+          <button
+            key={item.label}
+            ref={(el) => {
+              itemRefs.current[i] = el;
+            }}
+            type="button"
+            role="menuitem"
+            className="send-menu-item"
+            disabled={item.disabled}
+            tabIndex={i === active ? 0 : -1}
+            onMouseEnter={() => !item.disabled && setActive(i)}
+            onClick={() => {
+              onClose();
+              item.run();
+            }}
+          >
+            <span className="send-menu-label">{item.label}</span>
+            <span className="send-menu-hint">{item.hint}</span>
+          </button>
+        ))}
+      </div>
+    </FloatingPanel>
   );
 }

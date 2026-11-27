@@ -13,6 +13,9 @@ import { useRouteStore } from '@/stores/routeStore';
 import Dialog from '@/components/shared/Dialog';
 import ChatTranscript from './ChatTranscript';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
+import NotePickerDialog from '@/components/shared/NotePickerDialog';
+import SendButton from '@/components/shared/SendButton';
+import { useToastStore } from '@/stores/toastStore';
 
 export default function FolderChatView() {
   const folderId = useRouteStore((s) => s.chatFolderId);
@@ -31,6 +34,7 @@ export default function FolderChatView() {
   const [error, setError] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState<string | null>(null);
   const convRef = useRef<string | null>(null);
 
   const folder = folders.find((f) => f.id === folderId);
@@ -136,6 +140,28 @@ export default function FolderChatView() {
     }
   };
 
+  const addToNote = async (noteId: string, title: string) => {
+    const text = adding;
+    setAdding(null);
+    if (!text) return;
+    try {
+      await ipc.appendAnswer(noteId, text);
+      void useNotesStore.getState().refreshLists();
+      useToastStore.getState().show(`Added to “${title || 'Untitled'}”.`, 'info', {
+        label: 'Open',
+        run: () => {
+          void openNote(noteId).then(() => goto('notes'));
+        },
+      });
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const stop = () => {
+    if (conversation) void ipc.stopTurn('ask', conversation.id).catch(() => {});
+  };
+
   const toggleSelected = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -164,6 +190,7 @@ export default function FolderChatView() {
         onCite={(c) => void openCitation(c)}
         onSave={(text, asked) => void saveAnswer(text, asked)}
         saveLabel={`Save as note in ${folder.name}`}
+        onAddToNote={(text) => setAdding(text)}
       />
       {error && (
         <p className="form-error" style={{ padding: '0 1rem' }}>
@@ -186,10 +213,17 @@ export default function FolderChatView() {
           style={{ flex: 1 }}
           disabled={busy}
         />
-        <button type="submit" className="primary-btn" disabled={busy}>
-          Send
-        </button>
+        <SendButton busy={busy} onStop={stop} disabled={!question.trim()} />
       </form>
+      {adding !== null && (
+        <NotePickerDialog
+          title="Add the answer to a note"
+          hint="The answer goes at the end of the note you choose; its text before is kept in History."
+          confirmLabel="Add to note"
+          onPick={(id, title) => void addToNote(id, title)}
+          onClose={() => setAdding(null)}
+        />
+      )}
 
       {compiling && (
         <Dialog title="Compile into a new note" onClose={() => setCompiling(false)}>

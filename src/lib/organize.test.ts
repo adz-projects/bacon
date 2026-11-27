@@ -16,4 +16,10 @@ describe('stripActionsBlock', () => {
   it('leaves other answers alone', () => {
     expect(stripActionsBlock('Plain answer')).toBe('Plain answer');
   });
+
+  it('hides a request to read more, finished or still streaming', () => {
+    expect(stripActionsBlock('```bacon-read\n["n1"]\n```')).toBe('');
+    expect(stripActionsBlock('```bacon-read\n["n')).toBe('');
+    expect(stripActionsBlock('```bacon-read\n["n1"]\n```\nThe answer.')).toBe('The answer.');
+  });
 });

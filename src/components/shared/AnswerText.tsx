@@ -3,6 +3,8 @@ import type { Citation } from '@/lib/types';
 import type { MenuEntry } from '@/lib/contextMenu';
 import Markdown from './Markdown';
 import { useContextMenu } from './ContextMenu';
+import CitationChip from './CitationChip';
+import { openCitationInNewWindow } from '@/lib/citations';
 
 interface AnswerTextProps {
   text: string;
@@ -67,6 +69,15 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
     if (cited) {
       groups.push([
         { kind: 'item', label: `Open “${cited.title || 'passage'}”`, run: () => onCite(cited) },
+        ...(cited.note_id
+          ? [
+              {
+                kind: 'item' as const,
+                label: 'Open in new window',
+                run: () => void openCitationInNewWindow(cited),
+              },
+            ]
+          : []),
       ]);
     }
     groups.push([
@@ -97,18 +108,7 @@ export default function AnswerText({ text, citations, onCite }: AnswerTextProps)
   );
 
   const chip = (c: Citation, key: string) => (
-    <button
-      key={key}
-      className="citation-chip"
-      data-chunk-id={c.chunk_id}
-      onClick={() => onCite(c)}
-      title={c.title}
-      aria-label={`Open citation: ${c.title}`}
-    >
-      {c.title || 'passage'}
-      {c.page != null ? ` · p.${c.page}` : ''}
-      {c.read_by === 'vision' ? ' · vision' : ''}
-    </button>
+    <CitationChip key={key} citation={c} onCite={onCite} />
   );
 
   const renderText = (run: string, key: string) => (

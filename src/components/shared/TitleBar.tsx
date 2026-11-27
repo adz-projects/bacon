@@ -1,6 +1,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { breadcrumbFor } from '@/lib/breadcrumb';
+import { goBack } from '@/lib/citations';
 import { isAndroid } from '@/lib/platform';
+import { useNavStore } from '@/stores/navStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import SaveStatus from '@/components/shared/SaveStatus';
@@ -14,6 +16,7 @@ export default function TitleBar() {
   const view = useRouteStore((s) => s.view);
   const goto = useRouteStore((s) => s.goto);
   const toggleTree = useNotesStore((s) => s.toggleTree);
+  const backTo = useNavStore((s) => s.back[s.back.length - 1] ?? null);
 
   if (isAndroid()) return null;
   const win = getCurrentWindow();
@@ -79,6 +82,17 @@ export default function TitleBar() {
             title="Folders"
           >
             ☰
+          </button>
+        )}
+        {backTo && (
+          // Where a citation was opened from (Alt+Left).
+          <button
+            className="icon-btn titlebar-back"
+            onClick={() => void goBack()}
+            aria-label={`Back to ${backTo.title || 'Untitled'}`}
+            title={`Back to “${backTo.title || 'Untitled'}” (Alt+Left)`}
+          >
+            ←<span className="titlebar-back-label">{backTo.title || 'Untitled'}</span>
           </button>
         )}
         {view !== 'notes' && (

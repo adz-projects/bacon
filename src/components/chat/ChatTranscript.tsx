@@ -3,7 +3,7 @@ import { resolveVisibleStatus, type StatusTracker } from '@/lib/chatStatus';
 import { streamingAskFenceStatus } from '@/lib/draft';
 import { stripActionsBlock } from '@/lib/organize';
 import type { Citation, HistoryMessage } from '@/lib/types';
-import AnswerText from '@/components/shared/AnswerText';
+import AnswerText, { answerForCopy } from '@/components/shared/AnswerText';
 import ChatStatusLine from '@/components/shared/ChatStatusLine';
 
 interface ChatTranscriptProps {
@@ -14,9 +14,12 @@ interface ChatTranscriptProps {
   tracker?: StatusTracker;
   fallbackStatus?: string;
   onCite: (citation: Citation) => void;
-  /** Offer "save as note" under each answer; gets the answer and the question it answered. */
+  /** Offer "save as note" under each answer; gets the answer (citations as
+      titles) and the question it answered. */
   onSave?: (answer: string, question: string) => void;
   saveLabel?: string;
+  /** Offer "Add to note…" under each answer (the answer, citations as titles). */
+  onAddToNote?: (answer: string) => void;
   className?: string;
   /** Shown under the answer at this index (Ask's library changes). */
   afterAnswer?: (index: number) => ReactNode;
@@ -34,6 +37,7 @@ export default function ChatTranscript({
   onCite,
   onSave,
   saveLabel = 'Save as note',
+  onAddToNote,
   className = 'chat-messages',
   afterAnswer,
 }: ChatTranscriptProps) {
@@ -75,16 +79,33 @@ export default function ChatTranscript({
                   onCite={onCite}
                 />
                 {afterAnswer?.(i)}
-                {onSave && !(busy && i === messages.length - 1) && (
-                  <div className="form-actions" style={{ marginTop: '0.4rem' }}>
-                    <button
-                      className="ghost-btn"
-                      onClick={() => onSave(stripActionsBlock(m.text), question)}
-                    >
-                      {saveLabel}
-                    </button>
-                  </div>
-                )}
+                {(onSave || onAddToNote) &&
+                  !(busy && i === messages.length - 1) &&
+                  stripActionsBlock(m.text).trim() !== '' && (
+                    <div className="form-actions answer-actions">
+                      {onSave && (
+                        <button
+                          className="ghost-btn"
+                          onClick={() =>
+                            onSave(answerForCopy(stripActionsBlock(m.text), m.citations), question)
+                          }
+                        >
+                          {saveLabel}
+                        </button>
+                      )}
+                      {onAddToNote && (
+                        <button
+                          className="ghost-btn"
+                          title="Add this answer to the end of a note you choose"
+                          onClick={() =>
+                            onAddToNote(answerForCopy(stripActionsBlock(m.text), m.citations))
+                          }
+                        >
+                          Add to note…
+                        </button>
+                      )}
+                    </div>
+                  )}
               </>
             ) : (
               m.text

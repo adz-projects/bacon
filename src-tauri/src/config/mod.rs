@@ -94,8 +94,8 @@ pub struct Config {
     /// (Open Sans, monochrome) | `cli` (P39 phosphor, monospace). Both dark and light.
     #[serde(default = "default_theme_style")]
     pub theme_style: String,
-    /// Whole-page zoom (Appearance, Ctrl+= / Ctrl+- / Ctrl+0): text and
-    /// chrome scale together, the column keeps its measure. 0.5–2.0.
+    /// Note zoom (Appearance, Ctrl+= / Ctrl+- / Ctrl+0): scales the open
+    /// note's text only, never the rest of the window. 0.5–2.0.
     #[serde(default = "default_zoom")]
     pub zoom: f64,
     /// Bacon's own spellchecker (desktop; Android keeps the keyboard's).

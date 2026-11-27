@@ -125,6 +125,64 @@ pub fn apply(body: &str, edits: &[Edit]) -> Result<String, Vec<Miss>> {
     }
 }
 
+/// Where one edit's SEARCH sits in `body`: exactly once, else the tolerant
+/// match the critique uses for quotes.
+pub fn locate(body: &str, edit: &Edit) -> Result<(usize, usize), Miss> {
+    if edit.search.trim().is_empty() {
+        return Err(Miss {
+            excerpt: excerpt(&edit.replace),
+            reason: "its SEARCH was empty",
+        });
+    }
+    let found = match body.matches(edit.search.as_str()).count() {
+        1 => body
+            .find(edit.search.as_str())
+            .map(|at| (at, at + edit.search.len())),
+        0 => crate::quote::find_quote(body, &edit.search),
+        _ => {
+            return Err(Miss {
+                excerpt: excerpt(&edit.search),
+                reason: "it occurs more than once",
+            })
+        }
+    };
+    found.ok_or_else(|| Miss {
+        excerpt: excerpt(&edit.search),
+        reason: "it is not in the note",
+    })
+}
+
+/// A change placed on the note: the range it replaces and the new text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+}
+
+/// Every edit placed on `body` as it is - each on its own, not on the text an
+/// earlier edit left - in note order, for review as suggestions. `None` when
+/// one cannot be placed alone or two overlap: those edits only work applied
+/// in order (`apply`). Edits that change nothing are left out.
+pub fn place(body: &str, edits: &[Edit]) -> Option<Vec<Placed>> {
+    let mut out = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let (start, end) = locate(body, edit).ok()?;
+        if body[start..end] != edit.replace {
+            out.push(Placed {
+                start,
+                end,
+                replacement: edit.replace.clone(),
+            });
+        }
+    }
+    out.sort_by_key(|p| p.start);
+    if out.windows(2).any(|w| w[0].end > w[1].start) {
+        return None;
+    }
+    Some(out)
+}
+
 /// The misses, one line each, for the model's retry and the user's error.
 pub fn describe(misses: &[Miss]) -> String {
     misses
@@ -215,5 +273,41 @@ mod tests {
         assert_eq!(misses[0].reason, "it occurs more than once");
         assert_eq!(misses[1].reason, "it is not in the note");
         assert!(describe(&misses).contains("\"Nowhere\" (it is not in the note)"));
+    }
+
+    #[test]
+    fn edits_are_placed_on_the_note_as_it_is_for_review() {
+        let body = "Alpha one.\n\nBeta two.\n\nGamma three.";
+        let edits = parse(&format!(
+            "{}{}{}",
+            block("Gamma three.", "Gamma 3."),
+            block("Alpha one.", "Alpha 1."),
+            block("Beta two.", "Beta two.")
+        ))
+        .unwrap();
+        let placed = place(body, &edits).unwrap();
+        // In note order, and the edit that changes nothing is left out.
+        assert_eq!(placed.len(), 2);
+        assert_eq!(&body[placed[0].start..placed[0].end], "Alpha one.");
+        assert_eq!(placed[1].replacement, "Gamma 3.");
+    }
+
+    #[test]
+    fn edits_that_build_on_each_other_cannot_be_reviewed_one_by_one() {
+        let body = "# Title\n\nFirst paragraph.\n\nSecond paragraph.\n";
+        let edits = parse(&format!(
+            "{}{}",
+            block("First paragraph.", "First, sharper."),
+            block("First, sharper.\n\nSecond paragraph.", "Merged.")
+        ))
+        .unwrap();
+        assert_eq!(place(body, &edits), None);
+        let overlapping = parse(&format!(
+            "{}{}",
+            block("First paragraph.", "x"),
+            block("paragraph.\n\nSecond", "y")
+        ))
+        .unwrap();
+        assert_eq!(place(body, &overlapping), None);
     }
 }

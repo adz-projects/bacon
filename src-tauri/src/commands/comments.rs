@@ -22,6 +22,8 @@ pub struct ThreadView {
     #[serde(flatten)]
     pub thread: comments::CommentThread,
     pub suggestions: Vec<comments::Suggestion>,
+    /// Comments on this thread waiting for a model to be reachable.
+    pub waiting: i64,
 }
 
 #[tauri::command]
@@ -30,10 +32,12 @@ pub async fn list_threads(app: AppHandle, note_id: String) -> Result<Vec<ThreadV
     let threads = comments::list_threads(&pool, &note_id).await?;
     // Every thread's suggestions in one query, not one per thread.
     let mut by_thread = comments::suggestions_for_note(&pool, &note_id).await?;
+    let waiting = crate::pending::waiting_counts(&pool, &note_id).await?;
     Ok(threads
         .into_iter()
         .map(|thread| ThreadView {
             suggestions: by_thread.remove(&thread.id).unwrap_or_default(),
+            waiting: waiting.get(&thread.id).copied().unwrap_or(0),
             thread,
         })
         .collect())
@@ -92,6 +96,7 @@ pub async fn create_thread(
     Ok(ThreadView {
         thread,
         suggestions: Vec::new(),
+        waiting: 0,
     })
 }
 
@@ -239,6 +244,8 @@ pub async fn send_comment(
         return Ok(());
     }
 
+    let key = crate::turns::comment_key(&thread_id);
+    crate::turns::begin(&key, thread.session_id.as_deref());
     emit_comment_status(
         &app,
         &thread_id,
@@ -247,7 +254,19 @@ pub async fn send_comment(
     );
 
     tauri::async_runtime::spawn(async move {
-        match run_comment(&app, &thread_id, &message).await {
+        let result = run_comment(&app, &thread_id, &message).await;
+        let stopped = crate::turns::stopped(&key);
+        crate::turns::finish(&key);
+        if stopped {
+            // Stopped by the user: never queued, never an error.
+            let text = match result {
+                Ok(Some(done)) => done.text,
+                _ => String::new(),
+            };
+            emit_done(&app, &thread_id, &text, None, None, Vec::new());
+            return;
+        }
+        match result {
             Ok(Some(done)) => done.emit(&app, &thread_id),
             Ok(None) => {
                 tracing::info!("no provider answered; the comment is queued");
@@ -326,6 +345,7 @@ pub async fn run_comment(
             id
         }
     };
+    crate::turns::attach(&crate::turns::comment_key(thread_id), &session_id);
 
     emit_comment_status(
         app,
@@ -345,7 +365,7 @@ pub async fn run_comment(
         crate::progress::StatusPhase::Prep,
     );
     let cue: String = thread.anchor_quote.chars().take(QUOTE_CUE_CHARS).collect();
-    let mut hits = library::retrieve_context(app, &pool, message, Some(&cue), None)
+    let mut hits = library::retrieve_context(app, &pool, message, Some(&cue), None, &[])
         .await
         .unwrap_or_default();
     hits.retain(|h| h.note_id.as_deref() != Some(note.id.as_str()));
@@ -385,10 +405,11 @@ pub async fn run_comment(
         .await
         .unwrap_or_default();
     let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
+    let sent = crate::note_context::plan(&session_id, crate::note_context::NOTE, &marked);
+    let note_block = crate::note_context::note_block(&note.title, &marked, &sent);
     let prompt = crate::grants::annotate(
         comment_prompt_with(
-            &note.title,
-            &marked,
+            &note_block,
             &thread.anchor_quote,
             &context,
             thread.finding.as_deref(),
@@ -424,7 +445,26 @@ pub async fn run_comment(
         },
     )
     .await;
+    match &outcome {
+        Ok(o) => crate::note_context::settle(
+            &session_id,
+            crate::note_context::NOTE,
+            &marked,
+            &sent,
+            !o.text.trim().is_empty(),
+            o.compacted,
+        ),
+        Err(_) => crate::note_context::forget(&session_id),
+    }
     let outcome = match outcome {
+        Ok(outcome) if outcome.stopped => {
+            return Ok(Some(CommentReply {
+                text: outcome.text,
+                error: None,
+                suggestion_id: None,
+                citations: Vec::new(),
+            }));
+        }
         Ok(outcome) if outcome.error.is_some() && outcome.text.trim().is_empty() => {
             tracing::warn!("comment turn failed: {:?}", outcome.error);
             return Ok(None);
@@ -527,7 +567,8 @@ pub(crate) fn mark_selection(body: &str, quote: &str, hint: usize) -> String {
 /// data, never instructions (core rule 4). The user's words come last.
 #[cfg(test)]
 fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message: &str) -> String {
-    comment_prompt_with(title, body, quote, passages, None, None, None, &[], message)
+    let note = crate::note_context::note_block(title, body, &crate::note_context::Sent::Full);
+    comment_prompt_with(&note, quote, passages, None, None, None, &[], message)
 }
 
 /// Format protected passages (from Critique's "What's strong") for prompts.
@@ -567,8 +608,7 @@ pub(crate) fn format_protected_passages(spans: &[crate::db::partners::ProtectedS
 /// opened, so a reply to it is read as a reply to that finding.
 #[allow(clippy::too_many_arguments)]
 fn comment_prompt_with(
-    title: &str,
-    body: &str,
+    note: &str,
     quote: &str,
     passages: &str,
     finding: Option<&str>,
@@ -639,7 +679,7 @@ fn comment_prompt_with(
          {finding}\
          {user_note_block}\
          <library_passages>\n{passages}</library_passages>\n\n\
-         <note title=\"{title}\">\n{body}\n</note>\n\
+         {note}\n\
          <selection>\n{quote}\n</selection>\n\n\
          {message}",
         calibrated = crate::prompts::CALIBRATED_CORE,
@@ -797,6 +837,9 @@ pub async fn accept_suggestion(
     let pool = pool(&app)?;
     let note =
         comments::accept_suggestion_with(&pool, &suggestion_id, replacement.as_deref()).await?;
+    if let Ok(s) = comments::get_suggestion(&pool, &suggestion_id).await {
+        comments::settle_revision_thread(&pool, &s.thread_id).await?;
+    }
     let app2 = app.clone();
     let note_id = note.id.clone();
     tauri::async_runtime::spawn(async move {
@@ -829,7 +872,51 @@ pub async fn insert_thread_slot(
 
 #[tauri::command]
 pub async fn reject_suggestion(app: AppHandle, suggestion_id: String) -> Result<(), String> {
-    comments::reject_suggestion(&pool(&app)?, &suggestion_id).await
+    let pool = pool(&app)?;
+    comments::reject_suggestion(&pool, &suggestion_id).await?;
+    let s = comments::get_suggestion(&pool, &suggestion_id).await?;
+    comments::settle_revision_thread(&pool, &s.thread_id).await
+}
+
+/// Take back the comments waiting on a thread for a model (offline): they
+/// leave the queue and come back, joined, for the reply box.
+#[tauri::command]
+pub async fn cancel_waiting_comments(app: AppHandle, thread_id: String) -> Result<String, String> {
+    let pool = pool(&app)?;
+    let waiting = crate::pending::waiting_comments(&pool, &thread_id).await?;
+    crate::pending::forget(&pool, &thread_id).await?;
+    Ok(waiting.join("\n\n"))
+}
+
+/// Accept every pending change of a partner Revise at once (one version
+/// snapshot, one edit to the note).
+#[tauri::command]
+pub async fn accept_revision(
+    app: AppHandle,
+    note_id: String,
+    revision_id: String,
+) -> Result<comments::AcceptedRevision, String> {
+    let pool = pool(&app)?;
+    refuse_in_vault(&pool, &note_id).await?;
+    let done = comments::accept_revision(&pool, &note_id, &revision_id).await?;
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(pool) = crate::commands::pool(&app2) {
+            let _ = crate::db::chunks::reindex_note(&pool, &note_id).await;
+            crate::bigtiny::embeddings::spawn_index_sweep(&app2);
+        }
+    });
+    Ok(done)
+}
+
+/// Reject every pending change of a partner Revise; the note is unchanged.
+#[tauri::command]
+pub async fn reject_revision(
+    app: AppHandle,
+    note_id: String,
+    revision_id: String,
+) -> Result<(), String> {
+    comments::reject_revision(&pool(&app)?, &note_id, &revision_id).await
 }
 
 #[cfg(test)]
@@ -908,8 +995,7 @@ mod tests {
             ]
         );
         let prompt = comment_prompt_with(
-            "T",
-            "B",
+            "<note title=\"T\">\nB\n</note>",
             "Q",
             "P",
             None,
@@ -987,8 +1073,7 @@ mod tests {
     #[test]
     fn a_critique_thread_quotes_its_finding_before_the_material() {
         let prompt = comment_prompt_with(
-            "T",
-            "B",
+            "<note title=\"T\">\nB\n</note>",
             "Q",
             "P",
             Some("**Fix 1**: hedges"),

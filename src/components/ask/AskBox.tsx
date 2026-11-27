@@ -7,39 +7,59 @@ import {
 } from '@/lib/chatStatus';
 import { ipc, onAskDelta, onAskDone, onAskStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
+import { displayModelName } from '@/lib/models';
 import type {
   AppliedChanges,
   AskContext,
+  AskFocus,
   Conversation,
   HistoryMessage,
   SearchHit,
 } from '@/lib/types';
+import { useAskStore } from '@/stores/askStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
 import ChatTranscript from '@/components/chat/ChatTranscript';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
+import NotePickerDialog from '@/components/shared/NotePickerDialog';
+import SendButton from '@/components/shared/SendButton';
 
 interface AskBoxProps {
   onClose: () => void;
 }
 
 const SEARCH_DELAY_MS = 300;
+const VAULT = 'vault';
 
-const STARTERS = [
-  'What is in my library?',
-  'What did I write most recently?',
-  'Summarise my newest notes',
-];
+/** How a conversation is listed: its title (its first question) and day. */
+function conversationLabel(c: Conversation): string {
+  const title = c.title.trim() && c.title !== 'Ask everything' ? c.title : 'New chat';
+  return title;
+}
 
-/** Ask everything: a NotebookLM-style chat over the whole library. Each
-    question is answered from retrieved passages plus a map of what the
-    library holds; answers cite the passages they came from. The conversation
-    persists (the engine keeps the transcript), so follow-ups work. */
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? ''
+    : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** Ask everything: a NotebookLM-style chat over the whole library, docked
+    beside whatever is open. Each question is answered from retrieved
+    passages plus a map of what the library holds — the note open beside it
+    first, and the text selected in it when that is attached; answers cite
+    the passages they came from, and a citation opens beside the panel. The
+    conversation persists (the engine keeps the transcript), so follow-ups
+    work, and earlier conversations are a click away. */
 export default function AskBox({ onClose }: AskBoxProps) {
   const [context, setContext] = useState<AskContext | null>(null);
   const [question, setQuestion] = useState('');
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [deleting, setDeleting] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<HistoryMessage[]>([]);
   // Library changes made by answers in this conversation, by message index.
   const [changeSets, setChangeSets] = useState<
@@ -50,7 +70,13 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const [statusTracker, setStatusTracker] = useState<StatusTracker | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
+  // The open note goes with each question unless the user takes it off;
+  // it comes back when another note is opened.
+  const [noteDismissed, setNoteDismissed] = useState<string | null>(null);
+  const [selectionDismissed, setSelectionDismissed] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
   const convRef = useRef<string | null>(null);
   // The latest degraded-mode search; older answers are dropped.
   const searchSeq = useRef(0);
@@ -58,7 +84,29 @@ export default function AskBox({ onClose }: AskBoxProps) {
 
   const openNote = useNotesStore((s) => s.openNote);
   const openSource = useNotesStore((s) => s.openSource);
+  const currentNote = useNotesStore((s) => s.currentNote);
+  const selection = useAskStore((s) => s.selection);
   const goto = useRouteStore((s) => s.goto);
+
+  const openHere =
+    currentNote && currentNote.folder_id !== VAULT && noteDismissed !== currentNote.id
+      ? currentNote
+      : null;
+  const selectionKey = selection ? `${selection.noteId}:${selection.text}` : '';
+  const attachedSelection =
+    selection &&
+    openHere &&
+    selection.noteId === openHere.id &&
+    selection.text.trim() &&
+    selectionDismissed !== selectionKey
+      ? selection.text
+      : null;
+
+  const refreshConversations = useCallback(async () => {
+    const all = await ipc.listConversations(null).catch(() => [] as Conversation[]);
+    setConversations(all);
+    return all;
+  }, []);
 
   const undoChanges = async (index: number) => {
     const set = changeSets[index];
@@ -76,6 +124,10 @@ export default function AskBox({ onClose }: AskBoxProps) {
     convRef.current = conv.id;
     setChangeSets({});
     setStatusTracker(undefined);
+    setStreaming('');
+    setBusy(false);
+    setError(null);
+    setMessages([]);
     const history = await ipc.conversationHistory(conv.id).catch(() => []);
     // Only if it is still the conversation on screen.
     if (convRef.current === conv.id) setMessages(history);
@@ -89,16 +141,22 @@ export default function AskBox({ onClose }: AskBoxProps) {
       .catch(() => setContext(null));
     // Pick the conversation up where it was left — unless a chat was started
     // (or picked) while the list was loading.
-    void ipc
-      .listConversations(null)
-      .then((all) => (all[0] && convRef.current === null ? adopt(all[0]) : undefined))
-      .catch(() => {});
+    void refreshConversations().then((all) =>
+      all[0] && convRef.current === null ? adopt(all[0]) : undefined
+    );
+  }, [adopt, refreshConversations]);
+
+  // Escape closes the panel when the focus is in it (and no dialog is up).
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('.dialog-backdrop')) return;
+      if (!rootRef.current?.contains(document.activeElement)) return;
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, adopt]);
+  }, [onClose]);
 
   useEffect(() => {
     const un1 = onAskDelta((p) => {
@@ -117,6 +175,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       setStreaming('');
       setStatusTracker(undefined);
       if (p.error) setError(p.error);
+      void refreshConversations();
       void ipc.conversationHistory(p.conversation_id).then((history) => {
         if (convRef.current !== p.conversation_id) return;
         setMessages(history);
@@ -133,7 +192,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       void un2.then((f) => f());
       void un3.then((f) => f());
     };
-  }, []);
+  }, [refreshConversations]);
 
   const fallbackSearch = useCallback(async (q: string) => {
     if (searchTimer.current) clearTimeout(searchTimer.current);
@@ -182,7 +241,12 @@ export default function AskBox({ onClose }: AskBoxProps) {
     setStatusTracker(initialStatus('Getting context from your library…'));
     setHits(null);
     setQuestion('');
+    const focus: AskFocus | null = openHere
+      ? { note_id: openHere.id, selection: attachedSelection }
+      : null;
     try {
+      // The open note's latest typing is what the model should read.
+      if (openHere) await useNotesStore.getState().flushEditor();
       let conv = conversation;
       if (!conv) {
         conv = await ipc.startConversation(null, 'Ask everything');
@@ -190,7 +254,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
         convRef.current = conv.id;
       }
       setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
-      await ipc.askSend(conv.id, q);
+      await ipc.askSend(conv.id, q, focus);
     } catch (e) {
       setBusy(false);
       setStatusTracker(undefined);
@@ -198,23 +262,45 @@ export default function AskBox({ onClose }: AskBoxProps) {
     }
   };
 
+  const stop = () => {
+    if (conversation) void ipc.stopTurn('ask', conversation.id).catch(() => {});
+  };
+
   const newChat = async () => {
     if (busy) return;
     try {
       const conv = await ipc.startConversation(null, 'Ask everything');
-      setError(null);
-      setStreaming('');
-      setStatusTracker(undefined);
       setHits(null);
+      setHistoryOpen(false);
       await adopt(conv);
+      void refreshConversations();
       inputRef.current?.focus();
     } catch (e) {
       setError(String(e));
     }
   };
 
+  const removeConversation = async (conv: Conversation) => {
+    setDeleting(null);
+    try {
+      await ipc.deleteConversation(conv.id);
+      const rest = await refreshConversations();
+      if (conversation?.id === conv.id) {
+        if (rest[0]) await adopt(rest[0]);
+        else {
+          setConversation(null);
+          convRef.current = null;
+          setMessages([]);
+        }
+      }
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  // A citation opens in the notes view beside the panel, which stays open.
   const cite = async (citation: Parameters<typeof openCitation>[0]) => {
-    if (await openCitation(citation)) onClose();
+    await openCitation(citation);
   };
 
   const openHit = async (hit: SearchHit) => {
@@ -224,7 +310,6 @@ export default function AskBox({ onClose }: AskBoxProps) {
       await openSource(hit.source_id);
     }
     goto('notes');
-    onClose();
   };
 
   const saveAsNote = async (text: string, asked: string) => {
@@ -233,141 +318,273 @@ export default function AskBox({ onClose }: AskBoxProps) {
       await useNotesStore.getState().refreshLists();
       await openNote(note.id);
       goto('notes');
-      onClose();
     } catch (e) {
       useToastStore.getState().show(String(e), 'warn');
     }
   };
 
+  const addToNote = async (noteId: string, title: string) => {
+    const text = adding;
+    setAdding(null);
+    if (!text) return;
+    try {
+      const notes = useNotesStore.getState();
+      // Typing still waiting to be saved goes in first.
+      if (notes.currentNote?.id === noteId) await notes.flushEditor();
+      const note = await ipc.appendAnswer(noteId, text);
+      if (useNotesStore.getState().currentNote?.id === noteId) {
+        useNotesStore.setState({ currentNote: note, dirty: false });
+      }
+      void useNotesStore.getState().refreshLists();
+      useToastStore.getState().show(`Added to “${title || 'Untitled'}”.`, 'info', {
+        label: 'Open',
+        run: () => {
+          void openNote(noteId).then(() => goto('notes'));
+        },
+      });
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+  };
+
+  const starters = [
+    ...(openHere ? [`What else in my library relates to “${openHere.title || 'this note'}”?`] : []),
+    ...(context?.starters ?? []),
+  ].slice(0, 4);
+
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="ask-box" role="dialog" aria-modal="true" aria-label="Ask everything">
-        <div className="ask-header">
-          <span style={{ flex: 1, fontFamily: 'var(--font-serif)', fontSize: '1.25rem' }}>
-            Ask your library
-          </span>
-          {context?.provider_name && !degraded && (
-            <span
-              className="badge"
-              title="Your question and the retrieved passages are sent to this provider"
-            >
-              {context.provider_name}
+    <aside className="ask-panel" aria-label="Ask your library" ref={rootRef}>
+      <div className="ask-header">
+        <span className="ask-title">Ask your library</span>
+        <span style={{ flex: 1 }} />
+        {conversations.length > 0 && (
+          <button
+            className="ghost-btn"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="Earlier conversations"
+          >
+            History
+          </button>
+        )}
+        {messages.length > 0 && (
+          <button className="ghost-btn" onClick={() => void newChat()} disabled={busy}>
+            New chat
+          </button>
+        )}
+        <button className="icon-btn" onClick={onClose} aria-label="Close Ask">
+          ✕
+        </button>
+      </div>
+
+      {context?.model_name && !degraded && (
+        <p
+          className="hint ask-model"
+          title={`${context.provider_name ?? context.model_name} — your question and the retrieved passages are sent to this model`}
+        >
+          Answered by {displayModelName(context.model_name)}
+        </p>
+      )}
+
+      {historyOpen && (
+        <ul className="ask-history" aria-label="Earlier conversations">
+          {conversations.map((c) => (
+            <li key={c.id} className={c.id === conversation?.id ? 'current' : ''}>
+              <button
+                className="ask-history-open"
+                disabled={busy}
+                onClick={() => {
+                  setHistoryOpen(false);
+                  void adopt(c);
+                }}
+                aria-current={c.id === conversation?.id ? 'true' : undefined}
+              >
+                <span className="ask-history-title">{conversationLabel(c)}</span>
+                <span className="hint">{shortDate(c.created_at)}</span>
+              </button>
+              <button
+                className="icon-btn"
+                aria-label={`Delete conversation ${conversationLabel(c)}`}
+                title="Delete this conversation"
+                disabled={busy}
+                onClick={() => setDeleting(c)}
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {degraded && (
+        <p className="hint" style={{ fontSize: '0.8rem', margin: '0.4rem 0' }}>
+          {!context?.engine_up
+            ? 'The engine is down — showing ranked search results instead.'
+            : 'No provider is set — showing ranked search results instead.'}
+        </p>
+      )}
+
+      {messages.length === 0 && !busy && !degraded && (
+        <div className="ask-empty">
+          <p className="hint">
+            Ask anything about your notes and imported files. Answers come only from your library
+            and cite where each part came from — rest on a citation to read the passage.
+          </p>
+          <div className="ask-starters">
+            {starters.map((s) => (
+              <button key={s} className="ghost-btn" onClick={() => void submit(s)}>
+                {s}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {(messages.length > 0 || busy || streaming) && !degraded && (
+        <ChatTranscript
+          className="ask-transcript"
+          messages={messages}
+          streaming={streaming}
+          busy={busy}
+          tracker={statusTracker}
+          onCite={(c) => void cite(c)}
+          onSave={(text, asked) => void saveAsNote(text, asked)}
+          onAddToNote={(text) => setAdding(text)}
+          afterAnswer={(i) => {
+            const set = changeSets[i];
+            if (!set) return null;
+            return (
+              <div className="ask-changes" role="group" aria-label="Changes made to your library">
+                <ul>
+                  {set.lines.map((line, k) => (
+                    <li key={k} className={line.applied ? '' : 'refused'}>
+                      {line.applied ? (set.undone ? '↶ ' : '✓ ') : '✕ '}
+                      {line.text}
+                    </li>
+                  ))}
+                </ul>
+                {set.batch_id && (
+                  <button
+                    className="ghost-btn"
+                    disabled={set.undone}
+                    onClick={() => void undoChanges(i)}
+                  >
+                    {set.undone ? 'Undone' : 'Undo these changes'}
+                  </button>
+                )}
+              </div>
+            );
+          }}
+        />
+      )}
+
+      {hits && (
+        <ul className="note-list" style={{ padding: 0, flex: 1, overflowY: 'auto' }}>
+          {hits.length === 0 && <li className="empty-state">Nothing matches.</li>}
+          {hits.map((hit) => (
+            <li key={hit.chunk_id}>
+              <button className="note-row" onClick={() => void openHit(hit)}>
+                <span className="note-title">{hit.title || 'Untitled'}</span>
+                <span className="note-time">
+                  {hit.source_id ? 'source' : 'note'}
+                  {hit.page != null ? ` · p.${hit.page}` : ''}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="form-error">{error}</p>}
+      {!degraded && (openHere || attachedSelection) && (
+        <div className="ask-focus" aria-label="Sent with your question">
+          {openHere && (
+            <span className="ask-chip" title="This note's passages come first in the answer">
+              <span className="ask-chip-text">This note: {openHere.title || 'Untitled'}</span>
+              <button
+                className="icon-btn"
+                aria-label="Don't send the open note with the question"
+                onClick={() => setNoteDismissed(openHere.id)}
+              >
+                ✕
+              </button>
             </span>
           )}
-          {messages.length > 0 && (
-            <button className="ghost-btn" onClick={() => void newChat()} disabled={busy}>
-              New chat
-            </button>
+          {attachedSelection && (
+            <span className="ask-chip" title={attachedSelection.slice(0, 400)}>
+              <span className="ask-chip-text">
+                Selected: “{attachedSelection.replace(/\s+/g, ' ').slice(0, 50)}
+                {attachedSelection.length > 50 ? '…' : ''}”
+              </span>
+              <button
+                className="icon-btn"
+                aria-label="Don't send the selection with the question"
+                onClick={() => setSelectionDismissed(selectionKey)}
+              >
+                ✕
+              </button>
+            </span>
           )}
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
         </div>
-        {degraded && (
-          <p className="hint" style={{ fontSize: '0.8rem', margin: '0.4rem 0' }}>
-            {!context?.engine_up
-              ? 'The engine is down — showing ranked search results instead.'
-              : 'No provider is set — showing ranked search results instead.'}
-          </p>
-        )}
-
-        {messages.length === 0 && !busy && !degraded && (
-          <div className="ask-empty">
-            <p className="hint">
-              Ask anything about your notes and imported files. Answers come only from your library
-              and cite where each part came from.
-            </p>
-            <div className="ask-starters">
-              {STARTERS.map((s) => (
-                <button key={s} className="ghost-btn" onClick={() => void submit(s)}>
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {(messages.length > 0 || busy || streaming) && !degraded && (
-          <ChatTranscript
-            className="ask-transcript"
-            messages={messages}
-            streaming={streaming}
-            busy={busy}
-            tracker={statusTracker}
-            onCite={(c) => void cite(c)}
-            onSave={(text, asked) => void saveAsNote(text, asked)}
-            afterAnswer={(i) => {
-              const set = changeSets[i];
-              if (!set) return null;
-              return (
-                <div className="ask-changes" role="group" aria-label="Changes made to your library">
-                  <ul>
-                    {set.lines.map((line, k) => (
-                      <li key={k} className={line.applied ? '' : 'refused'}>
-                        {line.applied ? (set.undone ? '↶ ' : '✓ ') : '✕ '}
-                        {line.text}
-                      </li>
-                    ))}
-                  </ul>
-                  {set.batch_id && (
-                    <button
-                      className="ghost-btn"
-                      disabled={set.undone}
-                      onClick={() => void undoChanges(i)}
-                    >
-                      {set.undone ? 'Undone' : 'Undo these changes'}
-                    </button>
-                  )}
-                </div>
-              );
-            }}
-          />
-        )}
-
-        {hits && (
-          <ul className="note-list" style={{ padding: 0, flex: 1, overflowY: 'auto' }}>
-            {hits.length === 0 && <li className="empty-state">Nothing matches.</li>}
-            {hits.map((hit) => (
-              <li key={hit.chunk_id}>
-                <button className="note-row" onClick={() => void openHit(hit)}>
-                  <span className="note-title">{hit.title || 'Untitled'}</span>
-                  <span className="note-time">
-                    {hit.source_id ? 'source' : 'note'}
-                    {hit.page != null ? ` · p.${hit.page}` : ''}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {error && <p className="form-error">{error}</p>}
-        <form
-          className="ask-input"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
+      )}
+      {!degraded && currentNote && noteDismissed === currentNote.id && (
+        <button
+          className="link-btn ask-focus-restore"
+          onClick={() => setNoteDismissed(null)}
+          title="Send the open note with your questions again"
         >
-          <GrowingTextarea
-            ref={inputRef}
-            value={question}
-            onValueChange={(v) => {
-              setQuestion(v);
-              if (degraded) searchSoon(v);
-            }}
-            onSubmit={() => void submit()}
-            placeholder={messages.length > 0 ? 'Ask a follow-up…' : 'Ask over the whole library…'}
-            aria-label="Question"
-            style={{ flex: 1, fontSize: '1rem' }}
-            disabled={busy}
-          />
-          {!degraded && (
-            <button type="submit" className="primary-btn" disabled={busy || !question.trim()}>
-              Ask
-            </button>
-          )}
-        </form>
-      </div>
-    </div>
+          + Ask about this note
+        </button>
+      )}
+      <form
+        className="ask-input"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <GrowingTextarea
+          ref={inputRef}
+          value={question}
+          onValueChange={(v) => {
+            setQuestion(v);
+            if (degraded) searchSoon(v);
+          }}
+          onSubmit={() => void submit()}
+          placeholder={
+            attachedSelection
+              ? 'Ask about the selected text…'
+              : messages.length > 0
+                ? 'Ask a follow-up…'
+                : 'Ask over the whole library… @ brings in a note'
+          }
+          aria-label="Question"
+          style={{ flex: 1, fontSize: '1rem' }}
+          disabled={busy}
+        />
+        {!degraded && (
+          <SendButton busy={busy} onStop={stop} disabled={!question.trim()} label="Ask" />
+        )}
+      </form>
+      {adding !== null && (
+        <NotePickerDialog
+          title="Add the answer to a note"
+          hint="The answer goes at the end of the note you choose; its text before is kept in History."
+          confirmLabel="Add to note"
+          preferred={currentNote && currentNote.folder_id !== VAULT ? currentNote : null}
+          onPick={(id, title) => void addToNote(id, title)}
+          onClose={() => setAdding(null)}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title="Delete this conversation?"
+          message={`“${conversationLabel(deleting)}” and its answers are deleted. Notes saved from it stay. This cannot be undone.`}
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => void removeConversation(deleting)}
+          onClose={() => setDeleting(null)}
+        />
+      )}
+    </aside>
   );
 }

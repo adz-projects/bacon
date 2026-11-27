@@ -21,17 +21,20 @@ mod import;
 mod library;
 mod lifecycle;
 mod models;
+mod note_context;
 mod openrouter;
 mod organize;
 mod pending;
 mod progress;
 mod prompts;
 mod quote;
+mod read_more;
 mod reference;
 mod reset;
 mod revision;
 mod spellcheck;
 mod state;
+mod turns;
 mod util;
 mod vault;
 mod windows;
@@ -255,6 +258,9 @@ pub fn run() {
             commands::comments::send_comment,
             commands::comments::accept_suggestion,
             commands::comments::reject_suggestion,
+            commands::comments::accept_revision,
+            commands::comments::cancel_waiting_comments,
+            commands::comments::reject_revision,
             commands::comments::insert_thread_slot,
             commands::partner::partner_history,
             commands::partner::send_partner,
@@ -273,6 +279,9 @@ pub fn run() {
             commands::ask::ask_send,
             commands::ask::compile_send,
             commands::ask::save_answer,
+            commands::turns::stop_turn,
+            commands::ask::append_answer,
+            commands::ask::delete_conversation,
             commands::filing::maybe_file_note,
             commands::filing::list_filing_decisions,
             commands::filing::correct_filing_decision,

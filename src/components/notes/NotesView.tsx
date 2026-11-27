@@ -220,6 +220,15 @@ function NoteEditorView() {
     to: number;
     text: string;
   } | null>(null);
+  // The selection is offered to Ask too ("ask about the selected text"),
+  // never from the vault.
+  useEffect(() => {
+    const text = editorSelection?.text.trim() ? editorSelection.text : null;
+    useAskStore
+      .getState()
+      .setSelection(text && note.folder_id !== VAULT ? { noteId: note.id, text } : null);
+  }, [editorSelection, note.id, note.folder_id]);
+  useEffect(() => () => useAskStore.getState().setSelection(null), []);
   const partnerBusy = usePartnerStore((s) => s.busy[note.id] ?? null);
   const autoDiff = usePartnerStore((s) => s.autoDiff);
   // Bumped (once per frame at most) whenever the note's lines move, so the
@@ -342,7 +351,9 @@ function NoteEditorView() {
   // editing. Rebindable in Settings → Hotkeys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || useAskStore.getState().open) return;
+      if (e.defaultPrevented) return;
+      // Keys typed in the docked Ask panel are its own.
+      if (document.querySelector('.ask-panel')?.contains(document.activeElement)) return;
       const bindings = resolveBindings(useConfigStore.getState().config);
       const partner = parseShortcut(bindings.partner);
       if (partner && matchesShortcut(e, partner)) {

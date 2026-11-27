@@ -20,8 +20,9 @@ import AskBox from '@/components/ask/AskBox';
 import SettingsView from '@/components/settings/SettingsView';
 import { resolveBindings } from '@/lib/hotkeys';
 import { openFind } from '@/lib/findTarget';
+import { goBack } from '@/lib/citations';
+import { useNavStore } from '@/stores/navStore';
 import { applyZoom, zoomStep } from '@/lib/zoom';
-import { isAndroid } from '@/lib/platform';
 import WizardView from '@/components/wizard/WizardView';
 
 export default function App() {
@@ -31,7 +32,7 @@ export default function App() {
   const zoom = useConfigStore((s) => s.config?.zoom ?? 1);
   const started = useRef(false);
 
-  // Every window applies the shared zoom (its own webview).
+  // Every window applies the shared note zoom.
   useEffect(() => {
     applyZoom(zoom);
   }, [zoom]);
@@ -97,7 +98,25 @@ export default function App() {
       const ask = parseShortcut(bindings.ask);
       if (ask && matchesShortcut(e, ask)) {
         e.preventDefault();
-        setAskOpen(!useAskStore.getState().open);
+        // Opens and focuses the panel; from inside it, closes it.
+        const panel = document.querySelector<HTMLElement>('.ask-panel');
+        if (!useAskStore.getState().open) setAskOpen(true);
+        else if (panel?.contains(document.activeElement)) setAskOpen(false);
+        else panel?.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+        return;
+      }
+      // Alt+Left: back to where a citation was opened from.
+      if (
+        !e.defaultPrevented &&
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        e.key === 'ArrowLeft' &&
+        useNavStore.getState().back.length > 0
+      ) {
+        e.preventDefault();
+        void goBack();
         return;
       }
       // Ctrl+F outside the note's text: the open note's (or source's) find
@@ -115,9 +134,9 @@ export default function App() {
         openFind();
         return;
       }
-      // Page zoom: Ctrl+= / Ctrl+- / Ctrl+0, fixed like a browser's (the
-      // webview's own zoom hotkeys are off). Android has no setZoom.
-      if (!e.defaultPrevented && e.ctrlKey && !e.altKey && !e.metaKey && !isAndroid()) {
+      // Note zoom: Ctrl+= / Ctrl+- / Ctrl+0 scale the note's text only (the
+      // webview's own zoom hotkeys are off).
+      if (!e.defaultPrevented && e.ctrlKey && !e.altKey && !e.metaKey) {
         const k = e.key;
         const dir =
           k === '=' || k === '+'
@@ -144,7 +163,6 @@ export default function App() {
         e.preventDefault();
         const route = useRouteStore.getState();
         if (route.view === 'wizard') return;
-        if (useAskStore.getState().open) setAskOpen(false);
         const notes = useNotesStore.getState();
         const folder =
           notes.currentNote?.folder_id ?? notes.currentSource?.folder_id ?? notes.selectedFolderId;
@@ -169,12 +187,17 @@ export default function App() {
     <div className="app">
       <TitleBar />
       <Banners />
-      {view === 'notes' && <NotesView />}
-      {view === 'search' && <SearchView />}
-      {view === 'chat' && <FolderChatView />}
-      {view === 'settings' && <SettingsView />}
-      {view === 'wizard' && <WizardView />}
-      {askOpen && <AskBox onClose={() => setAskOpen(false)} />}
+      {/* Ask docks beside whatever is open, so a citation opens next to it. */}
+      <div className="app-body">
+        <div className="app-view">
+          {view === 'notes' && <NotesView />}
+          {view === 'search' && <SearchView />}
+          {view === 'chat' && <FolderChatView />}
+          {view === 'settings' && <SettingsView />}
+          {view === 'wizard' && <WizardView />}
+        </div>
+        {askOpen && view !== 'wizard' && <AskBox onClose={() => setAskOpen(false)} />}
+      </div>
       <Toast />
       <ContextMenu />
     </div>

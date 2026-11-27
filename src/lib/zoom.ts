@@ -1,8 +1,8 @@
-// Whole-page zoom: the webview scales text and chrome together, like a
-// browser's Ctrl+±. The column keeps its measure — the page changes, not the
-// font. Android's webview does not implement setZoom, so it is gated there.
-import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { isAndroid } from './platform';
+// Note zoom (Ctrl+= / Ctrl+- / Ctrl+0): only the note's text grows or
+// shrinks - the open note or source, its title and body - while the rest of
+// the window (lists, panes, chat, controls) stays as it is. It is a CSS
+// factor (`--note-zoom`, base.css) on the editor's font, not the webview's
+// page zoom, so it works the same on every platform.
 
 export const ZOOM_MIN = 0.5;
 export const ZOOM_MAX = 2;
@@ -20,10 +20,7 @@ export function zoomStep(current: number, direction: 1 | -1 | 0): number {
   return clampZoom(current + direction * ZOOM_STEP);
 }
 
-/** Apply a level to this window's webview (a no-op on Android). */
+/** Apply a level to the note text in this window. */
 export function applyZoom(z: number): void {
-  if (isAndroid()) return;
-  void getCurrentWebview()
-    .setZoom(clampZoom(z))
-    .catch(() => {});
+  document.documentElement.style.setProperty('--note-zoom', String(clampZoom(z)));
 }

@@ -92,6 +92,28 @@ pub async fn set_session(pool: &SqlitePool, id: &str, session_id: &str) -> Resul
     Ok(())
 }
 
+/// Rename a conversation (Ask takes its title from the first question).
+pub async fn set_title(pool: &SqlitePool, id: &str, title: &str) -> Result<(), String> {
+    sqlx::query("UPDATE conversations SET title = ? WHERE id = ?")
+        .bind(title)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Delete a conversation; returns its engine session, for the caller to drop.
+pub async fn delete(pool: &SqlitePool, id: &str) -> Result<Option<String>, String> {
+    let conv = get(pool, id).await?;
+    sqlx::query("DELETE FROM conversations WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(conv.session_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

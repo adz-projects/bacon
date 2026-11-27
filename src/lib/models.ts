@@ -39,3 +39,9 @@ export function groupByProvider(models: ModelInfo[]): { provider: string; models
   }
   return [...groups.values()];
 }
+
+/** A model served from a file path shows as its file name. */
+export function displayModelName(model: string): string {
+  const last = model.split(/[\\/]/).filter(Boolean).pop() ?? model;
+  return last.replace(/\.(gguf|litertlm|bin|safetensors)$/i, '');
+}

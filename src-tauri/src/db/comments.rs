@@ -24,6 +24,9 @@ pub struct CommentThread {
     pub finding: Option<String>,
     /// A personal margin note saved without asking the model.
     pub user_note: Option<String>,
+    /// Set on the threads of one partner Revise (its changes, each a pending
+    /// suggestion): `None` for every other thread.
+    pub revision_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +49,7 @@ type ThreadRow = (
     String,
     Option<String>,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -106,6 +110,7 @@ pub async fn create_thread_full(
         status: "open".to_string(),
         finding: finding.map(str::to_string),
         user_note,
+        revision_id: None,
     };
     sqlx::query(
         "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note)
@@ -126,7 +131,7 @@ pub async fn create_thread_full(
 
 pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<CommentThread>, String> {
     let rows = sqlx::query_as::<_, ThreadRow>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note, revision_id
          FROM comment_threads WHERE note_id = ? ORDER BY anchor_start",
     )
     .bind(note_id)
@@ -145,13 +150,14 @@ pub async fn list_threads(pool: &SqlitePool, note_id: &str) -> Result<Vec<Commen
             status: r.6,
             finding: r.7,
             user_note: r.8,
+            revision_id: r.9,
         })
         .collect())
 }
 
 pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, String> {
     let row = sqlx::query_as::<_, ThreadRow>(
-        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note
+        "SELECT id, note_id, anchor_start, anchor_end, anchor_quote, session_id, status, finding, user_note, revision_id
          FROM comment_threads WHERE id = ?",
     )
     .bind(id)
@@ -168,6 +174,7 @@ pub async fn get_thread(pool: &SqlitePool, id: &str) -> Result<CommentThread, St
         status: r.6,
         finding: r.7,
         user_note: r.8,
+        revision_id: r.9,
     })
     .ok_or_else(|| "That thread does not exist".to_string())
 }
@@ -771,6 +778,242 @@ pub async fn reject_suggestion(pool: &SqlitePool, suggestion_id: &str) -> Result
     set_suggestion_status(pool, suggestion_id, "rejected").await
 }
 
+/// A partner Revise waiting for review: its id and how many of its changes
+/// are still pending.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingRevision {
+    pub id: String,
+    pub pending: i64,
+}
+
+/// One change of a Revise, placed on the note as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionChange {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+}
+
+/// The label a Revise change carries in the comment margin.
+pub const REVISION_LABEL: &str = "Partner revision";
+
+/// Mark a Revise's changes on the note: the previous Revise's untaken changes
+/// are set aside first, then each change becomes a thread on its passage with
+/// the change as a pending suggestion. `body` is the note the ranges were
+/// placed in. Returns the new revision, `None` when no change remained.
+pub async fn propose_revision(
+    pool: &SqlitePool,
+    note_id: &str,
+    body: &str,
+    changes: &[RevisionChange],
+) -> Result<Option<PendingRevision>, String> {
+    retire_revision(pool, note_id).await?;
+    let revision_id = new_id("rev");
+    let mut made = 0i64;
+    for change in changes {
+        let quote = &body[change.start..change.end];
+        if quote == change.replacement {
+            continue;
+        }
+        let thread_id = new_id("thread");
+        sqlx::query(
+            "INSERT INTO comment_threads (id, note_id, anchor_start, anchor_end, anchor_quote,
+                                          session_id, status, finding, user_note, revision_id)
+             VALUES (?, ?, ?, ?, ?, NULL, 'open', NULL, NULL, ?)",
+        )
+        .bind(&thread_id)
+        .bind(note_id)
+        .bind(change.start as i64)
+        .bind(change.end as i64)
+        .bind(quote)
+        .bind(&revision_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        add_labelled_suggestion(
+            pool,
+            &thread_id,
+            change.start as i64,
+            change.end as i64,
+            &change.replacement,
+            Some(REVISION_LABEL),
+        )
+        .await?;
+        made += 1;
+    }
+    Ok((made > 0).then_some(PendingRevision {
+        id: revision_id,
+        pending: made,
+    }))
+}
+
+/// The Revise on this note still waiting for review, if any.
+pub async fn pending_revision(
+    pool: &SqlitePool,
+    note_id: &str,
+) -> Result<Option<PendingRevision>, String> {
+    let row = sqlx::query_as::<_, (String, i64)>(
+        "SELECT t.revision_id, count(*) FROM comment_threads t
+         JOIN suggestions s ON s.thread_id = t.id
+         WHERE t.note_id = ? AND t.revision_id IS NOT NULL
+           AND t.status <> 'resolved' AND s.status = 'pending'
+         GROUP BY t.revision_id ORDER BY max(t.rowid) DESC LIMIT 1",
+    )
+    .bind(note_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|(id, pending)| PendingRevision { id, pending }))
+}
+
+/// Set aside every untaken Revise change on the note: pending ones are
+/// rejected and their threads resolved (archived, never deleted).
+pub async fn retire_revision(pool: &SqlitePool, note_id: &str) -> Result<u64, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE suggestions SET status = 'rejected'
+         WHERE status = 'pending' AND thread_id IN
+           (SELECT id FROM comment_threads WHERE note_id = ? AND revision_id IS NOT NULL)",
+    )
+    .bind(note_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let done = sqlx::query(
+        "UPDATE comment_threads SET status = 'resolved'
+         WHERE note_id = ? AND revision_id IS NOT NULL AND status <> 'resolved'",
+    )
+    .bind(note_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(done.rows_affected())
+}
+
+/// Reject every pending change of one Revise and put its threads away.
+pub async fn reject_revision(
+    pool: &SqlitePool,
+    note_id: &str,
+    revision_id: &str,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE suggestions SET status = 'rejected'
+         WHERE status = 'pending' AND thread_id IN
+           (SELECT id FROM comment_threads WHERE note_id = ? AND revision_id = ?)",
+    )
+    .bind(note_id)
+    .bind(revision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE comment_threads SET status = 'resolved'
+         WHERE note_id = ? AND revision_id = ? AND status <> 'resolved'",
+    )
+    .bind(note_id)
+    .bind(revision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What accepting a whole Revise did.
+#[derive(Debug, Clone, Serialize)]
+pub struct AcceptedRevision {
+    pub note: super::notes::Note,
+    /// Changes applied.
+    pub applied: usize,
+    /// Changes whose passage is gone from the note (left pending, detached).
+    pub skipped: usize,
+}
+
+/// Accept every pending change of one Revise in a single edit: one version
+/// snapshot first, every change placed by its quote on the note as it is
+/// now, applied together, the threads put away and every anchor re-found.
+/// A change whose passage is gone is skipped (its thread detaches); two
+/// changes whose passages now overlap fail the whole accept.
+pub async fn accept_revision(
+    pool: &SqlitePool,
+    note_id: &str,
+    revision_id: &str,
+) -> Result<AcceptedRevision, String> {
+    let _guard = super::note_lock(note_id).await;
+    let note = super::notes::get(pool, note_id).await?;
+    let rows = sqlx::query_as::<_, (String, String, String, i64, String)>(
+        "SELECT s.id, t.id, t.anchor_quote, t.anchor_start, s.replacement
+         FROM comment_threads t JOIN suggestions s ON s.thread_id = t.id
+         WHERE t.note_id = ? AND t.revision_id = ? AND s.status = 'pending'
+           AND t.status <> 'resolved'",
+    )
+    .bind(note_id)
+    .bind(revision_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Err("Those changes were already handled".to_string());
+    }
+    let mut placed: Vec<(usize, usize, &str, &str, &str)> = Vec::new();
+    let mut skipped = 0usize;
+    for (sugg_id, thread_id, quote, hint, replacement) in &rows {
+        match refind_anchor(&note.body_md, quote, (*hint).max(0) as usize) {
+            Some((start, end)) => placed.push((start, end, replacement, sugg_id, thread_id)),
+            None => skipped += 1,
+        }
+    }
+    placed.sort_by_key(|p| p.0);
+    if placed.windows(2).any(|w| w[0].1 > w[1].0) {
+        return Err(
+            "Two of these changes now overlap in the note, so none was applied. Accept them one \
+             at a time instead."
+                .to_string(),
+        );
+    }
+    if placed.is_empty() {
+        return Err("The passages these changes were for are no longer in the note".to_string());
+    }
+    let mut body = note.body_md.clone();
+    for (start, end, replacement, _, _) in placed.iter().rev() {
+        body.replace_range(*start..*end, replacement);
+    }
+    super::versions::snapshot_if_changed(pool, note_id, "suggestion").await?;
+    let updated = super::notes::update(pool, note_id, None, Some(&body)).await?;
+    for (_, _, _, sugg_id, thread_id) in &placed {
+        set_suggestion_status(pool, sugg_id, "accepted").await?;
+        sqlx::query("UPDATE comment_threads SET status = 'resolved' WHERE id = ?")
+            .bind(thread_id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    refind_all(pool, note_id, &updated.body_md).await?;
+    Ok(AcceptedRevision {
+        note: updated,
+        applied: placed.len(),
+        skipped,
+    })
+}
+
+/// After one Revise change is accepted or rejected on its own, its thread is
+/// done: put it away so the margin keeps only what still needs a decision.
+pub async fn settle_revision_thread(pool: &SqlitePool, thread_id: &str) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE comment_threads SET status = 'resolved'
+         WHERE id = ? AND revision_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM suggestions s
+                           WHERE s.thread_id = comment_threads.id AND s.status = 'pending')",
+    )
+    .bind(thread_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1151,6 +1394,148 @@ mod tests {
         assert_eq!(
             get_thread(&pool, &thread.id).await.unwrap().anchor_quote,
             "[YOUR TURN: detail]"
+        );
+    }
+
+    async fn revised_note(pool: &SqlitePool) -> notes::Note {
+        let note = notes::create_note(pool, None, "Draft").await.unwrap();
+        notes::update(pool, &note.id, None, Some("One fish. Two fish. Red fish."))
+            .await
+            .unwrap()
+    }
+
+    fn change(body: &str, quote: &str, replacement: &str) -> RevisionChange {
+        let start = body.find(quote).unwrap();
+        RevisionChange {
+            start,
+            end: start + quote.len(),
+            replacement: replacement.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revise_becomes_pending_suggestions_and_accept_all_applies_them_once() {
+        let pool = test_pool().await;
+        let note = revised_note(&pool).await;
+        let body = note.body_md.clone();
+        let rev = propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[
+                change(&body, "One fish.", "1 fish."),
+                change(&body, "Red fish.", "Blue fish."),
+            ],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(rev.pending, 2);
+        assert_eq!(
+            pending_revision(&pool, &note.id).await.unwrap(),
+            Some(rev.clone())
+        );
+        // Nothing changed in the note yet.
+        assert_eq!(notes::get(&pool, &note.id).await.unwrap().body_md, body);
+
+        let versions_before = versions::list(&pool, &note.id).await.unwrap().len();
+        let done = accept_revision(&pool, &note.id, &rev.id).await.unwrap();
+        assert_eq!(done.note.body_md, "1 fish. Two fish. Blue fish.");
+        assert_eq!((done.applied, done.skipped), (2, 0));
+        assert_eq!(
+            versions::list(&pool, &note.id).await.unwrap().len(),
+            versions_before + 1,
+            "one snapshot for the whole revision"
+        );
+        assert_eq!(pending_revision(&pool, &note.id).await.unwrap(), None);
+        assert!(list_threads(&pool, &note.id)
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.status == "resolved"));
+    }
+
+    #[tokio::test]
+    async fn accept_all_places_changes_on_the_note_as_it_is_now() {
+        let pool = test_pool().await;
+        let note = revised_note(&pool).await;
+        let body = note.body_md.clone();
+        let rev = propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[change(&body, "Red fish.", "Blue fish.")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        notes::update(
+            &pool,
+            &note.id,
+            None,
+            Some("Intro. One fish. Two fish. Red fish."),
+        )
+        .await
+        .unwrap();
+        let done = accept_revision(&pool, &note.id, &rev.id).await.unwrap();
+        assert_eq!(done.note.body_md, "Intro. One fish. Two fish. Blue fish.");
+    }
+
+    #[tokio::test]
+    async fn reject_all_and_a_newer_revise_set_the_changes_aside() {
+        let pool = test_pool().await;
+        let note = revised_note(&pool).await;
+        let body = note.body_md.clone();
+        let first = propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[change(&body, "Two fish.", "2 fish.")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let second = propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[change(&body, "One fish.", "1 fish.")],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(
+            pending_revision(&pool, &note.id).await.unwrap(),
+            Some(second.clone())
+        );
+        reject_revision(&pool, &note.id, &second.id).await.unwrap();
+        assert_eq!(pending_revision(&pool, &note.id).await.unwrap(), None);
+        assert_eq!(notes::get(&pool, &note.id).await.unwrap().body_md, body);
+    }
+
+    #[tokio::test]
+    async fn one_change_taken_on_its_own_puts_its_thread_away() {
+        let pool = test_pool().await;
+        let note = revised_note(&pool).await;
+        let body = note.body_md.clone();
+        propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[change(&body, "Two fish.", "2 fish.")],
+        )
+        .await
+        .unwrap();
+        let thread = list_threads(&pool, &note.id).await.unwrap().remove(0);
+        assert!(thread.revision_id.is_some());
+        let sugg = suggestions_for(&pool, &thread.id).await.unwrap().remove(0);
+        assert_eq!(sugg.label.as_deref(), Some(REVISION_LABEL));
+        accept_suggestion(&pool, &sugg.id).await.unwrap();
+        settle_revision_thread(&pool, &thread.id).await.unwrap();
+        assert_eq!(
+            get_thread(&pool, &thread.id).await.unwrap().status,
+            "resolved"
         );
     }
 }

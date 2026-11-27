@@ -15,6 +15,9 @@ import type {
   CommentStatusEvent,
   Config,
   Conversation,
+  AcceptedRevision,
+  AskFocus,
+  TurnKind,
   DownloadProgress,
   EmbeddingStatus,
   EngineInfo,
@@ -244,6 +247,17 @@ export const ipc = {
   acceptSuggestion: (suggestionId: string, replacement: string | null = null) =>
     invoke<Note>('accept_suggestion', { suggestionId, replacement }),
   rejectSuggestion: (suggestionId: string) => invoke<void>('reject_suggestion', { suggestionId }),
+  /** Accept / reject every pending change of a partner Revise. */
+  acceptRevision: (noteId: string, revisionId: string) =>
+    invoke<AcceptedRevision>('accept_revision', { noteId, revisionId }),
+  rejectRevision: (noteId: string, revisionId: string) =>
+    invoke<void>('reject_revision', { noteId, revisionId }),
+  /** Stop a running reply (Ask/folder chat by conversation, a comment by
+      thread, the partner by note). */
+  stopTurn: (kind: TurnKind, id: string) => invoke<void>('stop_turn', { kind, id }),
+  /** Take back a thread's comments waiting for a model; returns their text. */
+  cancelWaitingComments: (threadId: string) =>
+    invoke<string>('cancel_waiting_comments', { threadId }),
   insertThreadSlot: (threadId: string, replacement: string) =>
     invoke<Note>('insert_thread_slot', { threadId, replacement }),
 
@@ -280,8 +294,12 @@ export const ipc = {
     invoke<Conversation[]>('list_conversations', { scopeFolderId }),
   conversationHistory: (conversationId: string) =>
     invoke<HistoryMessage[]>('conversation_history', { conversationId }),
-  askSend: (conversationId: string, question: string) =>
-    invoke<void>('ask_send', { conversationId, question }),
+  askSend: (conversationId: string, question: string, focus: AskFocus | null = null) =>
+    invoke<void>('ask_send', { conversationId, question, focus }),
+  deleteConversation: (conversationId: string) =>
+    invoke<void>('delete_conversation', { conversationId }),
+  /** Add an answer to the end of an existing note. */
+  appendAnswer: (noteId: string, body: string) => invoke<Note>('append_answer', { noteId, body }),
   compileSend: (conversationId: string, itemIds: string[]) =>
     invoke<void>('compile_send', { conversationId, itemIds }),
   saveAnswer: (title: string, body: string, folderId: string | null) =>

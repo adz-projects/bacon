@@ -11,6 +11,7 @@ export type SettingsSection =
   | 'vault'
   | 'appearance'
   | 'hotkeys'
+  | 'style'
   | 'advanced';
 
 interface RouteState {

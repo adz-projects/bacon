@@ -119,7 +119,7 @@ pub fn for_critique(raw: Option<&str>) -> Option<String> {
     ))
 }
 
-/// Notes currently marked with `author_context_tag` (for Settings → AI models).
+/// Notes currently marked with `author_context_tag` (for Settings → Style Calibration).
 #[tauri::command]
 pub async fn list_author_context_notes(app: AppHandle) -> Result<Vec<NoteSummary>, String> {
     let tag_name = {

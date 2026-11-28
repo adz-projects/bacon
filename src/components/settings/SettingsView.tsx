@@ -7,6 +7,7 @@ import FilingPanel from './FilingPanel';
 import HelperModelsPanel from './HelperModelsPanel';
 import VaultPanel from './VaultPanel';
 import HotkeysPanel from './HotkeysPanel';
+import StyleCalibrationPanel from './StyleCalibrationPanel';
 import AppearancePanel from './AppearancePanel';
 import AdvancedPanel from './AdvancedPanel';
 
@@ -20,6 +21,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'vault', label: 'Vault' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'hotkeys', label: 'Hotkeys' },
+  { id: 'style', label: 'Style Calibration' },
   { id: 'advanced', label: 'Advanced' },
 ];
 
@@ -51,6 +53,7 @@ export default function SettingsView() {
         {section === 'vault' && <VaultPanel />}
         {section === 'appearance' && <AppearancePanel />}
         {section === 'hotkeys' && <HotkeysPanel />}
+        {section === 'style' && <StyleCalibrationPanel />}
         {section === 'advanced' && <AdvancedPanel />}
       </div>
     </div>

@@ -44,6 +44,8 @@ export interface Config {
   grant_mentioned_paths: boolean;
   /** Tag marking notes to include as author context in Partner, Critique, and Comments. */
   author_context_tag: string;
+  /** The note holding the user's style sheet (Style Calibration); null = none. */
+  style_sheet_note_id: string | null;
   /** While-you-type typography (Appearance), each on by default. The dash
       toggle governs only the conversions, not the markdown-correctness escapes. */
   smart_quotes: boolean;

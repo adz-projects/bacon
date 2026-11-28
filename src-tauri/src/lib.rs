@@ -280,6 +280,7 @@ pub fn run() {
             commands::ask::compile_send,
             commands::ask::save_answer,
             commands::turns::stop_turn,
+            commands::style::build_style_sheet,
             commands::ask::append_answer,
             commands::ask::delete_conversation,
             commands::filing::maybe_file_note,

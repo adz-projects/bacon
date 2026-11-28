@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::bigtiny::{chat, failover};
 use crate::db::{comments, notes, partners, versions};
@@ -569,23 +569,29 @@ async fn partner_turn(
         .await
         .unwrap_or_default();
 
-    let author_tag = {
-        app.state::<crate::state::AppState>()
-            .config
-            .lock()
-            .unwrap()
-            .effective_author_tag()
-            .map(str::to_string)
+    // The style sheet every turn; the tagged notes too on a write (voice
+    // matters most there) or when there is no style sheet. Each goes whole
+    // only when this chat has not seen it as it is. A critique reads both,
+    // whole, once.
+    let (author_tag, sheet_id) = crate::author_context::settings(app);
+    let calibration = crate::author_context::load_calibration(
+        &pool,
+        author_tag.as_deref(),
+        sheet_id.as_deref(),
+        Some(note_id),
+    )
+    .await;
+    let critique_author = calibration.combined();
+    let author = if critiquing {
+        crate::author_context::AuthorTurn::default()
+    } else {
+        crate::author_context::AuthorTurn::plan(&session_id, &calibration, writes)
     };
-    let author_ctx = crate::author_context::load(&pool, author_tag.as_deref(), Some(note_id))
-        .await
-        .ok()
-        .flatten();
-    if author_ctx.is_some() {
+    if calibration != crate::author_context::Calibration::default() {
         emit_partner_status(
             app,
             note_id,
-            "Reading your author context…",
+            "Reading your style calibration…",
             StatusPhase::Prep,
         );
     }
@@ -629,7 +635,7 @@ async fn partner_turn(
                 &sent,
                 selected_quote,
                 &context,
-                author_ctx.as_deref(),
+                &author.section,
                 &protected,
                 &open_comments,
                 message,
@@ -639,7 +645,7 @@ async fn partner_turn(
                 &note.title,
                 &note.body_md,
                 &context,
-                author_ctx.as_deref(),
+                critique_author.as_deref(),
                 message,
             ),
             _ => partner_write_prompt_with(
@@ -648,7 +654,7 @@ async fn partner_turn(
                 &note_for_prompt,
                 selected_quote,
                 &context,
-                author_ctx.as_deref(),
+                &author.section,
                 &protected,
                 &open_comments,
                 message,
@@ -699,6 +705,11 @@ async fn partner_turn(
     )
     .await
     .inspect_err(|_| crate::note_context::forget(&session_id))?;
+    author.settle(
+        &session_id,
+        !outcome.text.trim().is_empty(),
+        outcome.compacted,
+    );
     crate::note_context::settle(
         &session_id,
         crate::note_context::NOTE,
@@ -1283,7 +1294,7 @@ fn partner_prompt(title: &str, body: &str, passages: &str, message: &str) -> Str
         &Sent::Full,
         None,
         passages,
-        None,
+        "",
         &[],
         "",
         message,
@@ -1297,7 +1308,7 @@ fn partner_prompt_with(
     sent: &Sent,
     selection: Option<&str>,
     passages: &str,
-    author_context: Option<&str>,
+    author_section: &str,
     protected: &[partners::ProtectedSpan],
     open_comments: &str,
     message: &str,
@@ -1307,7 +1318,7 @@ fn partner_prompt_with(
     } else {
         passages
     };
-    let author_block = crate::author_context::prompt_section(author_context);
+    let author_block = author_section;
     let protected_block = super::comments::format_protected_passages(protected);
     let selection_block = selection
         .map(str::trim)
@@ -1344,7 +1355,7 @@ fn partner_write_prompt(
     passages: &str,
     message: &str,
 ) -> String {
-    partner_write_prompt_with(turn, title, body, None, passages, None, &[], "", message)
+    partner_write_prompt_with(turn, title, body, None, passages, "", &[], "", message)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1354,7 +1365,7 @@ fn partner_write_prompt_with(
     body: &str,
     selection: Option<&str>,
     passages: &str,
-    author_context: Option<&str>,
+    author_section: &str,
     protected: &[partners::ProtectedSpan],
     open_comments: &str,
     message: &str,
@@ -1383,7 +1394,7 @@ fn partner_write_prompt_with(
          conversation and anything the user adds in their message below, in the user's voice \
          and terms."
     };
-    let author_block = crate::author_context::prompt_section(author_context);
+    let author_block = author_section;
     let protected_block = super::comments::format_protected_passages(protected);
     let selection_block = selection
         .map(str::trim)
@@ -1950,7 +1961,7 @@ mod tests {
             &Sent::Full,
             Some("BODY"),
             "PASSAGES",
-            Some("Voice: dry"),
+            &crate::author_context::prompt_section(Some("Voice: dry")),
             &[partners::ProtectedSpan {
                 title: "Opener".into(),
                 quote: "BODY".into(),

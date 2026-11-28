@@ -14,6 +14,7 @@ pub mod reference;
 pub mod search;
 pub mod sources;
 pub mod stack;
+pub mod style;
 pub mod titles;
 pub mod turns;
 pub mod vault;

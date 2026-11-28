@@ -380,24 +380,22 @@ pub async fn run_comment(
         &thread.anchor_quote,
         thread.anchor_start as usize,
     );
-    let author_tag = {
-        use tauri::Manager as _;
-        app.state::<crate::state::AppState>()
-            .config
-            .lock()
-            .unwrap()
-            .effective_author_tag()
-            .map(str::to_string)
-    };
-    let author_ctx = crate::author_context::load(&pool, author_tag.as_deref(), Some(&note.id))
-        .await
-        .ok()
-        .flatten();
-    if author_ctx.is_some() {
+    // The style sheet (and, without one, the tagged notes), sent whole only
+    // when this thread has not seen it as it is.
+    let (author_tag, sheet_id) = crate::author_context::settings(app);
+    let calibration = crate::author_context::load_calibration(
+        &pool,
+        author_tag.as_deref(),
+        sheet_id.as_deref(),
+        Some(&note.id),
+    )
+    .await;
+    let author = crate::author_context::AuthorTurn::plan(&session_id, &calibration, false);
+    if calibration != crate::author_context::Calibration::default() {
         emit_comment_status(
             app,
             thread_id,
-            "Reading your author context…",
+            "Reading your style calibration…",
             crate::progress::StatusPhase::Prep,
         );
     }
@@ -414,7 +412,7 @@ pub async fn run_comment(
             &context,
             thread.finding.as_deref(),
             thread.user_note.as_deref(),
-            author_ctx.as_deref(),
+            &author.section,
             &protected,
             message,
         ),
@@ -455,6 +453,9 @@ pub async fn run_comment(
             o.compacted,
         ),
         Err(_) => crate::note_context::forget(&session_id),
+    }
+    if let Ok(o) = &outcome {
+        author.settle(&session_id, !o.text.trim().is_empty(), o.compacted);
     }
     let outcome = match outcome {
         Ok(outcome) if outcome.stopped => {
@@ -568,7 +569,7 @@ pub(crate) fn mark_selection(body: &str, quote: &str, hint: usize) -> String {
 #[cfg(test)]
 fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message: &str) -> String {
     let note = crate::note_context::note_block(title, body, &crate::note_context::Sent::Full);
-    comment_prompt_with(&note, quote, passages, None, None, None, &[], message)
+    comment_prompt_with(&note, quote, passages, None, None, "", &[], message)
 }
 
 /// Format protected passages (from Critique's "What's strong") for prompts.
@@ -613,7 +614,7 @@ fn comment_prompt_with(
     passages: &str,
     finding: Option<&str>,
     user_note: Option<&str>,
-    author_context: Option<&str>,
+    author_section: &str,
     protected: &[crate::db::partners::ProtectedSpan],
     message: &str,
 ) -> String {
@@ -642,7 +643,7 @@ fn comment_prompt_with(
         .filter(|n| !n.is_empty())
         .map(|n| format!("<author_margin_note>\n{n}\n</author_margin_note>\n\n"))
         .unwrap_or_default();
-    let author_block = crate::author_context::prompt_section(author_context);
+    let author_block = author_section;
     let protected_block = format_protected_passages(protected);
     let sourcing = crate::prompts::sourcing_rules("never inside an `edit` fence");
     format!(
@@ -1000,7 +1001,7 @@ mod tests {
             "P",
             None,
             Some("Check tone"),
-            Some("Voice: dry"),
+            &crate::author_context::prompt_section(Some("Voice: dry")),
             &[],
             "rewrite",
         );
@@ -1078,7 +1079,7 @@ mod tests {
             "P",
             Some("**Fix 1**: hedges"),
             None,
-            None,
+            "",
             &[],
             "why?",
         );

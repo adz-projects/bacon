@@ -286,6 +286,8 @@ export const ipc = {
   setPartnerSettings: (noteId: string, model: ModelRef | null, effort: string | null) =>
     invoke<void>('set_partner_settings', { noteId, model, effort }),
   listAuthorContextNotes: () => invoke<NoteSummary[]>('list_author_context_notes'),
+  /** Build or rebuild the style sheet note from the calibration notes. */
+  buildStyleSheet: () => invoke<Note>('build_style_sheet'),
 
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>

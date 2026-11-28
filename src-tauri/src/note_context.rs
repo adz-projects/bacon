@@ -162,6 +162,21 @@ pub fn note_block(title: &str, body: &str, sent: &Sent) -> String {
     }
 }
 
+/// Any element of a prompt, in full or as unchanged / changes.
+pub fn element(tag: &str, body: &str, sent: &Sent) -> String {
+    match sent {
+        Sent::Full => format!("<{tag}>\n{body}\n</{tag}>"),
+        Sent::Unchanged => format!(
+            "<{tag} unchanged=\"true\">\n(Exactly as in your previous turn in this conversation; \
+             use that one.)\n</{tag}>"
+        ),
+        Sent::Changes(diff) => format!(
+            "<{tag} changes=\"since your previous turn\">\n(The one from your previous turn with \
+             these changes - a unified diff: \"-\" removed, \"+\" added.)\n{diff}\n</{tag}>"
+        ),
+    }
+}
+
 /// The `<library_map>` element for an Ask prompt.
 pub fn map_block(map: &str, sent: &Sent) -> String {
     match sent {

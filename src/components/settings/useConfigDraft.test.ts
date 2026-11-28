@@ -33,6 +33,7 @@ const base: Config = {
   partner_mcp_servers: [],
   grant_mentioned_paths: true,
   author_context_tag: 'author-context',
+  style_sheet_note_id: null,
   smart_quotes: true,
   smart_ellipses: true,
   smart_dashes: true,

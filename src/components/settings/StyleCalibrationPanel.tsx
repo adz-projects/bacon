@@ -16,6 +16,7 @@ export default function StyleCalibrationPanel() {
   const { draft, set, save, saving, error } = useConfigDraft();
   const savedTag = useConfigStore((s) => s.config?.author_context_tag ?? '');
   const [notes, setNotes] = useState<NoteSummary[]>([]);
+  const [notesOpen, setNotesOpen] = useState(false);
   const sheetId = useConfigStore((s) => s.config?.style_sheet_note_id ?? null);
   const [sheet, setSheet] = useState<Note | null>(null);
   const [building, setBuilding] = useState(false);
@@ -134,13 +135,24 @@ export default function StyleCalibrationPanel() {
       </div>
       {savedTag.trim() !== '' && (
         <div className="field" style={{ marginTop: '0.5rem' }}>
-          <span className="hint">
-            {notes.length === 0
-              ? `No notes are tagged #${savedTag.trim()} yet. Tag a note from its header Tags button.`
-              : `Notes calibrating the assistant (${notes.length}):`}
-          </span>
-          {notes.length > 0 && (
-            <div className="author-context-list">
+          {notes.length === 0 ? (
+            <span className="hint">
+              No notes are tagged #{savedTag.trim()} yet. Tag a note from its header Tags button.
+            </span>
+          ) : (
+            // Folded by default: the list can be long.
+            <button
+              type="button"
+              className="disclosure-toggle"
+              aria-expanded={notesOpen}
+              aria-controls="calibration-notes"
+              onClick={() => setNotesOpen((v) => !v)}
+            >
+              {notesOpen ? '▾' : '▸'} Notes calibrating the assistant ({notes.length})
+            </button>
+          )}
+          {notes.length > 0 && notesOpen && (
+            <div className="author-context-list" id="calibration-notes">
               {notes.map((n) => (
                 <button
                   key={n.id}

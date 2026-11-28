@@ -3604,6 +3604,23 @@ kbd {
   box-shadow: 0 0 8px rgba(82, 235, 115, 0.16);
 }
 
+/* A ▸/▾ heading that folds a list (Settings → Style Calibration). */
+.disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0;
+  border: none;
+  background: none;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.disclosure-toggle:hover {
+  color: var(--text);
+}
+
 /* A plain text button (Reply, Take back, + Ask about this note). */
 .link-btn {
   padding: 0;

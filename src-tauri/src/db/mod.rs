@@ -13,6 +13,7 @@ pub mod partners;
 pub mod search;
 pub mod source_notes;
 pub mod sources;
+pub mod style_evidence;
 pub mod tags;
 pub mod vectors;
 pub mod versions;

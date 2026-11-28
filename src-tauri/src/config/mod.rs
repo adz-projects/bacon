@@ -151,6 +151,9 @@ pub struct Config {
     /// Calibration): built by a model from the tagged notes, then the user's
     /// to edit. `None` = no style sheet; the tagged notes calibrate alone.
     pub style_sheet_note_id: Option<String>,
+    /// When the style sheet was last built (RFC 3339): edits recorded after
+    /// it are "new" until the next Rebuild folds them in.
+    pub style_sheet_built_at: Option<String>,
     /// While-you-type typography (Settings → Appearance), each on by default.
     /// The dash toggle governs only the `--` → em / digit-`-`-digit → en
     /// conversions; the escapes that keep markdown correct stay on regardless.
@@ -211,6 +214,7 @@ impl Default for Config {
             grant_mentioned_paths: true,
             author_context_tag: "author-context".to_string(),
             style_sheet_note_id: None,
+            style_sheet_built_at: None,
             smart_quotes: true,
             smart_ellipses: true,
             smart_dashes: true,

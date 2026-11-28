@@ -146,6 +146,12 @@ pub(crate) async fn after_move(app: &AppHandle, id: &str, was_in_vault: bool, fo
         if let Err(e) = super::partner::purge_partner(app, id).await {
             tracing::warn!("could not remove a vault note's partner conversation: {e}");
         }
+        // What the user did with its proposed edits is note text too.
+        if let Ok(pool) = pool(app) {
+            if let Err(e) = crate::db::style_evidence::purge_note(&pool, id).await {
+                tracing::warn!("could not remove a vault note's style evidence: {e}");
+            }
+        }
     }
     if was_in_vault && folder_id != crate::db::VAULT {
         reindex_in_background(app, id);

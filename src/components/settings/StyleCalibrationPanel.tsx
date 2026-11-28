@@ -21,6 +21,21 @@ export default function StyleCalibrationPanel() {
   const [building, setBuilding] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
   const [confirmRebuild, setConfirmRebuild] = useState(false);
+  // Edits (accepted, edited, rejected suggestions) recorded since the last
+  // build: what a Rebuild would fold in.
+  const [newEdits, setNewEdits] = useState(0);
+  const builtAt = useConfigStore((s) => s.config?.style_sheet_built_at ?? null);
+  useEffect(() => {
+    let live = true;
+    void ipc
+      .styleEvidenceStatus()
+      .then((n) => live && setNewEdits(n))
+      .catch(() => live && setNewEdits(0));
+    return () => {
+      live = false;
+    };
+  }, [builtAt, sheetId, building]);
+  const canBuild = !building && savedTag.trim() !== '' && (notes.length > 0 || newEdits > 0);
 
   // The style sheet note, if it still exists.
   useEffect(() => {
@@ -149,11 +164,18 @@ export default function StyleCalibrationPanel() {
 
       <h3>Style sheet</h3>
       <p className="hint" style={{ maxWidth: '640px' }}>
-        A short guide to how you write and how you want to be edited, distilled from the notes
-        above. It is an ordinary note: correct anything it gets wrong and your edits are what the
-        assistant follows. With a style sheet, comments and the partner read it every turn and read
-        the notes themselves only when writing or critiquing.
+        A short guide to how you write and how you want to be edited, distilled from the notes above
+        and from how you answer the assistant&apos;s proposed edits (what you accept, change or
+        reject). It is an ordinary note: correct anything it gets wrong and your edits are what the
+        assistant follows; a rebuild keeps your corrections. With a style sheet, comments and the
+        partner read it every turn and read the notes themselves only when writing or critiquing.
       </p>
+      {newEdits > 0 && (
+        <p className="hint" role="status">
+          {newEdits} edit{newEdits === 1 ? '' : 's'} recorded{' '}
+          {sheet ? 'since your style sheet was built — Rebuild to fold them in.' : 'so far.'}
+        </p>
+      )}
       {sheet ? (
         <div className="form-actions">
           <button type="button" className="ghost-btn" onClick={() => openNote(sheet.id)}>
@@ -162,10 +184,10 @@ export default function StyleCalibrationPanel() {
           <button
             type="button"
             className="ghost-btn"
-            disabled={building || notes.length === 0}
+            disabled={!canBuild}
             onClick={() => setConfirmRebuild(true)}
           >
-            {building ? 'Rebuilding…' : 'Rebuild from my notes'}
+            {building ? 'Rebuilding…' : 'Rebuild'}
           </button>
           <button
             type="button"
@@ -182,19 +204,21 @@ export default function StyleCalibrationPanel() {
           <button
             type="button"
             className="primary-btn"
-            disabled={building || notes.length === 0 || savedTag.trim() === ''}
+            disabled={!canBuild}
             onClick={() => void build()}
           >
             {building ? 'Reading your notes…' : 'Build my style sheet'}
           </button>
-          {notes.length === 0 && <span className="hint">Tag at least one note first.</span>}
+          {notes.length === 0 && newEdits === 0 && (
+            <span className="hint">Tag at least one note first.</span>
+          )}
         </div>
       )}
       {buildError && <p className="form-error">{buildError}</p>}
       {confirmRebuild && sheet && (
         <ConfirmDialog
           title="Rebuild your style sheet?"
-          message="The model writes it again from your tagged notes, replacing its text, including any corrections you made. The current text is kept in the note's History."
+          message="The model writes it again from your tagged notes and the edits recorded since, keeping the corrections you made to it unless your notes or edits clearly contradict them. The current text is kept in the note's History."
           confirmLabel="Rebuild"
           onConfirm={() => void build()}
           onClose={() => setConfirmRebuild(false)}

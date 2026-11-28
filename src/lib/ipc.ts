@@ -288,6 +288,8 @@ export const ipc = {
   listAuthorContextNotes: () => invoke<NoteSummary[]>('list_author_context_notes'),
   /** Build or rebuild the style sheet note from the calibration notes. */
   buildStyleSheet: () => invoke<Note>('build_style_sheet'),
+  /** Edits recorded since the style sheet was last built. */
+  styleEvidenceStatus: () => invoke<number>('style_evidence_status'),
 
   askContext: () => invoke<AskContext>('ask_context'),
   startConversation: (scopeFolderId: string | null, title: string | null) =>

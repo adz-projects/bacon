@@ -653,6 +653,9 @@ pub async fn accept_suggestion_with(
     if claimed.rows_affected() == 0 {
         return Err("That suggestion was already handled".to_string());
     }
+    // What the model proposed, kept for the style evidence before an edit
+    // replaces it.
+    let proposed = suggestion.replacement.clone();
     // Apply custom text in memory first; only persist it once the note edit
     // succeeds so a rolled-back failure preserves the model's original proposal.
     if let Some(ref edited) = custom {
@@ -664,6 +667,22 @@ pub async fn accept_suggestion_with(
         let _ = set_suggestion_status(pool, suggestion_id, "pending").await;
     }
     let (updated, start, new_body) = applied?;
+    let edited_text = custom.as_deref().filter(|c| *c != proposed);
+    super::style_evidence::record(
+        pool,
+        &thread.note_id,
+        if edited_text.is_some() {
+            super::style_evidence::Kind::Edited
+        } else {
+            super::style_evidence::Kind::Accepted
+        },
+        evidence_source(&thread),
+        suggestion.label.as_deref(),
+        &thread.anchor_quote,
+        &proposed,
+        edited_text,
+    )
+    .await;
     if let Some(edited) = custom {
         let _ = sqlx::query("UPDATE suggestions SET replacement = ? WHERE id = ?")
             .bind(&edited)
@@ -775,7 +794,32 @@ pub async fn reject_suggestion(pool: &SqlitePool, suggestion_id: &str) -> Result
     if suggestion.status != "pending" {
         return Err("That suggestion was already handled".to_string());
     }
-    set_suggestion_status(pool, suggestion_id, "rejected").await
+    set_suggestion_status(pool, suggestion_id, "rejected").await?;
+    if let Ok(thread) = get_thread(pool, &suggestion.thread_id).await {
+        super::style_evidence::record(
+            pool,
+            &thread.note_id,
+            super::style_evidence::Kind::Rejected,
+            evidence_source(&thread),
+            suggestion.label.as_deref(),
+            &thread.anchor_quote,
+            &suggestion.replacement,
+            None,
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Where a proposed edit came from, for the style evidence.
+fn evidence_source(thread: &CommentThread) -> &'static str {
+    if thread.revision_id.is_some() {
+        "revision"
+    } else if thread.finding.is_some() {
+        "critique"
+    } else {
+        "comment"
+    }
 }
 
 /// A partner Revise waiting for review: its id and how many of its changes
@@ -897,6 +941,16 @@ pub async fn reject_revision(
     note_id: &str,
     revision_id: &str,
 ) -> Result<(), String> {
+    let declined = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT t.anchor_quote, s.replacement, s.label
+         FROM comment_threads t JOIN suggestions s ON s.thread_id = t.id
+         WHERE t.note_id = ? AND t.revision_id = ? AND s.status = 'pending'",
+    )
+    .bind(note_id)
+    .bind(revision_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query(
         "UPDATE suggestions SET status = 'rejected'
@@ -918,6 +972,19 @@ pub async fn reject_revision(
     .await
     .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
+    for (quote, replacement, label) in &declined {
+        super::style_evidence::record(
+            pool,
+            note_id,
+            super::style_evidence::Kind::Rejected,
+            "revision",
+            label.as_deref(),
+            quote,
+            replacement,
+            None,
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -982,6 +1049,19 @@ pub async fn accept_revision(
     }
     super::versions::snapshot_if_changed(pool, note_id, "suggestion").await?;
     let updated = super::notes::update(pool, note_id, None, Some(&body)).await?;
+    for (start, end, replacement, _, _) in &placed {
+        super::style_evidence::record(
+            pool,
+            note_id,
+            super::style_evidence::Kind::Accepted,
+            "revision",
+            Some(REVISION_LABEL),
+            &note.body_md[*start..*end],
+            replacement,
+            None,
+        )
+        .await;
+    }
     for (_, _, _, sugg_id, thread_id) in &placed {
         set_suggestion_status(pool, sugg_id, "accepted").await?;
         sqlx::query("UPDATE comment_threads SET status = 'resolved' WHERE id = ?")
@@ -1537,5 +1617,49 @@ mod tests {
             get_thread(&pool, &thread.id).await.unwrap().status,
             "resolved"
         );
+    }
+
+    #[tokio::test]
+    async fn answers_to_proposed_edits_become_style_evidence() {
+        let pool = test_pool().await;
+        let note = revised_note(&pool).await;
+        let body = note.body_md.clone();
+        propose_revision(
+            &pool,
+            &note.id,
+            &body,
+            &[
+                change(&body, "One fish.", "1 fish."),
+                change(&body, "Red fish.", "Blue fish."),
+            ],
+        )
+        .await
+        .unwrap();
+        let threads = list_threads(&pool, &note.id).await.unwrap();
+        let first = suggestions_for(&pool, &threads[0].id)
+            .await
+            .unwrap()
+            .remove(0);
+        let second = suggestions_for(&pool, &threads[1].id)
+            .await
+            .unwrap()
+            .remove(0);
+        // Edited before accepting: the model's wording is kept beside the user's.
+        accept_suggestion_with(&pool, &first.id, Some("A single fish."))
+            .await
+            .unwrap();
+        reject_suggestion(&pool, &second.id).await.unwrap();
+
+        let got = super::super::style_evidence::recent(&pool, 10)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].kind, "edited");
+        assert_eq!(got[0].source, "revision");
+        assert_eq!(got[0].original, "One fish.");
+        assert_eq!(got[0].proposed, "1 fish.");
+        assert_eq!(got[0].final_text.as_deref(), Some("A single fish."));
+        assert_eq!(got[1].kind, "rejected");
+        assert_eq!(got[1].proposed, "Blue fish.");
     }
 }

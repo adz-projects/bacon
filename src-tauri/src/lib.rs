@@ -281,6 +281,7 @@ pub fn run() {
             commands::ask::save_answer,
             commands::turns::stop_turn,
             commands::style::build_style_sheet,
+            commands::style::style_evidence_status,
             commands::ask::append_answer,
             commands::ask::delete_conversation,
             commands::filing::maybe_file_note,

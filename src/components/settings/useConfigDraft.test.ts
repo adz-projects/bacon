@@ -34,6 +34,7 @@ const base: Config = {
   grant_mentioned_paths: true,
   author_context_tag: 'author-context',
   style_sheet_note_id: null,
+  style_sheet_built_at: null,
   smart_quotes: true,
   smart_ellipses: true,
   smart_dashes: true,

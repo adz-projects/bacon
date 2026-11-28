@@ -31,6 +31,14 @@ describe('markdown as HTML (what a copy carries out)', () => {
     expect(outer?.querySelector('ul li')?.textContent).toBe('inner');
   });
 
+  it('an address used as its own link label is one link, not two nested', () => {
+    const host = render('See [https://x.org/a](https://x.org/a) now');
+    const links = host.querySelectorAll('a');
+    expect(links.length).toBe(1);
+    expect(links[0].textContent).toBe('https://x.org/a');
+    expect(links[0].querySelector('a')).toBeNull();
+  });
+
   it('ordinary bullets keep their list styling', () => {
     const host = render('- one\n- two');
     const items = Array.from(host.querySelectorAll('li'));

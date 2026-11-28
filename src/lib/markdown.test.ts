@@ -8,6 +8,7 @@ import {
   blockAutoformat,
   blockPrefixEnd,
   wordCount,
+  textStats,
 } from './markdown';
 
 describe('styleAtLine', () => {
@@ -81,6 +82,29 @@ describe('wordCount', () => {
 
   it('ignores fenced code blocks', () => {
     expect(wordCount('one two\n```\nthree four five\n```\nsix')).toBe(3);
+  });
+
+  it('counts a link by its label, never its address or footnote marker', () => {
+    expect(wordCount('See [the docs](https://example.org/a-b-c)[^1].\n\n[^1]: A note.')).toBe(5);
+  });
+
+  it('keeps hyphenated, contracted and snake_case words whole', () => {
+    expect(wordCount("A well-known folk-tale isn't my_var's fault")).toBe(6);
+    expect(wordCount('un*believ*able and _this_')).toBe(3);
+  });
+
+  it('reads tables, lists and quotes as their text', () => {
+    const md = '| Name | Year |\n| --- | --- |\n| Propp | 1928 |\n\n- one\n1. two\n> three';
+    expect(wordCount(md)).toBe(7);
+  });
+});
+
+describe('textStats', () => {
+  it('counts characters and reading time from the readable text', () => {
+    const stats = textStats('# Hi **there**');
+    expect(stats).toEqual({ words: 2, characters: 8, charactersNoSpaces: 7, minutes: 1 });
+    expect(textStats('').minutes).toBe(0);
+    expect(textStats('word '.repeat(476)).minutes).toBe(2);
   });
 });
 

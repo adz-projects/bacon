@@ -29,11 +29,14 @@ interface MarkdownProps {
   /** How plain text runs are drawn (e.g. to put citation chips inside them). */
   renderText?: (text: string, key: string) => ReactNode;
   className?: string;
+  /** Levels each heading moves down: 2 by default, so a note's `#` sits
+      below a chat answer's own headings; 0 keeps them as written (print). */
+  headingShift?: number;
 }
 
 /** Markdown (GFM) drawn as formatted text: headings, emphasis, lists,
     quotes, code, links and tables. Raw HTML is shown as text, never run. */
-export default function Markdown({ text, renderText, className }: MarkdownProps) {
+export default function Markdown({ text, renderText, className, headingShift = 2 }: MarkdownProps) {
   const tree = md.parse(text);
   const draw = renderText ?? ((t: string, key: string) => <Fragment key={key}>{t}</Fragment>);
   let keyN = 0;
@@ -104,6 +107,9 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
         return draw(text.slice(node.from + 1, node.to), key());
       case 'URL': {
         const raw = text.slice(node.from, node.to);
+        // An address inside a link's label (`[x](x)`, as autolinking writes
+        // it) is that link's text, not a second link nested inside it.
+        if (node.parent?.name === 'Link') return draw(raw, key());
         const href = /^www\./i.test(raw)
           ? `https://${raw}`
           : /^[^@\s]+@[^@\s]+$/.test(raw)
@@ -141,7 +147,7 @@ export default function Markdown({ text, renderText, className }: MarkdownProps)
     if (MARKS.has(name)) return null;
     const heading = /^(?:ATXHeading|SetextHeading)(\d)$/.exec(name);
     if (heading) {
-      const H = `h${Math.min(6, Number(heading[1]) + 2)}` as 'h3';
+      const H = `h${Math.min(6, Number(heading[1]) + headingShift)}` as 'h3';
       // The heading text starts after the `#`s and the space that follows them.
       const mark = node.getChild('HeaderMark');
       let from = node.from;

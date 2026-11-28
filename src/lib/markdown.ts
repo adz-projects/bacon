@@ -356,13 +356,54 @@ export function headingIndexAt(headings: Heading[], pos: number): number {
   return index;
 }
 
+export interface TextStats {
+  words: number;
+  /** Characters as read, spaces included (markup left out). */
+  characters: number;
+  charactersNoSpaces: number;
+  /** Reading time in minutes at 238 words a minute (0 for an empty note). */
+  minutes: number;
+}
+
+/** The note's prose as a reader sees it: markup, link targets, footnote
+    markers, table delimiters, escapes and code blocks left out. */
+export function readableText(md: string): string {
+  return (
+    md
+      .replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gm, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/^\[\^[^\]\s]+\]:[ \t]*/gm, '')
+      .replace(/\[\^[^\]\s]+\]/g, '')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      // Table delimiter rows; pipes between cells.
+      .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
+      .replace(/\|/g, ' ')
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+      .replace(/^[ \t]*(>[ \t]?)+/gm, '')
+      .replace(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, '')
+      .replace(/<[^>\n]+>/g, ' ')
+      // Emphasis and code markers; an underscore inside a word (snake_case) stays.
+      .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, '')
+      .replace(/[*~`]/g, '')
+      .replace(/\\(.)/g, '$1')
+  );
+}
+
+/** Words, characters and reading time, counted the way a word processor
+    does: hyphenated and contracted words are one word each. */
+export function textStats(md: string): TextStats {
+  const text = readableText(md);
+  const words = text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  return {
+    words,
+    characters: text.replace(/\s+/g, ' ').trim().length,
+    charactersNoSpaces: text.replace(/\s/g, '').length,
+    minutes: words === 0 ? 0 : Math.max(1, Math.round(words / 238)),
+  };
+}
+
 export function wordCount(text: string): number {
-  const words = text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[#>*_`|[\]()!-]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => /[\p{L}\p{N}]/u.test(w));
-  return words.length;
+  return textStats(text).words;
 }
 
 export function styleLabel(style: BlockStyle): string {

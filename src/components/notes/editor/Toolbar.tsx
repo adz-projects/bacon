@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { hint, resolveBindings } from '@/lib/hotkeys';
-import { styleLabel, type BlockStyle } from '@/lib/markdown';
+import { styleLabel, type BlockStyle, type TextStats } from '@/lib/markdown';
 import { useConfigStore } from '@/stores/configStore';
 import type { EditorController } from './Editor';
 import TablePicker from './TablePicker';
@@ -27,6 +27,9 @@ interface ToolbarProps {
   /** Whether the comment button is offered (not for vault notes). Default true. */
   canComment?: boolean;
   onLink: () => void;
+  /** The note's counts, and the selection's while there is one. */
+  stats?: TextStats;
+  selectionStats?: TextStats | null;
 }
 
 /** The heading-style dropdown: what the current line is, as a paragraph style. */
@@ -68,6 +71,32 @@ function ToolButton({ label, title, pressed, className, onClick, children }: Too
 
 const Divider = () => <span className="divider" aria-hidden="true" />;
 
+const number = new Intl.NumberFormat();
+const plural = (n: number, one: string) => `${number.format(n)} ${one}${n === 1 ? '' : 's'}`;
+
+/** The note's word count (the selection's, of the note's, while text is
+    selected), with characters and reading time on hover. Text, not a control:
+    it never takes focus or announces itself on every keystroke. */
+function WordCount({ stats, selection }: { stats: TextStats; selection: TextStats | null }) {
+  const shown = selection && selection.words > 0 ? selection : null;
+  const label = shown
+    ? `${number.format(shown.words)} of ${plural(stats.words, 'word')}`
+    : plural(stats.words, 'word');
+  const of = shown ?? stats;
+  const detail = [
+    plural(of.characters, 'character'),
+    `${number.format(of.charactersNoSpaces)} without spaces`,
+    of.minutes > 0 ? `${of.minutes} min read` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <span className="word-count" title={shown ? `Selected: ${detail}` : detail}>
+      {label}
+    </span>
+  );
+}
+
 /** The formatting bar, laid out like Slack's composer: text formats, link,
     lists, quote, code and code block; plus a heading-style menu, a table and
     comment. */
@@ -79,6 +108,8 @@ export default function Toolbar({
   onComment,
   canComment = true,
   onLink,
+  stats,
+  selectionStats,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const hotkeys = useConfigStore((c) => c.config?.hotkeys);
@@ -289,6 +320,7 @@ export default function Toolbar({
           <CommentIcon />
         </ToolButton>
       )}
+      {stats && <WordCount stats={stats} selection={selectionStats ?? null} />}
     </div>
   );
 }

@@ -248,6 +248,7 @@ pub fn run() {
             commands::reference::lookup_reference,
             commands::export::export_note_docx,
             commands::export::export_note_md,
+            commands::pdf::export_pdf,
             commands::export::preview_folder_docx,
             commands::export::export_folder_docx,
             commands::export::export_folder_md,

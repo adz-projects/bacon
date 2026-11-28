@@ -1,10 +1,13 @@
 import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
+import { isAndroid } from '@/lib/platform';
 import type { ExportCheck } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
+import PrintView, { defaultPageSize, printLayoutReady } from './PrintView';
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -38,6 +41,13 @@ export default function ExportNoteDialog({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [alts, setAlts] = useState<Record<number, AltState>>({});
+  // PDF: the page size and running title/page numbers, and the note being
+  // laid out for print while the file is written.
+  const [pageSize, setPageSize] = useState<'letter' | 'a4'>(() => defaultPageSize());
+  const [headerFooter, setHeaderFooter] = useState(true);
+  const [printing, setPrinting] = useState<{ title: string; body: string } | null>(null);
+  // WebView2 writes the PDF; there is no Android lane yet.
+  const canPdf = !isAndroid();
 
   const flushIfOpen = async () => {
     if (useNotesStore.getState().currentNote?.id === note.id) {
@@ -121,6 +131,35 @@ export default function ExportNoteDialog({
     }
   };
 
+  const writePdf = async () => {
+    const dest = await save({
+      defaultPath: `${safeDefaultName(note.title, 'note')}.pdf`,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (!dest) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await flushIfOpen();
+      const fresh = await ipc.getNote(note.id);
+      // Draw the print layout now, then let its fonts settle before printing.
+      flushSync(() => setPrinting({ title: fresh.title, body: fresh.body_md }));
+      await printLayoutReady();
+      await ipc.exportPdf(dest, {
+        page_size: pageSize,
+        header_footer: headerFooter,
+        title: fresh.title.trim() || 'Untitled',
+      });
+      useToastStore.getState().show(`Exported to ${dest}`);
+      onClose();
+    } catch (e) {
+      setMessage({ ok: false, text: String(e) });
+    } finally {
+      setPrinting(null);
+      setBusy(false);
+    }
+  };
+
   const writeMarkdown = async () => {
     const dest = await save({
       defaultPath: `${safeDefaultName(note.title, 'note')}.md`,
@@ -163,13 +202,44 @@ export default function ExportNoteDialog({
       {checks === null ? (
         <>
           <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
-            Export is deterministic — the same note always produces the same file. No model is
+            Export is deterministic — the same note always produces the same document. No model is
             involved.
           </p>
           <div className="form-actions" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <button className="primary-btn" onClick={() => void startWord()} disabled={busy}>
               Word (.docx)
             </button>
+            {canPdf && (
+              <>
+                <button className="ghost-btn" onClick={() => void writePdf()} disabled={busy}>
+                  PDF (.pdf)
+                </button>
+                <div
+                  className="field-row pdf-options"
+                  style={{ gap: '0.75rem', fontSize: '0.8rem' }}
+                >
+                  <label className="field-row" style={{ gap: '0.35rem' }}>
+                    Page
+                    <select
+                      value={pageSize}
+                      onChange={(e) => setPageSize(e.target.value as 'letter' | 'a4')}
+                      aria-label="PDF page size"
+                    >
+                      <option value="letter">Letter</option>
+                      <option value="a4">A4</option>
+                    </select>
+                  </label>
+                  <label className="field-row" style={{ gap: '0.35rem' }}>
+                    <input
+                      type="checkbox"
+                      checked={headerFooter}
+                      onChange={(e) => setHeaderFooter(e.target.checked)}
+                    />
+                    Title and page numbers
+                  </label>
+                </div>
+              </>
+            )}
             <button className="ghost-btn" onClick={() => void writeMarkdown()} disabled={busy}>
               Markdown (.md)
             </button>
@@ -237,6 +307,7 @@ export default function ExportNoteDialog({
         </>
       )}
       {message && <p className={message.ok ? 'form-ok' : 'form-error'}>{message.text}</p>}
+      {printing && <PrintView title={printing.title} body={printing.body} />}
       <div className="form-actions">
         <button className="ghost-btn" data-close onClick={onClose}>
           Close

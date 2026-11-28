@@ -613,3 +613,11 @@ export interface PartnerStatusEvent {
   status: string;
   phase: StatusPhase;
 }
+
+/** How a note is laid out as a PDF (`export_pdf`). */
+export interface PdfOptions {
+  page_size: 'letter' | 'a4';
+  /** The title at the top of each page and page numbers at the foot. */
+  header_footer: boolean;
+  title: string;
+}

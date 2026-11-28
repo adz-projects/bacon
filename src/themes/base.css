@@ -1205,6 +1205,19 @@ button.tree-toggle:hover {
   white-space: nowrap;
 }
 
+/* The word count at the bar's end: quiet text, steady width as it changes. */
+.toolbar .word-count {
+  margin-left: 0.35rem;
+  padding: 0 0.35rem 0 0.6rem;
+  border-left: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
 .toolbar button:hover:not(:disabled),
 .toolbar .style-menu-trigger:hover {
   background: var(--surface-2);
@@ -3915,4 +3928,169 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A note laid out for print (PrintView, PDF export). Never on screen; for
+   print media it is the only thing on the page. Colours and faces are set
+   outright, not from the theme: a dark or monospace theme must not print. */
+.print-root {
+  display: none;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+
+  .print-root {
+    display: block;
+    color: #111;
+    background: #fff;
+    font-family: 'EB Garamond Variable', 'EB Garamond', Garamond, 'Iowan Old Style', Georgia, serif;
+    font-size: 12pt;
+    line-height: 1.45;
+    font-variant-numeric: oldstyle-nums proportional-nums;
+  }
+
+  .print-root .print-title {
+    margin: 0 0 18pt;
+    font-size: 22pt;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .print-root .markdown {
+    font: inherit;
+    color: inherit;
+  }
+
+  .print-root .markdown h1,
+  .print-root .markdown h2,
+  .print-root .markdown h3,
+  .print-root .markdown h4,
+  .print-root .markdown h5,
+  .print-root .markdown h6 {
+    font-family: inherit;
+    color: #000;
+    line-height: 1.25;
+    margin: 18pt 0 6pt;
+    break-after: avoid;
+    break-inside: avoid;
+  }
+
+  .print-root .markdown h1 {
+    font-size: 18pt;
+  }
+
+  .print-root .markdown h2 {
+    font-size: 15pt;
+  }
+
+  .print-root .markdown h3 {
+    font-size: 13pt;
+  }
+
+  .print-root .markdown h4,
+  .print-root .markdown h5,
+  .print-root .markdown h6 {
+    font-size: 12pt;
+  }
+
+  /* A line break inside a paragraph prints as one, as the editor shows it. */
+  .print-root .markdown p,
+  .print-root .markdown li {
+    orphans: 3;
+    widows: 3;
+    white-space: pre-line;
+  }
+
+  .print-root .markdown p,
+  .print-root .markdown ul,
+  .print-root .markdown ol,
+  .print-root .markdown blockquote,
+  .print-root .markdown pre,
+  .print-root .markdown table {
+    margin: 0 0 9pt;
+  }
+
+  .print-root .markdown blockquote {
+    color: #333;
+    border-left: 2pt solid #999;
+    padding-left: 10pt;
+  }
+
+  .print-root .markdown a {
+    color: #0b4f9c;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
+
+  .print-root .markdown code {
+    font-family: Consolas, 'Cascadia Mono', ui-monospace, monospace;
+    font-size: 0.85em;
+    background: #f2f2f2;
+    color: #111;
+  }
+
+  .print-root .markdown pre {
+    white-space: pre-wrap;
+    background: #f6f6f6;
+    border: 0.75pt solid #ccc;
+    padding: 6pt 8pt;
+    break-inside: avoid;
+  }
+
+  .print-root .markdown pre code {
+    background: none;
+  }
+
+  .print-root .markdown table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 10.5pt;
+  }
+
+  .print-root .markdown th,
+  .print-root .markdown td {
+    border: 0.75pt solid #999;
+    padding: 3pt 6pt;
+    vertical-align: top;
+    text-align: left;
+  }
+
+  .print-root .markdown th {
+    background: #eee;
+  }
+
+  .print-root .markdown tr {
+    break-inside: avoid;
+  }
+
+  .print-root .markdown thead {
+    display: table-header-group;
+  }
+
+  .print-root .markdown hr {
+    border: none;
+    border-top: 0.75pt solid #999;
+    margin: 12pt 0;
+  }
+
+  .print-root .markdown .md-footnote-ref,
+  .print-root .markdown .md-footnote-label {
+    color: #111;
+  }
+
+  .print-root .markdown .md-footnote-def {
+    color: #333;
+    font-size: 10pt;
+  }
 }

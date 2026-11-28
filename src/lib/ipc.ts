@@ -32,6 +32,7 @@ import type {
   AnchorSync,
   HistoryMessage,
   ImportResult,
+  PdfOptions,
   IndexStatus,
   McpServer,
   ModelInfo,
@@ -215,6 +216,8 @@ export const ipc = {
   exportNoteDocx: (noteId: string, dest: string) =>
     invoke<void>('export_note_docx', { noteId, dest }),
   exportNoteMd: (noteId: string, dest: string) => invoke<void>('export_note_md', { noteId, dest }),
+  /** Print the calling window's print layout (`PrintView`) to `dest`. */
+  exportPdf: (dest: string, options: PdfOptions) => invoke<void>('export_pdf', { dest, options }),
   exportNoteCsv: (noteId: string, destDir: string) =>
     invoke<string[]>('export_note_csv', { noteId, destDir }),
   lookupReference: (kind: string, value: string) =>

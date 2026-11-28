@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { extractHeadings, headingIndexAt, type BlockStyle } from '@/lib/markdown';
+import { extractHeadings, headingIndexAt, textStats, type BlockStyle } from '@/lib/markdown';
 import { ipc } from '@/lib/ipc';
 import { openingTitleLine } from '@/lib/autoTitle';
 import { fromByteOffset, toByteOffset } from '@/lib/offsets';
@@ -201,6 +201,8 @@ function NoteEditorView() {
   // scans the whole note, and typing on a long note should not wait for it.
   const deferredBody = useDeferredValue(body);
   const headings = useMemo(() => extractHeadings(deferredBody), [deferredBody]);
+  // Counted from the deferred body for the same reason.
+  const stats = useMemo(() => textStats(deferredBody), [deferredBody]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
@@ -229,6 +231,10 @@ function NoteEditorView() {
       .setSelection(text && note.folder_id !== VAULT ? { noteId: note.id, text } : null);
   }, [editorSelection, note.id, note.folder_id]);
   useEffect(() => () => useAskStore.getState().setSelection(null), []);
+  const selectionStats = useMemo(
+    () => (editorSelection?.text.trim() ? textStats(editorSelection.text) : null),
+    [editorSelection]
+  );
   const partnerBusy = usePartnerStore((s) => s.busy[note.id] ?? null);
   const autoDiff = usePartnerStore((s) => s.autoDiff);
   // Bumped (once per frame at most) whenever the note's lines move, so the
@@ -865,6 +871,8 @@ function NoteEditorView() {
         onComment={() => startComment()}
         canComment={note.folder_id !== VAULT}
         onLink={requestLink}
+        stats={stats}
+        selectionStats={selectionStats}
       />
       {citeContext && (
         <CiteDialog

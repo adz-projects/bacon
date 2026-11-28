@@ -31,8 +31,8 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   implemented.
 - Alt-text drafting resolves image targets against the kept originals in the
   data dir; note-relative image paths outside that dir may not resolve.
-- Word writer templates: Default (Calibri) and Serif (Georgia) ship; more
-  considered templates can be added as `styles_*.xml` assets.
+- Word writer templates: Default (Montserrat + Open Sans grayscale) and Serif
+  (Georgia) ship; more considered templates can be added as `styles_*.xml` assets.
 - PDF rendering uses hayro (pure Rust). Very complex PDFs may render
   imperfectly; a failed page is reported, never aborts the process.
 

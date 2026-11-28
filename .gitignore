@@ -3,6 +3,7 @@ dist
 src-tauri/target
 src-tauri/gen/schemas
 src-tauri/binaries
+src-tauri/tauri.sign.local.json
 *.log
 .DS_Store
 

@@ -1,6 +1,7 @@
 //! Sources: imported documents indexed alongside notes. The original file
-//! is kept under Bacon's data dir (the read-only tool scope); the extracted
-//! text lives in chunks. `fingerprint` detects a changed file on re-import.
+//! is kept under Bacon's data dir (the read-only tool scope); the converted
+//! text lives in `source_pages`, and the chunks are cut from it.
+//! `fingerprint` detects a changed file on re-import.
 
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -215,9 +216,164 @@ pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, Stri
     Ok(note_id)
 }
 
-/// The extracted text, reassembled from chunks in order (page markers for
-/// paginated sources).
+/// Record which converter produced a source's stored text.
+pub async fn set_extractor(pool: &SqlitePool, id: &str, extractor: &str) -> Result<(), String> {
+    sqlx::query("UPDATE sources SET extractor = ? WHERE id = ?")
+        .bind(extractor)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Sources whose text came from an older converter (or none recorded).
+pub async fn stale_extractions(pool: &SqlitePool, current: &str) -> Result<Vec<Source>, String> {
+    sqlx::query_as::<_, Row>(&format!(
+        "{SELECT} WHERE extractor IS NULL OR extractor != ? ORDER BY imported_at"
+    ))
+    .bind(current)
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().map(from_row).collect())
+    .map_err(|e| e.to_string())
+}
+
+/// Pages already read with vision, by page number (from the stored pages, or
+/// a legacy source's chunks), so converting a source again keeps them.
+pub async fn vision_pages(pool: &SqlitePool, id: &str) -> Result<Vec<(i64, String)>, String> {
+    let stored = sqlx::query_as::<_, (i64, String)>(
+        "SELECT page, text FROM source_pages
+         WHERE source_id = ? AND read_by = 'vision' AND page IS NOT NULL ORDER BY page",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !stored.is_empty() {
+        return Ok(stored);
+    }
+    let chunks = sqlx::query_as::<_, (i64, String)>(
+        "SELECT page, text FROM chunks
+         WHERE source_id = ? AND read_by = 'vision' AND page IS NOT NULL ORDER BY page, ordinal",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out: Vec<(i64, String)> = Vec::new();
+    for (page, text) in chunks {
+        match out.last_mut() {
+            Some((p, t)) if *p == page => {
+                t.push_str("\n\n");
+                t.push_str(&text);
+            }
+            _ => out.push((page, text)),
+        }
+    }
+    Ok(out)
+}
+
+/// The stored pages of a source, in order: `(page, text, read_by)`.
+pub async fn pages(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Vec<(Option<i64>, String, String)>, String> {
+    sqlx::query_as::<_, (Option<i64>, String, String)>(
+        "SELECT page, text, read_by FROM source_pages WHERE source_id = ? ORDER BY seq",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// What a page of this kind of source is called in its marker line.
+pub fn page_label(kind: &str) -> &'static str {
+    match kind {
+        "slides" => "Slide",
+        _ => "Page",
+    }
+}
+
+/// The marker line that opens a page in a source's text.
+pub fn page_marker(kind: &str, page: i64) -> String {
+    format!("--- {} {page} ---", page_label(kind))
+}
+
+/// The marker, naming the printed page number when it differs.
+fn page_marker_labelled(kind: &str, page: i64, label: Option<&str>) -> String {
+    match label {
+        Some(l) if l != page.to_string() => {
+            format!("--- {} {page} \u{b7} p. {l} ---", page_label(kind))
+        }
+        _ => page_marker(kind, page),
+    }
+}
+
+/// The printed page numbers of the given `(source, page)` pairs.
+pub async fn printed_pages(
+    pool: &SqlitePool,
+    pairs: &[(String, i64)],
+) -> Result<std::collections::HashMap<(String, i64), String>, String> {
+    let mut out = std::collections::HashMap::new();
+    for (source, page) in pairs {
+        if out.contains_key(&(source.clone(), *page)) {
+            continue;
+        }
+        let label: Option<Option<String>> =
+            sqlx::query_scalar("SELECT label FROM source_pages WHERE source_id = ? AND page = ?")
+                .bind(source)
+                .bind(page)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        if let Some(Some(l)) = label {
+            out.insert((source.clone(), *page), l);
+        }
+    }
+    Ok(out)
+}
+
+/// A source's text as the viewer shows it: its stored pages in order, each
+/// paginated page opened by its marker line. Sources imported before pages
+/// were stored are rebuilt from their chunks.
 pub async fn text(pool: &SqlitePool, id: &str) -> Result<String, String> {
+    let kind: String = sqlx::query_scalar("SELECT kind FROM sources WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let pages = sqlx::query_as::<_, (Option<i64>, String, Option<String>)>(
+        "SELECT page, text, label FROM source_pages WHERE source_id = ? ORDER BY seq",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !pages.is_empty() {
+        let parts: Vec<String> = pages
+            .into_iter()
+            .map(|(page, text, label)| match page {
+                Some(p) if text.trim().is_empty() => {
+                    page_marker_labelled(&kind, p, label.as_deref())
+                }
+                Some(p) => format!(
+                    "{}\n\n{}",
+                    page_marker_labelled(&kind, p, label.as_deref()),
+                    text.trim_end()
+                ),
+                None => text.trim_end().to_string(),
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        return Ok(parts.join("\n\n"));
+    }
+    legacy_text(pool, id, &kind).await
+}
+
+async fn legacy_text(pool: &SqlitePool, id: &str, kind: &str) -> Result<String, String> {
     let rows = sqlx::query_as::<_, (Option<i64>, String)>(
         "SELECT page, text FROM chunks WHERE source_id = ? ORDER BY COALESCE(page, 0), ordinal",
     )
@@ -228,18 +384,24 @@ pub async fn text(pool: &SqlitePool, id: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut last_page: Option<i64> = None;
     for (page, text) in rows {
+        let mut text = text.as_str();
         if let Some(p) = page {
             if page != last_page {
                 if !out.is_empty() {
                     out.push_str("\n\n");
                 }
-                out.push_str(&format!("--- Page {p} ---\n"));
+                out.push_str(&page_marker(kind, p));
+                out.push('\n');
                 last_page = page;
+            }
+            // Old PDF chunks carried their own page line as well.
+            if let Some(rest) = text.strip_prefix(&format!("--- Page {p} ---")) {
+                text = rest.trim_start_matches(['\r', '\n']);
             }
         } else if !out.is_empty() {
             out.push_str("\n\n");
         }
-        out.push_str(&text);
+        out.push_str(text);
     }
     Ok(out)
 }

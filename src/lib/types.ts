@@ -434,6 +434,8 @@ export interface Citation {
   source_id: string | null;
   title: string;
   page: number | null;
+  /** The page number printed on that page, when the import read it. */
+  page_label?: string | null;
   read_by: 'text' | 'vision';
 }
 
@@ -582,7 +584,10 @@ export interface FilingFiledEvent {
 export interface VisionResult {
   pages_read: number;
   pages_failed: number;
+  /** Pages that needed vision when the run started. */
   image_only_pages: number;
+  /** Pages still waiting after it (beyond the page count, or failed). */
+  remaining: number;
 }
 
 export interface AltDraft {

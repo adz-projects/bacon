@@ -88,41 +88,108 @@ fn split_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
-fn split_oversized(block: &str) -> Vec<String> {
+/// Is this block a GFM pipe table (a header row, then a delimiter row)?
+fn is_table(lines: &[&str]) -> bool {
+    lines.len() >= 2
+        && lines[0].trim_start().starts_with('|')
+        && lines[1].trim().trim_matches('|').split('|').all(|c| {
+            let c = c.trim().trim_matches(':');
+            c.len() >= 3 && c.chars().all(|ch| ch == '-')
+        })
+}
+
+/// Cut one over-long line into pieces of at most `max` characters, at a
+/// space where there is one in the second half of the piece.
+fn cut_line(line: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while rest.chars().count() > max {
+        let hard = rest
+            .char_indices()
+            .nth(max)
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let half = rest
+            .char_indices()
+            .nth(max / 2)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let cut = rest[..hard]
+            .rfind(char::is_whitespace)
+            .filter(|&i| i >= half)
+            .unwrap_or(hard);
+        out.push(rest[..cut].trim_end().to_string());
+        rest = rest[cut..].trim_start();
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
+/// Pack lines into pieces of at most `budget` characters each.
+fn pack(lines: &[&str], budget: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
-    for line in block.lines() {
-        if !current.is_empty() && current.chars().count() + line.chars().count() + 1 > MAX_CHUNK {
-            out.push(std::mem::take(&mut current));
-        }
-        if line.chars().count() > MAX_CHUNK {
-            if !current.is_empty() {
+    for line in lines {
+        for part in cut_line(line, budget) {
+            if !current.is_empty() && current.chars().count() + part.chars().count() + 1 > budget {
                 out.push(std::mem::take(&mut current));
             }
-            let mut rest = line;
-            while rest.chars().count() > MAX_CHUNK {
-                let cut = rest
-                    .char_indices()
-                    .nth(MAX_CHUNK)
-                    .map(|(i, _)| i)
-                    .unwrap_or(rest.len());
-                out.push(rest[..cut].to_string());
-                rest = &rest[cut..];
+            if !current.is_empty() {
+                current.push('\n');
             }
-            if !rest.is_empty() {
-                current.push_str(rest);
-            }
-            continue;
+            current.push_str(&part);
         }
-        if !current.is_empty() {
-            current.push('\n');
-        }
-        current.push_str(line);
     }
     if !current.trim().is_empty() {
         out.push(current);
     }
     out
+}
+
+/// Split a block larger than `MAX_CHUNK` so each piece still reads on its
+/// own: a table's pieces each repeat its header rows, a fenced block's
+/// pieces are each fenced, and other text breaks between lines (or, inside
+/// one long line, at a space).
+fn split_oversized(block: &str) -> Vec<String> {
+    let lines: Vec<&str> = block.lines().collect();
+    if is_table(&lines) {
+        let header = format!("{}\n{}", lines[0], lines[1]);
+        let budget = MAX_CHUNK
+            .saturating_sub(header.chars().count() + 1)
+            .max(200);
+        return pack(&lines[2..], budget)
+            .into_iter()
+            .map(|rows| format!("{header}\n{rows}"))
+            .collect();
+    }
+    let first = lines.first().map(|l| l.trim_start()).unwrap_or("");
+    let fence = if first.starts_with("```") {
+        Some("```")
+    } else if first.starts_with("~~~") {
+        Some("~~~")
+    } else {
+        None
+    };
+    if let Some(marker) = fence {
+        let closed = lines.len() >= 2 && lines[lines.len() - 1].trim_start().starts_with(marker);
+        let open = lines[0];
+        let close = if closed {
+            lines[lines.len() - 1]
+        } else {
+            marker
+        };
+        let inner = &lines[1..if closed { lines.len() - 1 } else { lines.len() }];
+        let budget = MAX_CHUNK
+            .saturating_sub(open.chars().count() + close.chars().count() + 2)
+            .max(200);
+        return pack(inner, budget)
+            .into_iter()
+            .map(|body| format!("{open}\n{body}\n{close}"))
+            .collect();
+    }
+    pack(&lines, MAX_CHUNK)
 }
 
 /// Replace a note's chunks with fresh ones from its current body. Vectors
@@ -157,43 +224,101 @@ pub async fn reindex_note(pool: &SqlitePool, note_id: &str) -> Result<usize, Str
     .await
 }
 
-/// Replace a source's chunks. `pages` carries per-page text when the format
-/// has pages (PDF); otherwise one entry with `page = None`. Used by the
-/// source importer (phase 3).
-#[allow(dead_code)]
+/// One page of a source's converted text (`page` is `None` for formats
+/// without pages). `read_by` is `text` or `vision`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourcePage {
+    pub page: Option<i64>,
+    pub text: String,
+    pub read_by: String,
+}
+
+/// Record the page numbers printed on a source's pages (`(page, "402")`).
+pub async fn set_page_labels(
+    pool: &SqlitePool,
+    source_id: &str,
+    labels: &[(i64, String)],
+) -> Result<(), String> {
+    for (page, label) in labels {
+        sqlx::query("UPDATE source_pages SET label = ? WHERE source_id = ? AND page = ?")
+            .bind(label)
+            .bind(source_id)
+            .bind(page)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Store a source's text read from the file, page by page (`page = None`
+/// when the format has none), and cut its chunks from it.
 pub async fn reindex_source(
     pool: &SqlitePool,
     source_id: &str,
     pages: &[(Option<i64>, String)],
 ) -> Result<usize, String> {
-    let mut chunks: Vec<(Option<i64>, String)> = Vec::new();
-    for (page, text) in pages {
-        for piece in chunk_text(text) {
-            chunks.push((*page, piece));
-        }
-    }
+    let pages: Vec<SourcePage> = pages
+        .iter()
+        .map(|(page, text)| SourcePage {
+            page: *page,
+            text: text.clone(),
+            read_by: "text".to_string(),
+        })
+        .collect();
+    store_source_pages(pool, source_id, &pages).await
+}
+
+/// Replace a source's stored pages and its chunks in one transaction. The
+/// pages are what the viewer shows; the chunks are derived from them.
+pub async fn store_source_pages(
+    pool: &SqlitePool,
+    source_id: &str,
+    pages: &[SourcePage],
+) -> Result<usize, String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM chunks WHERE source_id = ?")
         .bind(source_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    for (ordinal, (page, text)) in chunks.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO chunks (id, source_id, ordinal, text, page, read_by)
-             VALUES (?, ?, ?, ?, ?, 'text')",
-        )
-        .bind(format!("source:{source_id}:{ordinal}"))
+    sqlx::query("DELETE FROM source_pages WHERE source_id = ?")
         .bind(source_id)
-        .bind(ordinal as i64)
-        .bind(text)
-        .bind(page)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    let mut ordinal = 0usize;
+    for (seq, page) in pages.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO source_pages (source_id, seq, page, text, read_by) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(source_id)
+        .bind(seq as i64)
+        .bind(page.page)
+        .bind(&page.text)
+        .bind(&page.read_by)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        for piece in chunk_text(&page.text) {
+            sqlx::query(
+                "INSERT INTO chunks (id, source_id, ordinal, text, page, read_by)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(format!("source:{source_id}:{ordinal}"))
+            .bind(source_id)
+            .bind(ordinal as i64)
+            .bind(&piece)
+            .bind(page.page)
+            .bind(&page.read_by)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            ordinal += 1;
+        }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(chunks.len())
+    Ok(ordinal)
 }
 
 async fn replace_chunks(
@@ -262,6 +387,15 @@ pub async fn replace_page_with_vision(
     text: &str,
 ) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE source_pages SET text = ?, read_by = 'vision' WHERE source_id = ? AND page = ?",
+    )
+    .bind(text)
+    .bind(source_id)
+    .bind(page)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM chunks WHERE source_id = ? AND page = ?")
         .bind(source_id)
         .bind(page)
@@ -291,6 +425,52 @@ pub async fn replace_page_with_vision(
 mod tests {
     use super::*;
     use crate::db::{notes, test_pool};
+
+    #[test]
+    fn oversized_tables_repeat_their_header() {
+        let mut table = String::from("| Name | Year |\n| --- | --- |\n");
+        for i in 0..200 {
+            table.push_str(&format!("| Person number {i} | {} |\n", 1900 + i));
+        }
+        let chunks = chunk_text(&table);
+        assert!(chunks.len() > 1);
+        for c in &chunks {
+            assert!(c.starts_with("| Name | Year |\n| --- | --- |\n"), "{c}");
+            assert!(c.chars().count() <= MAX_CHUNK);
+        }
+    }
+
+    #[test]
+    fn long_lines_split_at_a_space_and_fences_stay_fenced() {
+        let para = "folklore ".repeat(400);
+        for c in chunk_text(&para) {
+            assert!(c.split_whitespace().all(|w| w == "folklore"), "{c:?}");
+        }
+        let code = format!("```rust\n{}```", "let x = 1;\n".repeat(300));
+        for c in chunk_text(&code) {
+            assert!(c.starts_with("```rust\n") && c.ends_with("\n```"), "{c}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_viewer_shows_stored_pages_not_rejoined_chunks() {
+        let pool = test_pool().await;
+        let folder = crate::db::folders::create_folder(&pool, "F", None)
+            .await
+            .unwrap();
+        let source = crate::db::sources::create(&pool, &folder.id, "word", "S", "o", "f")
+            .await
+            .unwrap();
+        // One paragraph longer than a chunk: it must come back unbroken.
+        let long = "word ".repeat(700).trim_end().to_string();
+        reindex_source(&pool, &source.id, &[(None, long.clone())])
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::db::sources::text(&pool, &source.id).await.unwrap(),
+            long
+        );
+    }
 
     #[test]
     fn short_text_is_one_chunk() {

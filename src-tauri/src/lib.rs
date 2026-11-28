@@ -119,12 +119,12 @@ pub fn run() {
                     Err(e) => tracing::warn!("version thinning: {e}"),
                     _ => {}
                 }
-                match commands::sources::reextract_html_sources(&pool).await {
+                match commands::sources::reextract_stale_sources(&pool).await {
                     Ok(n) if n > 0 => {
-                        tracing::info!("re-extracted {n} imported HTML sources");
+                        tracing::info!("converted {n} imported sources again");
                         crate::bigtiny::embeddings::spawn_index_sweep(&maint_handle);
                     }
-                    Err(e) => tracing::warn!("HTML re-extraction: {e}"),
+                    Err(e) => tracing::warn!("source re-conversion: {e}"),
                     _ => {}
                 }
             });
@@ -231,6 +231,8 @@ pub fn run() {
             commands::sources::list_sources,
             commands::sources::get_source,
             commands::sources::source_text,
+            commands::sources::source_vision_pending,
+            commands::sources::source_image,
             commands::sources::move_source,
             commands::sources::delete_source,
             commands::sources::convert_source_to_note,

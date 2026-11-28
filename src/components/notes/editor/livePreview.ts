@@ -541,6 +541,12 @@ function build(view: EditorView): DecorationSet {
               continue;
             }
             setListLine(n, depth, width);
+            // A continuation line has no marker to hang: it starts at the
+            // item's text column like the item's wrapped lines.
+            // (A nested item's own first line starts with its marker.)
+            if (n > markLine.number && !/^\s*([-+*]|\d{1,9}[.)])(\s|$)/.test(line.text)) {
+              addLineClass(line.from, line.to, 'cm-list-cont');
+            }
             // Indentation in the text is replaced by the line's own padding.
             const lead = line.text.length - line.text.trimStart().length;
             const leadEnd =

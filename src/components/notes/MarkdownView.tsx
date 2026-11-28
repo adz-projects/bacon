@@ -1,6 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
-import { EditorState } from '@codemirror/state';
-import { EditorView, panels } from '@codemirror/view';
+import { EditorState, StateField } from '@codemirror/state';
+import { Decoration, EditorView, panels, type DecorationSet } from '@codemirror/view';
 import { openSearchPanel, search } from '@codemirror/search';
 import { registerContextMenu, type MenuEntry } from '@/lib/contextMenu';
 import { registerFindTarget } from '@/lib/findTarget';
@@ -11,6 +11,32 @@ import { livePreview } from './editor/livePreview';
 import { tableEditing } from './editor/tableWidget';
 import { linkCardAt, linkClicks } from './editor/formatting';
 import { setNoteRanges, sourceNotes, type NoteRange } from './editor/sourceNotes';
+
+/** A source's page or slide marker line, as Rust writes it. */
+export const PAGE_MARKER = /^--- (Page|Slide) \d+( \u00b7 p\. \S+)? ---$/;
+
+/** Page markers drawn as quiet rules. The text never changes here, so the
+    lines are found once. */
+const pageMarkers = StateField.define<DecorationSet>({
+  create(state) {
+    const decos = [];
+    const line = Decoration.line({ class: 'cm-page-marker' });
+    // The dashes are for plain text; the rule draws the line here.
+    const dashes = Decoration.replace({});
+    for (let n = 1; n <= state.doc.lines; n++) {
+      const l = state.doc.line(n);
+      if (!PAGE_MARKER.test(l.text)) continue;
+      decos.push(
+        line.range(l.from),
+        dashes.range(l.from, l.from + 4),
+        dashes.range(l.to - 4, l.to)
+      );
+    }
+    return Decoration.set(decos, true);
+  },
+  update: (deco, tr) => deco.map(tr.changes),
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface MarkdownViewProps {
   text: string;
@@ -59,6 +85,7 @@ export default function MarkdownView({
           EditorView.lineWrapping,
           markdown({ base: markdownLanguage, extensions: Footnotes }),
           livePreview,
+          pageMarkers,
           tableEditing,
           linkClicks(),
           search(),

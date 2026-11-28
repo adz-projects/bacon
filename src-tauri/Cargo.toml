@@ -54,6 +54,8 @@ scraper = "0.24"
 # HTML -> markdown for formatting-preserving imports (headings, emphasis,
 # lists, links, tables, code).
 htmd = "0.1"
+# Web pages and HTML files in legacy charsets (the page's own `<meta charset>`).
+encoding_rs = "0.8"
 # Exact pin: on Android the engine links into this binary and both must share
 # one libsqlite3-sys. The engine resolves sqlx 0.8.6 / libsqlite3-sys 0.30.1.
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "chrono", "migrate", "macros"] }

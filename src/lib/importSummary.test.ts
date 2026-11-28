@@ -27,6 +27,17 @@ describe('summarizeImport', () => {
     });
   });
 
+  it('passes on what to know about an import', () => {
+    const out = summarizeImport(
+      [r('imported', 'Scan', '3 pages of 5 are scans with no text layer'), r('imported')],
+      'F'
+    );
+    expect(out).toEqual({
+      message: 'Imported 2 files into F. Scan: 3 pages of 5 are scans with no text layer.',
+      kind: 'warn',
+    });
+  });
+
   it('warns with the first failure', () => {
     const out = summarizeImport(
       [r('imported'), r('error', 'a.zip', 'unsupported document type: .zip'), r('error', 'b.zip')],

@@ -1,7 +1,8 @@
 import type { ImportResult } from '@/lib/types';
 
 /** One toast line for a batch of imports: what landed, what was already
-    there, and the first failure (so a partly-bad drop is never silent). */
+    there, the first failure (so a partly-bad drop is never silent), and the
+    first thing to know about one that did land (scanned pages). */
 export function summarizeImport(
   results: ImportResult[],
   folderName: string
@@ -23,5 +24,12 @@ export function summarizeImport(
         : `${failed.length} failed (first: ${first.title}${why})`
     );
   }
-  return { message: parts.join('. ') + '.', kind: failed.length > 0 ? 'warn' : 'info' };
+  const noted = results.find(
+    (r) => (r.status === 'imported' || r.status === 'updated') && r.message
+  );
+  if (noted) parts.push(`${noted.title}: ${noted.message}`);
+  return {
+    message: parts.join('. ') + '.',
+    kind: failed.length > 0 || noted ? 'warn' : 'info',
+  };
 }

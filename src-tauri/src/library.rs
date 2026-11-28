@@ -41,6 +41,8 @@ pub struct Citation {
     pub source_id: Option<String>,
     pub title: String,
     pub page: Option<i64>,
+    /// The page number printed on that page, when the import read it.
+    pub page_label: Option<String>,
     pub read_by: String,
 }
 
@@ -676,12 +678,30 @@ pub async fn resolve_citations(
         .filter(|id| allowed.map_or(true, |a| a.contains(id)))
         .collect();
     let rows = search::chunk_rows(pool, &ids).await.unwrap_or_default();
-    citations_for(&ids, &rows)
+    let printed = printed_pages(pool, &rows).await;
+    citations_for(&ids, &rows, &printed)
+}
+
+type Printed = std::collections::HashMap<(String, i64), String>;
+
+/// The printed page numbers of the source passages among `rows`.
+async fn printed_pages(
+    pool: &SqlitePool,
+    rows: &std::collections::HashMap<String, search::SearchHit>,
+) -> Printed {
+    let pairs: Vec<(String, i64)> = rows
+        .values()
+        .filter_map(|h| Some((h.source_id.clone()?, h.page?)))
+        .collect();
+    crate::db::sources::printed_pages(pool, &pairs)
+        .await
+        .unwrap_or_default()
 }
 
 fn citations_for(
     ids: &[String],
     rows: &std::collections::HashMap<String, search::SearchHit>,
+    printed: &Printed,
 ) -> Vec<Citation> {
     ids.iter()
         .filter_map(|id| rows.get(id))
@@ -691,6 +711,11 @@ fn citations_for(
             source_id: hit.source_id.clone(),
             title: hit.title.clone(),
             page: hit.page,
+            page_label: hit
+                .source_id
+                .clone()
+                .zip(hit.page)
+                .and_then(|key| printed.get(&key).cloned()),
             read_by: hit.read_by.clone(),
         })
         .collect()
@@ -717,9 +742,10 @@ pub async fn attach_citations(pool: &SqlitePool, messages: &mut [HistoryMessage]
         .into_iter()
         .collect();
     let rows = search::chunk_rows(pool, &all).await.unwrap_or_default();
+    let printed = printed_pages(pool, &rows).await;
     for (message, ids) in messages.iter_mut().zip(per_message) {
         if message.role == "assistant" {
-            message.citations = citations_for(&ids, &rows);
+            message.citations = citations_for(&ids, &rows, &printed);
         }
     }
 }

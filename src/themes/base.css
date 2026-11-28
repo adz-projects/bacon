@@ -746,6 +746,34 @@ button.tree-toggle:hover {
   padding: 1.5rem 1.25rem 3rem;
 }
 
+/* A source's page (or slide) marker: a quiet rule with its number, not text
+   to read. */
+.markdown-view .cm-line.cm-page-marker {
+  margin-top: 1.25rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-family: var(--font-family);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.markdown-view .cm-line.cm-page-marker:first-child {
+  margin-top: 0;
+  border-top: none;
+}
+
+/* A picture source: the picture itself above its read text. */
+.source-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 1.25rem auto 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
 .cm-editor {
   background: transparent;
   color: var(--text);
@@ -963,6 +991,11 @@ button.tree-toggle:hover {
 .cm-editor .cm-line.cm-list-line {
   padding-left: calc(12px + var(--list-depth, 0) * 1.5em + var(--marker-w, 1.25em));
   text-indent: calc(-1 * var(--marker-w, 1.25em));
+}
+
+/* A line inside an item after its first has no marker: no hanging indent. */
+.cm-editor .cm-line.cm-list-line.cm-list-cont {
+  text-indent: 0;
 }
 
 /* Room after a list's last line, before what follows it. */
@@ -2551,8 +2584,18 @@ kbd {
   min-width: 4rem;
   vertical-align: top;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  /* Words stay whole: a wide table scrolls sideways (the widget's overflow)
+     rather than squeezing its columns to a letter or two. Long addresses
+     may still break anywhere, so one link cannot widen a column. (CodeMirror's
+     line wrapping sets `word-break: break-word`, which acts like `anywhere`.) */
+  overflow-wrap: break-word;
+  word-break: normal;
   color: var(--text);
+}
+
+.cm-table-widget td a,
+.cm-table-widget th a {
+  overflow-wrap: anywhere;
 }
 
 .cm-table-widget th {

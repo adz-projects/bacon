@@ -66,7 +66,7 @@ export default function CitationChip({ citation, onCite }: CitationChipProps) {
   }, [open]);
 
   const where = [
-    citation.page != null ? `p. ${citation.page}` : null,
+    citation.page != null ? `p. ${citation.page_label ?? citation.page}` : null,
     citation.read_by === 'vision' ? 'read from an image' : null,
     citation.source_id ? 'source' : 'note',
   ]
@@ -97,7 +97,7 @@ export default function CitationChip({ citation, onCite }: CitationChipProps) {
         aria-label={`Open citation: ${citation.title}`}
       >
         {citation.title || 'passage'}
-        {citation.page != null ? ` · p.${citation.page}` : ''}
+        {citation.page != null ? ` · p.${citation.page_label ?? citation.page}` : ''}
         {citation.read_by === 'vision' ? ' · vision' : ''}
       </button>
       {open && (

@@ -9,8 +9,20 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   note; they render as links but are exported as plain text, not Word hyperlinks.
 - Download polish: wire `RetryBudget` (stall recovery) from `models/download.rs`
   into the embedding download; partial-download management UI (list/delete).
-- Web import uses a compact `scraper`-based article extractor; a full
-  Readability port (e.g. dom_smoothie) would improve messy pages.
+- Web import keeps `<article>`/`<main>` (else the body without nav/header/footer/aside)
+  and converts it with htmd; a full Readability port (e.g. dom_smoothie) would
+  improve messy pages. Pages rendered by JavaScript import nearly empty.
+- PDF import reads line positions and type sizes but not font weight (pdf-extract's
+  `OutputDev` does not pass the font): a bold run-in subheading at body size stays
+  in its paragraph. Tables flatten to lines (cells on one baseline join with a
+  space); footnotes stay where they are drawn; a drop cap beside a byline can
+  join the byline; a paragraph broken by a page or column end whose next part
+  starts with a capital is split there. An optional local Docling server (docling-serve),
+  enabled in Settings with its address and falling back to the built-in path,
+  would add layout-model reading order, tables and OCR. Desktop only; a stack
+  decision (ML models in the import path), not yet taken.
+- Legacy `.doc`/`.ppt`/`.rtf`/`.epub` are not imported (a clear error names the
+  format to save as). Images inside Word/ODT files show as placeholders, not pictures.
 - Source citations open the viewer but do not scroll to the page marker yet;
   note citations do scroll (revealText).
 - Filing triggers on close/idle of the note itself and on external writes

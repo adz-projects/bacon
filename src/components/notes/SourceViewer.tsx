@@ -24,6 +24,11 @@ export default function SourceViewer() {
   const [pageCap, setPageCap] = useState(10);
   const [visionBusy, setVisionBusy] = useState(false);
   const [vision, setVision] = useState<VisionResult | null>(null);
+  // Pages (or a picture) still waiting to be read with vision.
+  const [visionPending, setVisionPending] = useState(0);
+  // A picture source's image, as a data: URL from Rust.
+  const [picture, setPicture] = useState<string | null>(null);
+  const isPicture = source.kind === 'image';
   // The user's notes on passages of the source, in a margin beside it.
   const [notes, setNotes] = useState<SourceNote[]>([]);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -106,17 +111,36 @@ export default function SourceViewer() {
       .catch((e) => setError(String(e)));
   };
 
+  const reloadPending = () => {
+    if (source.kind !== 'pdf' && source.kind !== 'image') {
+      setVisionPending(0);
+      return;
+    }
+    ipc
+      .sourceVisionPending(source.id)
+      .then(setVisionPending)
+      .catch(() => setVisionPending(0));
+  };
+
   useEffect(() => {
     setText(null);
     setVision(null);
+    setPicture(null);
     reloadText();
+    reloadPending();
+    if (source.kind === 'image') {
+      ipc
+        .sourceImage(source.id)
+        .then(setPicture)
+        .catch((e) => setError(String(e)));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.id]);
 
   const exportText = async () => {
     const dest = await save({
-      defaultPath: `${source.title || 'source'}.txt`,
-      filters: [{ name: 'Text', extensions: ['txt'] }],
+      defaultPath: `${source.title || 'source'}.md`,
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
     if (!dest) return;
     try {
@@ -134,6 +158,7 @@ export default function SourceViewer() {
       const result = await ipc.readSourceVision(source.id, pageCap);
       setVision(result);
       reloadText();
+      reloadPending();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -148,10 +173,14 @@ export default function SourceViewer() {
           {source.title}
         </span>
         <span className="badge">{source.kind}</span>
-        {source.kind === 'pdf' && (
+        {source.kind === 'pdf' && visionPending > 0 && (
           <>
-            <label className="field-row" style={{ fontSize: '0.78rem', gap: '0.3rem' }}>
-              cap
+            <label
+              className="field-row"
+              style={{ fontSize: '0.78rem', gap: '0.3rem' }}
+              title="Each page read sends its image to your organizing model and costs tokens"
+            >
+              Pages per run
               <input
                 type="number"
                 min={1}
@@ -159,18 +188,30 @@ export default function SourceViewer() {
                 value={pageCap}
                 onChange={(e) => setPageCap(Number(e.target.value))}
                 style={{ width: '3.5rem', padding: '0.2rem 0.3rem' }}
-                aria-label="Vision page cap"
+                aria-label="Pages to read with vision per run"
               />
             </label>
             <button
               className="icon-btn"
               onClick={() => void readVision()}
               disabled={visionBusy}
-              title="Transcribe image-only pages with a vision provider"
+              title="Transcribe the scanned pages with your organizing model (it reads images)"
             >
-              {visionBusy ? 'Reading…' : 'Read with vision'}
+              {visionBusy
+                ? 'Reading…'
+                : `Read ${visionPending} scanned page${visionPending === 1 ? '' : 's'} with vision`}
             </button>
           </>
+        )}
+        {isPicture && visionPending > 0 && (
+          <button
+            className="icon-btn"
+            onClick={() => void readVision()}
+            disabled={visionBusy}
+            title="Transcribe the picture's text (or describe it) with your organizing model"
+          >
+            {visionBusy ? 'Reading…' : 'Read with vision'}
+          </button>
         )}
         <select
           value={source.folder_id}
@@ -218,9 +259,12 @@ export default function SourceViewer() {
       {vision && (
         <div className="banner banner-warn" role="status">
           <span>
-            Vision read {vision.pages_read} of {vision.image_only_pages} image-only page(s)
-            {vision.pages_failed > 0 ? `; ${vision.pages_failed} failed` : ''}. Vision-read passages
-            are labelled in citations.
+            {isPicture
+              ? vision.pages_read > 0
+                ? 'Vision read the picture.'
+                : 'Vision could not read the picture.'
+              : `Vision read ${vision.pages_read} of ${vision.image_only_pages} page${vision.image_only_pages === 1 ? '' : 's'} without text${vision.pages_failed > 0 ? `; ${vision.pages_failed} failed` : ''}.${vision.remaining > 0 ? ` ${vision.remaining} still waiting: run it again to read more.` : ''}`}{' '}
+            Vision-read passages are labelled in citations.
           </span>
         </div>
       )}
@@ -235,6 +279,9 @@ export default function SourceViewer() {
         ) : (
           <div className="editor-row">
             <div className="editor-column">
+              {isPicture && picture && (
+                <img className="source-picture" src={picture} alt={source.title} />
+              )}
               <MarkdownView
                 text={text}
                 viewRef={viewRef}

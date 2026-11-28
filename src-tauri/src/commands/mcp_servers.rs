@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+use crate::bacon_mcp_install::{self, BaconMcpStatus};
 use crate::bigtiny::client::ensure_client;
 use crate::bigtiny::mcp::{self, McpServer};
 use crate::config;
@@ -170,4 +171,39 @@ pub async fn set_kitty_tools_enabled(app: AppHandle, enabled: bool) -> Result<()
         config::save(&cfg)?;
     }
     mcp::ensure_builtin_servers(&app).await
+}
+
+#[tauri::command]
+pub async fn bacon_mcp_status() -> Result<BaconMcpStatus, String> {
+    tokio::task::spawn_blocking(bacon_mcp_install::status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_bacon_mcp_kitty() -> Result<BaconMcpStatus, String> {
+    tokio::task::spawn_blocking(bacon_mcp_install::install_kitty)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn uninstall_bacon_mcp_kitty() -> Result<BaconMcpStatus, String> {
+    tokio::task::spawn_blocking(bacon_mcp_install::uninstall_kitty)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn install_bacon_mcp_claude() -> Result<BaconMcpStatus, String> {
+    tokio::task::spawn_blocking(bacon_mcp_install::install_claude)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn uninstall_bacon_mcp_claude() -> Result<BaconMcpStatus, String> {
+    tokio::task::spawn_blocking(bacon_mcp_install::uninstall_claude)
+        .await
+        .map_err(|e| e.to_string())?
 }

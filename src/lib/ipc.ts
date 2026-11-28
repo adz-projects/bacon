@@ -9,6 +9,7 @@ import type {
   AskContext,
   AskDone,
   AskStatusEvent,
+  BaconMcpStatus,
   CardEffort,
   Citation,
   CommentDone,
@@ -102,6 +103,11 @@ export const ipc = {
   getBraveKeySet: () => invoke<boolean>('get_brave_key_set'),
   /** A key stores it; '' clears it. The key is never read back. */
   setBraveKey: (apiKey: string) => invoke<void>('set_brave_key', { apiKey }),
+  baconMcpStatus: () => invoke<BaconMcpStatus>('bacon_mcp_status'),
+  installBaconMcpKitty: () => invoke<BaconMcpStatus>('install_bacon_mcp_kitty'),
+  uninstallBaconMcpKitty: () => invoke<BaconMcpStatus>('uninstall_bacon_mcp_kitty'),
+  installBaconMcpClaude: () => invoke<BaconMcpStatus>('install_bacon_mcp_claude'),
+  uninstallBaconMcpClaude: () => invoke<BaconMcpStatus>('uninstall_bacon_mcp_claude'),
 
   getStackStatus: () => invoke<StackStatus>('get_stack_status'),
   getStartupPhase: () => invoke<StartupPhase>('get_startup_phase'),

@@ -3930,6 +3930,90 @@ kbd {
   white-space: nowrap;
 }
 
+.mcp-card-blurb {
+  margin: 0.45rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.mcp-inline-link {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.mcp-install-note {
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn-text);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.mcp-install-steps {
+  margin: 0.75rem 0 0;
+  padding-left: 1.25rem;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.mcp-install-steps li + li {
+  margin-top: 0.3rem;
+}
+
+.mcp-snippet {
+  margin-top: 0.7rem;
+}
+
+.mcp-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.mcp-snippet-head .ghost-btn,
+.mcp-binary-row .ghost-btn {
+  padding: 0.2rem 0.55rem;
+  font-size: 0.76rem;
+}
+
+.mcp-code-block {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+.mcp-binary-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.mcp-binary-row code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
 /* A note laid out for print (PrintView, PDF export). Never on screen; for
    print media it is the only thing on the page. Colours and faces are set
    outright, not from the theme: a dark or monospace theme must not print. */

@@ -16,6 +16,7 @@
 ; children, respawned by its health watcher, so they go with the engine below.)
 !macro StopBaconProcesses
   nsExec::Exec 'taskkill /F /IM bacon.exe'
+  nsExec::Exec 'taskkill /F /IM bacon-mcp.exe'
 !macroend
 
 ; The BigTiny engine is asked about rather than killed. It is shared — Kitty or

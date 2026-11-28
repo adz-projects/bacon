@@ -38,4 +38,12 @@ foreach ($f in $files) {
     Copy-Item $src $dest -Force
     Write-Output "copied $($f.src)"
 }
+
+$baconMcpExe = Join-Path $bacon "crates\bacon-mcp\target\release\bacon-mcp.exe"
+if (!(Test-Path $baconMcpExe)) {
+    cargo build --release --manifest-path (Join-Path $bacon "crates\bacon-mcp\Cargo.toml")
+    if ($LASTEXITCODE -ne 0) { throw "Failed to build crates/bacon-mcp" }
+}
+Copy-Item $baconMcpExe (Join-Path $dest "bacon-mcp-x86_64-pc-windows-msvc.exe") -Force
+Write-Output "copied bacon-mcp-x86_64-pc-windows-msvc.exe"
 Write-Output "done: $dest"

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ipc } from '@/lib/ipc';
 import type { McpServer } from '@/lib/types';
 import Dialog from '@/components/shared/Dialog';
+import InstallBaconMcpSection from './InstallBaconMcpSection';
 
 const BUILTIN_NAMES = new Set(['kitty-tools', 'kitty-web']);
 
@@ -274,6 +275,8 @@ export default function McpServersPanel() {
       <button className="primary-btn" onClick={() => setAdding(true)}>
         Add remote server
       </button>
+
+      <InstallBaconMcpSection />
 
       {adding && (
         <Dialog title="Add remote MCP server" onClose={() => setAdding(false)}>

@@ -52,8 +52,6 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 
 - `bacon-mcp` vector search reads Bacon's app key from the OS secret store
   (Windows keyring); other platforms degrade to keyword-only.
-- Ship a release build of `bacon-mcp` and wire it into the release/fetch
-  flow (currently built ad hoc in `crates/bacon-mcp/target`).
 - The Kitty Bacon card auto-resolves the sibling Bacon build path; a packaged
   install needs the path set explicitly.
 - bacon-mcp opens bacon.db directly; schema changes must keep its raw SQL in

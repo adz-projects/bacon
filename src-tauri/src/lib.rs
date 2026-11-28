@@ -5,6 +5,7 @@ mod ai_models;
 mod android;
 mod approvals;
 mod author_context;
+mod bacon_mcp_install;
 mod bigtiny;
 mod commands;
 mod config;
@@ -170,6 +171,11 @@ pub fn run() {
             commands::mcp_servers::set_mcp_server_partner,
             commands::mcp_servers::get_brave_key_set,
             commands::mcp_servers::set_brave_key,
+            commands::mcp_servers::bacon_mcp_status,
+            commands::mcp_servers::install_bacon_mcp_kitty,
+            commands::mcp_servers::uninstall_bacon_mcp_kitty,
+            commands::mcp_servers::install_bacon_mcp_claude,
+            commands::mcp_servers::uninstall_bacon_mcp_claude,
             commands::stack::get_stack_status,
             commands::stack::get_startup_phase,
             commands::stack::get_engine_info,

@@ -621,3 +621,19 @@ export interface PdfOptions {
   header_footer: boolean;
   title: string;
 }
+
+export type AppMcpState = 'not_installed' | 'installed' | 'outdated' | 'invalid_config';
+export type ClaudeMcpState = AppMcpState;
+
+export interface BaconMcpStatus {
+  supported: boolean;
+  binary_path: string | null;
+  kitty_config_path: string | null;
+  kitty_detected: boolean;
+  kitty_state: AppMcpState;
+  kitty_installed_command: string | null;
+  claude_config_path: string | null;
+  claude_detected: boolean;
+  claude_state: AppMcpState;
+  installed_command: string | null;
+}

@@ -1,6 +1,6 @@
 [package]
 name = "bacon"
-version = "0.2.0"
+version = "0.2.1"
 description = "AI-enabled markdown notebook client of the BigTiny V2 engine"
 authors = ["Adam Zolkover"]
 edition = "2021"

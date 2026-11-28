@@ -1,0 +1,4 @@
+# sqlx checksums each migration's exact bytes, and a database refuses one
+# whose bytes changed. Migrations are stored with LF; check them out with LF
+# everywhere (core.autocrlf would rewrite them as CRLF on Windows).
+src-tauri/migrations/*.sql text eol=lf

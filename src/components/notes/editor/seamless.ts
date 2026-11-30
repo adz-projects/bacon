@@ -99,6 +99,12 @@ function arrow(forward: boolean, extend: boolean) {
 function hiddenOnlyLine(view: EditorView, lineNo: number): boolean {
   const line = view.state.doc.line(lineNo);
   if (line.length === 0) return false;
+  // A blank line (spaces only) is somewhere to stand; an empty list item or
+  // quote line shows its bullet, number or bar — the caret rests there to
+  // type into it.
+  if (line.text.trim() === '' || itemShape(line.text) || /^\s{0,3}>/.test(line.text)) {
+    return false;
+  }
   let visible = line.length;
   for (const r of hiddenRanges(view, line.from, line.to)) {
     visible -= Math.max(0, Math.min(r.to, line.to) - Math.max(r.from, line.from));
@@ -452,8 +458,8 @@ function enterHeading(view: EditorView): boolean {
   return false;
 }
 
-/** Enter on an empty quote line, or on an empty top-level list item, leaves
-    the quote or list. The line becomes blank and the typing goes on below it:
+/** Enter on an empty nested list item outdents it; on an empty quote line,
+    or on an empty top-level list item, it leaves the quote or list. The line becomes blank and the typing goes on below it:
     in markdown a line right after a quote or list would be read as part of
     it ("lazy continuation") and take its indent and styling. */
 function enterLeaveBlock(view: EditorView): boolean {
@@ -463,6 +469,11 @@ function enterLeaveBlock(view: EditorView): boolean {
   if (!sel.empty) return false;
   const line = state.doc.lineAt(sel.head);
   if (inCodeBlock(state, sel.head)) return false;
+  // An empty nested item: Enter outdents it one level, as a word processor
+  // does (markdown's own Enter left a stray indented blank line behind).
+  if (/^[ \t]+([-*+]|\d{1,9}[.)])[ \t]*$/.test(line.text) && sel.head === line.to) {
+    return shiftListItems(view, false);
+  }
   const quote = /^>[ \t]?$/.test(line.text);
   const item = /^([-*+]|\d{1,9}[.)])[ \t]*$/.test(line.text);
   if ((!quote && !item) || sel.head !== line.to) return false;

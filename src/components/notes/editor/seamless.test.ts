@@ -182,6 +182,27 @@ describe('document structure', () => {
     }
   });
 
+  it('Enter on an empty nested item outdents it, leaving no stray line', () => {
+    const doc = '- one\n  - two';
+    const v = make(doc, doc.length);
+    press(v, 'Enter');
+    press(v, 'Enter');
+    expect(text(v)).toBe('- one\n  - two\n- ');
+    type(v, 'x');
+    expect(text(v)).toBe('- one\n  - two\n- x');
+  });
+
+  it('arrowing onto an empty top-level item after a nested one types into the item', () => {
+    const v = make('- one\n  - two\n- ', 13);
+    press(v, 'ArrowRight');
+    type(v, 'q');
+    expect(text(v)).toBe('- one\n  - two\n- q');
+    const u = make('- one\n  - two\n- \nafter', 17);
+    press(u, 'ArrowLeft');
+    type(u, 'q');
+    expect(text(u)).toBe('- one\n  - two\n- q\nafter');
+  });
+
   it('list items nest and un-nest, and the top level outdents out of the list', () => {
     const v = make('- one\n- two', 11);
     press(v, 'Ctrl-}');

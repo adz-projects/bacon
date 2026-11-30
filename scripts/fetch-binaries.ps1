@@ -16,6 +16,9 @@ if (!(Test-Path $kitty)) {
 }
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
+# Kitty 1.3.0 dropped the old summarizer runtime (litert-lm.dll,
+# libGemmaModelConstraintProvider.dll); the engine imports neither. Bacon runs
+# no local summarizer, so it does not need the DirectX DLLs Kitty adds for one.
 $files = @(
     @{ src = "src-tauri\binaries\bigtiny2-daemon-x86_64-pc-windows-msvc.exe"; required = $true },
     @{ src = "src-tauri\binaries\kitty-tools-x86_64-pc-windows-msvc.exe"; required = $true },
@@ -24,8 +27,6 @@ $files = @(
     @{ src = "src-tauri\resources\libLiteRtWebGpuAccelerator.dll"; required = $true },
     @{ src = "src-tauri\resources\libLiteRtTopKWebGpuSampler.dll"; required = $true },
     @{ src = "src-tauri\resources\libwebgpu_dawn.dll"; required = $true },
-    @{ src = "src-tauri\resources\libGemmaModelConstraintProvider.dll"; required = $true },
-    @{ src = "src-tauri\resources\litert-lm.dll"; required = $true },
     @{ src = "src-tauri\resources\litert-lm-embed.dll"; required = $true }
 )
 

@@ -48,12 +48,16 @@ const SKIP = new Set([
 const TOKEN = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
 
 /** Whether a token is worth checking: no digits, at least two letters, not
-    an acronym (ALL CAPS). */
+    an acronym or shouted word (ALL CAPS, apostrophes allowed: `DON'T`, and a
+    possessive or plural tail: `NASA's`, `PDFs`), not camelCase or an inner
+    capital (`iPhone`, `JavaScript`) — names and identifiers, not prose. */
 export function checkableWord(token: string): string | null {
   if (/\p{N}/u.test(token)) return null;
   const word = token.replace(/^['’]+|['’]+$/g, '');
   if (word.length < 2) return null;
-  if (word === word.toUpperCase() && word !== word.toLowerCase()) return null;
+  const stem = word.replace(/(?:['’][sS]|(?<=\p{Lu}{2})s)$/u, '');
+  if (stem === stem.toUpperCase() && stem !== stem.toLowerCase()) return null;
+  if (/\p{Ll}\p{Lu}/u.test(word)) return null;
   return word;
 }
 
@@ -136,6 +140,20 @@ class SpellcheckPlugin {
 
   update(update: ViewUpdate) {
     if (update.docChanged) {
+      // Keep each underline on its word until the re-check answers: map the
+      // ranges through the edit, and drop the ones the edit touched (the
+      // word being typed is judged again when the check comes back).
+      const changes = update.changes;
+      this.misspelled = this.misspelled.flatMap((r) => {
+        if (changes.touchesRange(r.from, r.to)) return [];
+        const from = changes.mapPos(r.from, 1);
+        const to = changes.mapPos(r.to, -1);
+        return to > from ? [{ ...r, from, to }] : [];
+      });
+      this.decorations = Decoration.set(
+        this.misspelled.map((r) => misspelledMark.range(r.from, r.to)),
+        true
+      );
       this.schedule(update.view, 400);
     } else if (syntaxTree(update.startState) !== syntaxTree(update.state)) {
       this.schedule(update.view, 50);

@@ -90,6 +90,18 @@ describe('spellcheck: word shaping', () => {
     expect(checkableWord('Hello')).toBe('Hello');
   });
 
+  it('skips shouted words, acronyms with a possessive or plural, and camelCase', () => {
+    expect(checkableWord("DON'T")).toBeNull();
+    expect(checkableWord('NASA’s')).toBeNull();
+    expect(checkableWord("NASA'S")).toBeNull();
+    expect(checkableWord('PDFs')).toBeNull();
+    expect(checkableWord('iPhone')).toBeNull();
+    expect(checkableWord('JavaScript')).toBeNull();
+    expect(checkableWord('camelCase')).toBeNull();
+    expect(checkableWord("it's")).toBe("it's");
+    expect(checkableWord('Hellos')).toBe('Hellos');
+  });
+
   it('matchCase dresses a suggestion like the word it replaces', () => {
     expect(matchCase('hello', 'world')).toBe('world');
     expect(matchCase('Hello', 'world')).toBe('World');

@@ -91,6 +91,9 @@ interface ThreadPanelProps {
 
 /** Space between cards that would otherwise overlap. */
 const GAP = 6;
+/** Messages a thread shows before "Show N earlier messages": the latest
+    exchange (your reply and its answer). */
+const RECENT_MESSAGES = 2;
 /** The card's own margin (0.5rem above and below). */
 const CARD_MARGIN = 16;
 
@@ -147,6 +150,9 @@ export default function ThreadPanel({
   onSlotInserted,
 }: ThreadPanelProps) {
   const [histories, setHistories] = useState<Record<string, HistoryMessage[]>>({});
+  // Threads whose earlier messages are shown (folded away by default, so a
+  // long thread stays short enough to sit beside its passage).
+  const [olderShown, setOlderShown] = useState<Record<string, boolean>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [draftText, setDraftText] = useState('');
@@ -245,21 +251,37 @@ export default function ThreadPanel({
     const track = trackRef.current;
     if (!track) return;
     const base = track.getBoundingClientRect().top;
+    const height = (id: string) => cardRefs.current[id]?.offsetHeight ?? 0;
+    const desiredOf = (id: string) => anchorTops.get(id)! - base - CARD_MARGIN / 2;
+    // The comment in use sits level with its passage whatever is above it:
+    // the cards before it are pushed up (as far as the top of the page) to
+    // make room, and the ones after it down. With none in use, each card is
+    // pushed down only as far as it takes not to overlap the one above.
+    const activeIndex = anchored.findIndex((item) => item.id === activeThreadId);
+    const wanted: number[] = anchored.map((item) => desiredOf(item.id));
+    if (activeIndex > 0) {
+      let next = wanted[activeIndex];
+      for (let i = activeIndex - 1; i >= 0; i--) {
+        const id = anchored[i].id;
+        wanted[i] = Math.min(wanted[i], next - GAP - CARD_MARGIN - height(id));
+        next = wanted[i];
+      }
+    }
     const head = 0;
     let bottom = head;
     const tops: Record<string, number> = {};
-    for (const item of anchored) {
-      const desired = anchorTops.get(item.id)! - base - CARD_MARGIN / 2;
-      const top = Math.max(desired, bottom + (bottom === head ? 0 : GAP));
+    anchored.forEach((item, i) => {
+      const top = Math.max(wanted[i], bottom + (bottom === head ? 0 : GAP));
       tops[item.id] = Math.round(top);
-      bottom = top + (cardRefs.current[item.id]?.offsetHeight ?? 0) + CARD_MARGIN;
-    }
+      bottom = top + height(item.id) + CARD_MARGIN;
+    });
     const restTop = Math.round(bottom + (anchored.length > 0 ? GAP : 0));
     const next = { tops, restTop, height: restTop + (restRef.current?.offsetHeight ?? 0) };
     setLayout((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     anchoredKey,
+    activeThreadId,
     layoutTick,
     measureTick,
     threads,
@@ -766,7 +788,34 @@ export default function ThreadPanel({
             )}
           </div>
         )}
+        {(() => {
+          const all = histories[thread.id] ?? [];
+          const hidden =
+            all.length > RECENT_MESSAGES && !olderShown[thread.id]
+              ? all.length - RECENT_MESSAGES
+              : 0;
+          if (all.length <= RECENT_MESSAGES) return null;
+          return (
+            <button
+              type="button"
+              className="link-btn thread-older"
+              aria-expanded={hidden === 0}
+              onClick={() => setOlderShown((prev) => ({ ...prev, [thread.id]: !prev[thread.id] }))}
+            >
+              {hidden > 0
+                ? `Show ${hidden} earlier ${hidden === 1 ? 'message' : 'messages'}`
+                : 'Hide earlier messages'}
+            </button>
+          );
+        })()}
         {(histories[thread.id] ?? []).map((m, i, all) => {
+          if (
+            all.length > RECENT_MESSAGES &&
+            !olderShown[thread.id] &&
+            i < all.length - RECENT_MESSAGES
+          ) {
+            return null;
+          }
           if (m.role === 'assistant' && thread.waiting > 0 && i === all.length - 1) {
             // The offline placeholder: the comment is queued, not lost.
             return (

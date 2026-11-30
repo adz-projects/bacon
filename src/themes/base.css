@@ -1799,6 +1799,14 @@ button.tree-toggle:hover {
 }
 
 /* A long model reply folds to four lines when you click away from it. */
+/* "Show N earlier messages": a long thread folds to its latest exchange. */
+.thread-card .thread-older {
+  display: block;
+  margin: 0.15rem 0 0.25rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
 .collapsible-reply.folded {
   cursor: pointer;
 }

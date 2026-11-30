@@ -68,6 +68,8 @@ interface NotesState {
   deleteSource: (id: string) => Promise<void>;
   /** Make a source an editable note in the same folder, and open it. */
   editSource: (id: string) => Promise<void>;
+  /** Convert several sources to notes in place, without opening them. */
+  convertSources: (ids: string[]) => Promise<void>;
   /** Close the open note (saving it) and start a new one, optionally with
       some starting text (the selection it was started from). */
   createNote: (folderId: string | null, body?: string) => Promise<void>;
@@ -164,7 +166,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       ipc.listFolders(),
       ipc.listNotes(selectedFolderId, selectedTagId),
       ipc.listTags(),
-      selectedTagId ? Promise.resolve([]) : ipc.listSources(selectedFolderId),
+      ipc.listSources(selectedTagId ? null : selectedFolderId, selectedTagId),
     ]);
     set({ folders, notes, tags, sources });
   },
@@ -263,6 +265,17 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     if (get().currentSource?.id === id) set({ currentSource: null });
     await get().refreshLists();
     await get().openNote(noteId);
+  },
+
+  convertSources: async (ids) => {
+    try {
+      for (const id of ids) {
+        await ipc.convertSourceToNote(id);
+        if (get().currentSource?.id === id) set({ currentSource: null });
+      }
+    } finally {
+      await get().refreshLists();
+    }
   },
 
   deleteSource: async (id) => {

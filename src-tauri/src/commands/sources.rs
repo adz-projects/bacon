@@ -456,8 +456,13 @@ pub async fn import_text(
 pub async fn list_sources(
     app: AppHandle,
     folder_id: Option<String>,
+    tag_id: Option<String>,
 ) -> Result<Vec<sources::Source>, String> {
-    sources::list(&pool(&app)?, folder_id.as_deref()).await
+    let pool = pool(&app)?;
+    match tag_id {
+        Some(tag) => sources::list_by_tag(&pool, &tag).await,
+        None => sources::list(&pool, folder_id.as_deref()).await,
+    }
 }
 
 #[tauri::command]

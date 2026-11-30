@@ -594,6 +594,37 @@ button.tree-toggle:hover {
   flex: 1;
 }
 
+/* What the notes list's selection can do: tag, convert sources, delete. */
+.list-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.75rem 0.3rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.8rem;
+  flex: none;
+}
+
+.list-selection-count {
+  flex: 1;
+  color: var(--text-muted);
+}
+
+.list-selection-bar .ghost-btn {
+  font-size: 0.78rem;
+  padding: 0.2rem 0.5rem;
+}
+
+.list-selection-bar .danger-text {
+  color: var(--danger-text);
+}
+
+.tag-chip.partial {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
 .note-list {
   list-style: none;
   margin: 0;

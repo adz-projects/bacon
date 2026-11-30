@@ -28,6 +28,8 @@ import ChatIcon from '@/components/shared/ChatIcon';
 import ExportFolderDialog from './ExportFolderDialog';
 import ExportNoteDialog from './ExportNoteDialog';
 import MoveToFolderDialog from './MoveToFolderDialog';
+import ItemTagsDialog from './ItemTagsDialog';
+import type { TagTarget } from '@/lib/types';
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -119,7 +121,8 @@ export default function NoteList() {
   const [moving, setMoving] = useState<Row[] | null>(null);
   const [deletingRows, setDeletingRows] = useState<Row[] | null>(null);
   const [exportingNote, setExportingNote] = useState<Row | null>(null);
-  const [converting, setConverting] = useState<Row | null>(null);
+  const [converting, setConverting] = useState<Row[] | null>(null);
+  const [tagging, setTagging] = useState<TagTarget[] | null>(null);
   const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
   const asItems = (list: Row[]): DragItem[] =>
     list.map((r) => ({ kind: r.kind, id: r.id, label: r.title, fromId: r.folderId }));
@@ -141,6 +144,7 @@ export default function NoteList() {
     });
     const single = picked.length === 1;
     const allNotes = picked.every((r) => r.kind === 'note');
+    const pickedSources = picked.filter((r) => r.kind === 'source');
     const groups: MenuEntry[][] = [];
     if (single) {
       groups.push([
@@ -158,13 +162,16 @@ export default function NoteList() {
         ? [item('Move to vault', () => void moveItemsTo(asItems(picked), VAULT).catch(warn))]
         : []),
     ]);
+    if (!inVault) {
+      groups.push([item(single ? 'Tags…' : `Tag ${picked.length} items…`, () => tagRows(picked))]);
+    }
     if (single && row.kind === 'note') {
       groups.push([item('Export to Word…', () => setExportingNote(row))]);
     }
-    if (single && row.kind === 'source') {
+    if (pickedSources.length > 0) {
       groups.push([
-        item('Convert to note…', () => setConverting(row)),
-        item('Export text…', () => void exportSourceText(row)),
+        item(convertLabel(pickedSources.length), () => setConverting(pickedSources)),
+        ...(single ? [item('Export text…', () => void exportSourceText(row))] : []),
       ]);
     }
     groups.push([
@@ -176,6 +183,12 @@ export default function NoteList() {
     ]);
     return { groups, clipboard: false, selectAll: false };
   });
+
+  const tagRows = (list: Row[]) => setTagging(list.map((r) => ({ kind: r.kind, id: r.id })));
+  const convertLabel = (n: number) =>
+    n === 1 ? 'Convert to note…' : `Convert ${n} sources to notes…`;
+  const selectedRows = rows.filter((r) => selection.selected.has(r.key));
+  const selectedSources = selectedRows.filter((r) => r.kind === 'source');
 
   const exportSourceText = async (row: Row) => {
     const dest = await save({
@@ -206,6 +219,9 @@ export default function NoteList() {
     if (e.key === 'Enter' && at >= 0) {
       e.preventDefault();
       openRow(rows[at]);
+    } else if (e.key === 'Delete' && selectedRows.length > 0) {
+      e.preventDefault();
+      setDeletingRows(selectedRows);
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && order.length > 0) {
       e.preventDefault();
       const next = Math.min(order.length - 1, Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)));
@@ -309,69 +325,102 @@ export default function NoteList() {
           </p>
         </div>
       ) : (
-        <ul
-          ref={listRef}
-          className="note-list"
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label="Notes and sources. Enter or double-click opens; Shift and Ctrl select several."
-          onKeyDown={onListKey}
-        >
-          {rows.map((row) => {
-            const isSelected = selection.selected.has(row.key);
-            return (
-              <li key={row.key}>
-                <button
-                  className={`note-row${isSelected ? ' selected' : ''}`}
-                  role="option"
-                  aria-selected={isSelected}
-                  data-row-key={row.key}
-                  onClick={(e) =>
-                    setSelection((cur) =>
-                      clickSelect(order, cur, row.key, {
-                        shift: e.shiftKey,
-                        toggle: e.ctrlKey || e.metaKey,
-                      })
-                    )
-                  }
-                  onDoubleClick={() => openRow(row)}
-                  onPointerDown={(e) => {
-                    const self: DragItem = {
-                      kind: row.kind,
-                      id: row.id,
-                      label: row.title,
-                      fromId: row.folderId,
-                    };
-                    // Dragging a selected row takes the whole selection along.
-                    const group =
-                      isSelected && selection.selected.size > 1
-                        ? rows
-                            .filter((r) => selection.selected.has(r.key))
-                            .map((r) => ({
-                              kind: r.kind,
-                              id: r.id,
-                              label: r.title,
-                              fromId: r.folderId,
-                            }))
-                        : undefined;
-                    beginPointerDrag(e, { ...self, group });
-                  }}
-                >
-                  <span className="note-title">
-                    {row.kind === 'note' ? row.title || 'Untitled' : row.title}
-                    {row.badge && (
-                      <>
-                        {' '}
-                        <span className="badge">{row.badge}</span>
-                      </>
-                    )}
-                  </span>
-                  <span className="note-time">{relativeTime(row.time)}</span>
+        <>
+          {selectedRows.length > 0 && (
+            <div className="list-selection-bar" role="toolbar" aria-label="Selected items">
+              <span className="list-selection-count">
+                {selectedRows.length === 1 ? '1 selected' : `${selectedRows.length} selected`}
+              </span>
+              {!inVault && (
+                <button className="ghost-btn" onClick={() => tagRows(selectedRows)}>
+                  Tag…
                 </button>
-              </li>
-            );
-          })}
-        </ul>
+              )}
+              {selectedSources.length > 0 && (
+                <button className="ghost-btn" onClick={() => setConverting(selectedSources)}>
+                  {selectedSources.length === 1 ? 'Convert to note' : 'Convert to notes'}
+                </button>
+              )}
+              <button
+                className="ghost-btn danger-text"
+                onClick={() => setDeletingRows(selectedRows)}
+              >
+                Delete…
+              </button>
+              <button
+                className="ghost-btn icon-only"
+                onClick={() => setSelection(EMPTY_SELECTION)}
+                aria-label="Clear the selection"
+                title="Clear the selection"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          <ul
+            ref={listRef}
+            className="note-list"
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label="Notes and sources. Enter or double-click opens; Shift and Ctrl select several."
+            onKeyDown={onListKey}
+          >
+            {rows.map((row) => {
+              const isSelected = selection.selected.has(row.key);
+              return (
+                <li key={row.key}>
+                  <button
+                    className={`note-row${isSelected ? ' selected' : ''}`}
+                    role="option"
+                    aria-selected={isSelected}
+                    data-row-key={row.key}
+                    onClick={(e) =>
+                      setSelection((cur) =>
+                        clickSelect(order, cur, row.key, {
+                          shift: e.shiftKey,
+                          toggle: e.ctrlKey || e.metaKey,
+                        })
+                      )
+                    }
+                    onDoubleClick={() => openRow(row)}
+                    onPointerDown={(e) => {
+                      const self: DragItem = {
+                        kind: row.kind,
+                        id: row.id,
+                        label: row.title,
+                        fromId: row.folderId,
+                      };
+                      // Dragging a selected row takes the whole selection along.
+                      const group =
+                        isSelected && selection.selected.size > 1
+                          ? rows
+                              .filter((r) => selection.selected.has(r.key))
+                              .map((r) => ({
+                                kind: r.kind,
+                                id: r.id,
+                                label: r.title,
+                                fromId: r.folderId,
+                              }))
+                          : undefined;
+                      beginPointerDrag(e, { ...self, group });
+                    }}
+                  >
+                    <span className="note-title">
+                      {row.kind === 'note' ? row.title || 'Untitled' : row.title}
+                      {row.badge && (
+                        <>
+                          {' '}
+                          <span className="badge">{row.badge}</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="note-time">{relativeTime(row.time)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
       {moving && (
         <MoveToFolderDialog
@@ -402,13 +451,28 @@ export default function NoteList() {
       )}
       {converting && (
         <ConfirmDialog
-          title={`Convert “${converting.title}” to a note?`}
-          message="The source becomes an editable note in its place, with your source notes added under “My notes”."
+          title={
+            converting.length === 1
+              ? `Convert “${converting[0].title}” to a note?`
+              : `Convert ${converting.length} sources to notes?`
+          }
+          message={
+            converting.length === 1
+              ? 'The source becomes an editable note in its place, with your source notes added under “My notes” and its tags kept.'
+              : 'Each source becomes an editable note in its place, with its source notes added under “My notes” and its tags kept.'
+          }
           confirmLabel="Convert"
-          onConfirm={() => void useNotesStore.getState().editSource(converting.id).catch(warn)}
+          onConfirm={() =>
+            void (
+              converting.length === 1
+                ? useNotesStore.getState().editSource(converting[0].id)
+                : useNotesStore.getState().convertSources(converting.map((r) => r.id))
+            ).catch(warn)
+          }
           onClose={() => setConverting(null)}
         />
       )}
+      {tagging && <ItemTagsDialog items={tagging} onClose={() => setTagging(null)} />}
       {exportingNote && (
         <ExportNoteDialog
           note={{ id: exportingNote.id, title: exportingNote.title }}

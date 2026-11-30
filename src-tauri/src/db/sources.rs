@@ -84,6 +84,19 @@ pub async fn list(pool: &SqlitePool, folder_id: Option<&str>) -> Result<Vec<Sour
     Ok(rows.into_iter().map(from_row).collect())
 }
 
+/// The sources carrying a tag, newest first.
+pub async fn list_by_tag(pool: &SqlitePool, tag_id: &str) -> Result<Vec<Source>, String> {
+    let rows = sqlx::query_as::<_, Row>(&format!(
+        "{SELECT} WHERE id IN (SELECT source_id FROM source_tags WHERE tag_id = ?)
+         ORDER BY imported_at DESC"
+    ))
+    .bind(tag_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(from_row).collect())
+}
+
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<Source, String> {
     let row = sqlx::query_as::<_, Row>(&format!("{SELECT} WHERE id = ?"))
         .bind(id)
@@ -196,6 +209,16 @@ pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, Stri
     .bind(&stamp)
     .bind(&stamp)
     .bind(placed_by)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    // The source's tags stay with the text.
+    sqlx::query(
+        "INSERT INTO note_tags (note_id, tag_id, added_by)
+         SELECT ?, tag_id, added_by FROM source_tags WHERE source_id = ?",
+    )
+    .bind(&note_id)
+    .bind(id)
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -533,5 +556,35 @@ mod tests {
         let note = crate::db::notes::get(&pool, &note_id).await.unwrap();
         assert!(note.body_md.starts_with("alpha beta"));
         assert!(note.body_md.contains("> beta\n\nworth checking"));
+    }
+
+    #[tokio::test]
+    async fn a_tagged_source_is_listed_by_tag_and_its_note_keeps_the_tags() {
+        let pool = test_pool().await;
+        let source = create(
+            &pool,
+            crate::db::TO_BE_FILED,
+            "html",
+            "Page",
+            "/tmp/p.html",
+            "fp",
+        )
+        .await
+        .unwrap();
+        let tag = crate::db::tags::create_tag(&pool, "reading").await.unwrap();
+        let target = crate::db::tags::TagTarget {
+            kind: crate::db::tags::TargetKind::Source,
+            id: source.id.clone(),
+        };
+        crate::db::tags::edit_targets(&pool, &[target], std::slice::from_ref(&tag.id), &[])
+            .await
+            .unwrap();
+        let listed = list_by_tag(&pool, &tag.id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        let note_id = convert_to_note(&pool, &source.id).await.unwrap();
+        let tags = crate::db::tags::for_note(&pool, &note_id).await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].id, tag.id);
+        assert_eq!(crate::db::tags::list(&pool).await.unwrap().len(), 1);
     }
 }

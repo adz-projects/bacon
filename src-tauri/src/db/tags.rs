@@ -1,4 +1,4 @@
-//! Tags: flat, many per note (the WordPress category/tag split).
+//! Tags: flat, many per note or source (the WordPress category/tag split).
 
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -194,16 +194,104 @@ pub async fn has_model_tags(pool: &SqlitePool, note_id: &str) -> Result<bool, St
     Ok(count > 0)
 }
 
-/// Delete tags that are not attached to any note. Tags exist only to label
+/// A note or a source, for tagging several at once from the notes list.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct TagTarget {
+    pub kind: TargetKind,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Note,
+    Source,
+}
+
+impl TargetKind {
+    fn table(self) -> (&'static str, &'static str) {
+        match self {
+            TargetKind::Note => ("note_tags", "note_id"),
+            TargetKind::Source => ("source_tags", "source_id"),
+        }
+    }
+}
+
+/// The tag ids each target carries, keyed `note:{id}` / `source:{id}`.
+pub async fn for_targets(
+    pool: &SqlitePool,
+    targets: &[TagTarget],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let mut out = std::collections::HashMap::new();
+    for t in targets {
+        let (table, col) = t.kind.table();
+        let ids: Vec<String> =
+            sqlx::query_scalar(&format!("SELECT tag_id FROM {table} WHERE {col} = ?"))
+                .bind(&t.id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        let key = match t.kind {
+            TargetKind::Note => format!("note:{}", t.id),
+            TargetKind::Source => format!("source:{}", t.id),
+        };
+        out.insert(key, ids);
+    }
+    Ok(out)
+}
+
+/// Add and remove tags on several notes and sources in one transaction;
+/// tags in neither list are left as they are on each target. The caller has
+/// already refused vault notes.
+pub async fn edit_targets(
+    pool: &SqlitePool,
+    targets: &[TagTarget],
+    add: &[String],
+    remove: &[String],
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    for t in targets {
+        let (table, col) = t.kind.table();
+        for tag_id in remove {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE {col} = ? AND tag_id = ?"
+            ))
+            .bind(&t.id)
+            .bind(tag_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        for tag_id in add {
+            sqlx::query(&format!(
+                "INSERT INTO {table} ({col}, tag_id, added_by) VALUES (?, ?, 'user')
+                 ON CONFLICT({col}, tag_id) DO NOTHING"
+            ))
+            .bind(&t.id)
+            .bind(tag_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    prune_orphans(pool).await?;
+    Ok(())
+}
+
+/// Delete tags that are not attached to any note or source. Tags exist only to label
 /// notes — an orphan tag (created then detached, or left by a deleted note)
 /// is noise, so it is pruned. Returns how many were removed.
 pub async fn prune_orphans(pool: &SqlitePool) -> Result<u64, String> {
-    let removed =
-        sqlx::query("DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM note_tags)")
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected();
+    let removed = sqlx::query(
+        "DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM note_tags)
+               AND id NOT IN (SELECT tag_id FROM source_tags)",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
     Ok(removed)
 }
 
@@ -248,6 +336,45 @@ mod tests {
             .unwrap();
         delete(&pool, &tag.id).await.unwrap();
         assert!(for_note(&pool, &note.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sources_take_tags_and_keep_them_alive() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        let src = crate::db::sources::create(&pool, crate::db::TO_BE_FILED, "md", "s", "", "fp")
+            .await
+            .unwrap();
+        let a = create_tag(&pool, "a").await.unwrap();
+        let b = create_tag(&pool, "b").await.unwrap();
+        let both = [
+            TagTarget {
+                kind: TargetKind::Note,
+                id: note.id.clone(),
+            },
+            TagTarget {
+                kind: TargetKind::Source,
+                id: src.id.clone(),
+            },
+        ];
+        edit_targets(&pool, &both, &[a.id.clone(), b.id.clone()], &[])
+            .await
+            .unwrap();
+        let held = for_targets(&pool, &both).await.unwrap();
+        assert_eq!(held[&format!("source:{}", src.id)].len(), 2);
+        assert_eq!(for_note(&pool, &note.id).await.unwrap().len(), 2);
+        // Removing `b` from the note only: the source still carries it.
+        edit_targets(&pool, &both[..1], &[], std::slice::from_ref(&b.id))
+            .await
+            .unwrap();
+        assert_eq!(list(&pool).await.unwrap().len(), 2);
+        let held = for_targets(&pool, &both).await.unwrap();
+        assert_eq!(held[&format!("note:{}", note.id)], vec![a.id.clone()]);
+        // Gone from the source too: `b` is pruned.
+        edit_targets(&pool, &both[1..], &[], std::slice::from_ref(&b.id))
+            .await
+            .unwrap();
+        assert_eq!(list(&pool).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

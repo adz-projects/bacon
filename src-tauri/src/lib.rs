@@ -209,6 +209,8 @@ pub fn run() {
             commands::notes::delete_tag,
             commands::notes::tags_for_note,
             commands::notes::set_note_tags,
+            commands::notes::tags_for_items,
+            commands::notes::edit_item_tags,
             commands::notes::list_versions,
             commands::notes::get_version,
             commands::notes::restore_version,

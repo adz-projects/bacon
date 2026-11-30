@@ -52,6 +52,7 @@ import type {
   StackStatus,
   StartupPhase,
   Tag,
+  TagTarget,
   ThreadView,
   Version,
   VersionMeta,
@@ -152,6 +153,11 @@ export const ipc = {
   renameTag: (id: string, name: string) => invoke<void>('rename_tag', { id, name }),
   deleteTag: (id: string) => invoke<void>('delete_tag', { id }),
   tagsForNote: (noteId: string) => invoke<Tag[]>('tags_for_note', { noteId }),
+  /** Tag ids per item, keyed `note:{id}` / `source:{id}`. */
+  tagsForItems: (items: TagTarget[]) =>
+    invoke<Record<string, string[]>>('tags_for_items', { items }),
+  editItemTags: (items: TagTarget[], add: string[], remove: string[]) =>
+    invoke<void>('edit_item_tags', { items, add, remove }),
   setNoteTags: (noteId: string, tagIds: string[]) =>
     invoke<void>('set_note_tags', { noteId, tagIds }),
 
@@ -194,7 +200,8 @@ export const ipc = {
     invoke<ImportResult>('import_web', { folderId, url }),
   importText: (folderId: string, title: string, text: string) =>
     invoke<ImportResult>('import_text', { folderId, title, text }),
-  listSources: (folderId: string | null) => invoke<Source[]>('list_sources', { folderId }),
+  listSources: (folderId: string | null, tagId: string | null = null) =>
+    invoke<Source[]>('list_sources', { folderId, tagId }),
   getSource: (id: string) => invoke<Source>('get_source', { id }),
   sourceText: (id: string) => invoke<string>('source_text', { id }),
   sourceVisionPending: (id: string) => invoke<number>('source_vision_pending', { id }),

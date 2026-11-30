@@ -196,6 +196,34 @@ pub async fn set_note_tags(
     tags::set_note_tags(&pool, &note_id, &tag_ids, "user").await
 }
 
+/// The tag ids each listed note or source carries, keyed `note:{id}` /
+/// `source:{id}` (the notes list's tag dialog shows which are shared).
+#[tauri::command]
+pub async fn tags_for_items(
+    app: AppHandle,
+    items: Vec<tags::TagTarget>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    tags::for_targets(&pool(&app)?, &items).await
+}
+
+/// Add and remove tags on several notes and sources at once. Vault notes
+/// take no tags: any in the list refuses the whole edit.
+#[tauri::command]
+pub async fn edit_item_tags(
+    app: AppHandle,
+    items: Vec<tags::TagTarget>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    for item in &items {
+        if item.kind == tags::TargetKind::Note && notes::in_vault(&pool, &item.id).await? {
+            return Err("Notes in the vault do not take tags".to_string());
+        }
+    }
+    tags::edit_targets(&pool, &items, &add, &remove).await
+}
+
 #[tauri::command]
 pub async fn list_versions(
     app: AppHandle,

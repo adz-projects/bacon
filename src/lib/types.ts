@@ -213,6 +213,12 @@ export interface Tag {
   name: string;
 }
 
+/** A note or a source, as the notes list tags it. */
+export interface TagTarget {
+  kind: 'note' | 'source';
+  id: string;
+}
+
 export interface VersionMeta {
   id: string;
   title: string;

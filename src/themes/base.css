@@ -2322,39 +2322,67 @@ button.tree-toggle:hover {
   margin: 0 0.2rem;
 }
 
-/* The card over a hovered link: its target, and Open / Edit / Remove. */
+/* The card over a hovered link: its target, and Open / Edit / Remove. Sizes
+   are fixed (not rem/em) so the note's zoom and the editor's type size never
+   reach it; it sits flush on the link so the pointer can move onto it. */
 .cm-editor .cm-tooltip.cm-link-card {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.3rem 0.45rem;
+  gap: 2px;
+  padding: 3px 4px 3px 10px;
   border-radius: var(--radius);
   box-shadow: var(--overlay-shadow);
-  font-size: 0.75rem;
-  max-width: 28rem;
+  font-family: var(--font-family);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  max-width: 420px;
+}
+
+/* An invisible bridge under the card, so a pointer moving up from the link
+   never crosses a gap. */
+.cm-editor .cm-tooltip.cm-link-card::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 6px;
 }
 
 .cm-link-card-href {
   color: var(--text-muted);
-  max-width: 16rem;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  margin-right: 4px;
 }
 
-.cm-link-card button {
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
+.cm-link-card-sep {
+  align-self: stretch;
+  width: 1px;
+  margin: 2px 4px 2px 0;
+  background: var(--border);
+}
+
+.cm-editor .cm-link-card button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
   border-radius: calc(var(--radius) - 2px);
-  padding: 0.15rem 0.5rem;
-  font: inherit;
+  padding: 3px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.cm-link-card button:hover {
-  background: var(--selection);
+.cm-editor .cm-link-card button:hover,
+.cm-editor .cm-link-card button:focus-visible {
+  background: var(--surface-2);
 }
 
 /* Section jump: faint lines down the page edge, one per heading. */

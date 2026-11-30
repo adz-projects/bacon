@@ -808,6 +808,9 @@ export function removeLink(view: EditorView, ctx: LinkContext): void {
     bare address has no markup to take off). */
 export interface LinkCard {
   href: string;
+  /** The link's whole range: the card stays up while the pointer is over it. */
+  from: number;
+  to: number;
   caret: number;
   remove: LinkContext | null;
 }
@@ -826,6 +829,8 @@ export function linkCardAt(state: EditorState, pos: number): LinkCard | null {
         if (marks.length < 2 || !url) return null;
         return {
           href: url,
+          from: n.from,
+          to: n.to,
           caret: marks[0].to,
           remove: {
             from: n.from,
@@ -842,7 +847,7 @@ export function linkCardAt(state: EditorState, pos: number): LinkCard | null {
         if (p === 'Link' || p === 'Image') continue;
         const href = hrefFor(state.sliceDoc(n.from, n.to));
         if (!href) return null;
-        return { href, caret: n.from, remove: null };
+        return { href, from: n.from, to: n.to, caret: n.from, remove: null };
       }
     }
   }
@@ -867,9 +872,11 @@ export function linkHoverCard(
         /^(https?:|mailto:)/i.test(card.href) ||
         (card.href.startsWith('bacon-source:') && !!onOpenSource);
       return {
-        pos,
+        // The whole link, not the hovered character: the card stays while the
+        // pointer crosses the link on its way up to the buttons.
+        pos: card.from,
+        end: card.to,
         above: true,
-        strictSide: true,
         arrow: false,
         create: () => {
           const dom = document.createElement('div');
@@ -878,9 +885,13 @@ export function linkHoverCard(
           dom.setAttribute('aria-label', 'Link');
           const href = document.createElement('span');
           href.className = 'cm-link-card-href';
-          href.textContent = card.href;
+          href.textContent = card.href.replace(/^mailto:/i, '');
           href.title = card.href;
           dom.appendChild(href);
+          const sep = document.createElement('span');
+          sep.className = 'cm-link-card-sep';
+          sep.setAttribute('aria-hidden', 'true');
+          dom.appendChild(sep);
           const button = (label: string, title: string, run: () => void) => {
             const b = document.createElement('button');
             b.type = 'button';

@@ -594,16 +594,36 @@ button.tree-toggle:hover {
   flex: 1;
 }
 
-/* What the notes list's selection can do: tag, convert sources, delete. */
+/* What the notes list's selection can do: tag, convert sources, delete.
+   It floats over the foot of the list (only for two or more), so the rows
+   never shift between the two clicks of a double-click. */
+.note-list-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.note-list-wrap.with-bar .note-list {
+  padding-bottom: 3.2rem;
+}
+
 .list-selection-bar {
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0.5rem;
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.3rem 0.75rem 0.3rem 1rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0.3rem 0.5rem 0.3rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--surface-2);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
   font-size: 0.8rem;
-  flex: none;
+  z-index: 2;
 }
 
 .list-selection-count {
@@ -646,6 +666,42 @@ button.tree-toggle:hover {
 
 .note-row:hover {
   background: var(--surface);
+}
+
+/* The tick box: a click on it adds or removes the row like Ctrl+click. */
+.note-row .row-check {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--text-muted);
+  border-radius: 3px;
+  opacity: 0.55;
+  cursor: pointer;
+  position: relative;
+}
+
+.note-row:hover .row-check,
+.note-row:focus-visible .row-check {
+  opacity: 1;
+}
+
+.note-row.selected .row-check {
+  opacity: 1;
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+
+.note-row.selected .row-check::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
 }
 
 /* Selected (single click, Ctrl/Shift for several); a double click opens. */

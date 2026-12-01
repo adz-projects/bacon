@@ -219,6 +219,11 @@ export default function NoteList() {
     if (e.key === 'Enter' && at >= 0) {
       e.preventDefault();
       openRow(rows[at]);
+    } else if (e.key === ' ' && at >= 0) {
+      // Space ticks or unticks the focused row, like its box.
+      e.preventDefault();
+      const key = order[at];
+      setSelection((cur) => clickSelect(order, cur, key, { shift: false, toggle: true }));
     } else if (e.key === 'Delete' && selectedRows.length > 0) {
       e.preventDefault();
       setDeletingRows(selectedRows);
@@ -326,100 +331,117 @@ export default function NoteList() {
         </div>
       ) : (
         <>
-          {selectedRows.length > 0 && (
-            <div className="list-selection-bar" role="toolbar" aria-label="Selected items">
-              <span className="list-selection-count">
-                {selectedRows.length === 1 ? '1 selected' : `${selectedRows.length} selected`}
-              </span>
-              {!inVault && (
-                <button className="ghost-btn" onClick={() => tagRows(selectedRows)}>
-                  Tag…
-                </button>
-              )}
-              {selectedSources.length > 0 && (
-                <button className="ghost-btn" onClick={() => setConverting(selectedSources)}>
-                  {selectedSources.length === 1 ? 'Convert to note' : 'Convert to notes'}
-                </button>
-              )}
-              <button
-                className="ghost-btn danger-text"
-                onClick={() => setDeletingRows(selectedRows)}
-              >
-                Delete…
-              </button>
-              <button
-                className="ghost-btn icon-only"
-                onClick={() => setSelection(EMPTY_SELECTION)}
-                aria-label="Clear the selection"
-                title="Clear the selection"
-              >
-                ✕
-              </button>
-            </div>
-          )}
-          <ul
-            ref={listRef}
-            className="note-list"
-            role="listbox"
-            aria-multiselectable="true"
-            aria-label="Notes and sources. Enter or double-click opens; Shift and Ctrl select several."
-            onKeyDown={onListKey}
-          >
-            {rows.map((row) => {
-              const isSelected = selection.selected.has(row.key);
-              return (
-                <li key={row.key}>
-                  <button
-                    className={`note-row${isSelected ? ' selected' : ''}`}
-                    role="option"
-                    aria-selected={isSelected}
-                    data-row-key={row.key}
-                    onClick={(e) =>
-                      setSelection((cur) =>
-                        clickSelect(order, cur, row.key, {
-                          shift: e.shiftKey,
-                          toggle: e.ctrlKey || e.metaKey,
-                        })
-                      )
-                    }
-                    onDoubleClick={() => openRow(row)}
-                    onPointerDown={(e) => {
-                      const self: DragItem = {
-                        kind: row.kind,
-                        id: row.id,
-                        label: row.title,
-                        fromId: row.folderId,
-                      };
-                      // Dragging a selected row takes the whole selection along.
-                      const group =
-                        isSelected && selection.selected.size > 1
-                          ? rows
-                              .filter((r) => selection.selected.has(r.key))
-                              .map((r) => ({
-                                kind: r.kind,
-                                id: r.id,
-                                label: r.title,
-                                fromId: r.folderId,
-                              }))
-                          : undefined;
-                      beginPointerDrag(e, { ...self, group });
-                    }}
-                  >
-                    <span className="note-title">
-                      {row.kind === 'note' ? row.title || 'Untitled' : row.title}
-                      {row.badge && (
-                        <>
-                          {' '}
-                          <span className="badge">{row.badge}</span>
-                        </>
-                      )}
-                    </span>
-                    <span className="note-time">{relativeTime(row.time)}</span>
+          {/* The rows never move when the selection changes: the bar floats over
+              the list's foot, and only for two or more (one row has its menu). */}
+          <div className={`note-list-wrap${selectedRows.length > 1 ? ' with-bar' : ''}`}>
+            <ul
+              ref={listRef}
+              className="note-list"
+              role="listbox"
+              aria-multiselectable="true"
+              aria-label="Notes and sources. Enter or double-click opens; Space, Shift and Ctrl select several."
+              onKeyDown={onListKey}
+            >
+              {rows.map((row) => {
+                const isSelected = selection.selected.has(row.key);
+                return (
+                  <li key={row.key}>
+                    <button
+                      className={`note-row${isSelected ? ' selected' : ''}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      data-row-key={row.key}
+                      onClick={(e) =>
+                        setSelection((cur) =>
+                          clickSelect(order, cur, row.key, {
+                            shift: e.shiftKey,
+                            toggle: e.ctrlKey || e.metaKey,
+                          })
+                        )
+                      }
+                      onDoubleClick={(e) => {
+                        // Two quick clicks on the box are two toggles, not an open.
+                        if (!(e.target as HTMLElement).closest('.row-check')) openRow(row);
+                      }}
+                      onPointerDown={(e) => {
+                        if ((e.target as HTMLElement).closest('.row-check')) return;
+                        const self: DragItem = {
+                          kind: row.kind,
+                          id: row.id,
+                          label: row.title,
+                          fromId: row.folderId,
+                        };
+                        // Dragging a selected row takes the whole selection along.
+                        const group =
+                          isSelected && selection.selected.size > 1
+                            ? rows
+                                .filter((r) => selection.selected.has(r.key))
+                                .map((r) => ({
+                                  kind: r.kind,
+                                  id: r.id,
+                                  label: r.title,
+                                  fromId: r.folderId,
+                                }))
+                            : undefined;
+                        beginPointerDrag(e, { ...self, group });
+                      }}
+                    >
+                      <span
+                        className="row-check"
+                        aria-hidden="true"
+                        title={isSelected ? 'Unselect' : 'Select'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelection((cur) =>
+                            clickSelect(order, cur, row.key, { shift: e.shiftKey, toggle: true })
+                          );
+                        }}
+                      />
+                      <span className="note-title">
+                        {row.kind === 'note' ? row.title || 'Untitled' : row.title}
+                        {row.badge && (
+                          <>
+                            {' '}
+                            <span className="badge">{row.badge}</span>
+                          </>
+                        )}
+                      </span>
+                      <span className="note-time">{relativeTime(row.time)}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {selectedRows.length > 1 && (
+              <div className="list-selection-bar" role="toolbar" aria-label="Selected items">
+                <span className="list-selection-count">{selectedRows.length} selected</span>
+                {!inVault && (
+                  <button className="ghost-btn" onClick={() => tagRows(selectedRows)}>
+                    Tag…
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                )}
+                {selectedSources.length > 0 && (
+                  <button className="ghost-btn" onClick={() => setConverting(selectedSources)}>
+                    {selectedSources.length === 1 ? 'Convert' : 'Convert to notes'}
+                  </button>
+                )}
+                <button
+                  className="ghost-btn danger-text"
+                  onClick={() => setDeletingRows(selectedRows)}
+                >
+                  Delete…
+                </button>
+                <button
+                  className="ghost-btn icon-only"
+                  onClick={() => setSelection(EMPTY_SELECTION)}
+                  aria-label="Clear the selection"
+                  title="Clear the selection"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+          </div>
         </>
       )}
       {moving && (

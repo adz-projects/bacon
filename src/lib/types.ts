@@ -886,3 +886,42 @@ export interface UpkeepSummary {
   merges_applied: number;
   splits_applied: number;
 }
+
+export interface FolderRule {
+  id: string;
+  name: string;
+  folder_id: string;
+  folder_name: string;
+  filter: ItemFilter;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface FolderGatherItem {
+  item_kind: 'note' | 'source';
+  item_id: string;
+  title: string;
+  current_folder_id: string;
+  current_folder_name: string;
+  reason: string;
+}
+
+export interface FolderGatherPreview {
+  target_folder_name: string;
+  target_folder_id: string | null;
+  items: FolderGatherItem[];
+  filter: ItemFilter;
+}
+
+export interface GatherTargetItem {
+  item_kind: 'note' | 'source';
+  item_id: string;
+}
+
+export interface FolderGatherApplied {
+  log_entry_id: string;
+  folder_id: string;
+  folder_name: string;
+  moved_count: number;
+  rule_id: string | null;
+}

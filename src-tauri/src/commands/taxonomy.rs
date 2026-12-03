@@ -383,3 +383,34 @@ pub async fn list_review_batch(
     }
     Ok(out)
 }
+
+#[tauri::command]
+pub async fn list_folder_rules(app: AppHandle) -> Result<Vec<crate::folder_rules::FolderRule>, String> {
+    crate::folder_rules::list_rules(&pool(&app)?).await
+}
+
+#[tauri::command]
+pub async fn create_folder_rule(
+    app: AppHandle,
+    name: String,
+    folder_id: String,
+    filter: taxonomy::ItemFilter,
+) -> Result<crate::folder_rules::FolderRule, String> {
+    let rule = crate::folder_rules::create_rule(&pool(&app)?, &name, &folder_id, &filter).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(rule)
+}
+
+#[tauri::command]
+pub async fn toggle_folder_rule(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+    crate::folder_rules::toggle_rule(&pool(&app)?, &id, enabled).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_folder_rule(app: AppHandle, id: String) -> Result<(), String> {
+    crate::folder_rules::delete_rule(&pool(&app)?, &id).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}

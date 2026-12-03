@@ -17,6 +17,7 @@ mod decider;
 mod effort;
 mod export;
 mod filing;
+mod folder_rules;
 mod grants;
 mod import;
 mod library;
@@ -345,6 +346,12 @@ pub fn run() {
             commands::sorting::start_library_migration,
             commands::sorting::cancel_library_migration,
             commands::sorting::run_subject_upkeep,
+            commands::taxonomy::list_folder_rules,
+            commands::taxonomy::create_folder_rule,
+            commands::taxonomy::toggle_folder_rule,
+            commands::taxonomy::delete_folder_rule,
+            organize::preview_folder_gather,
+            organize::apply_folder_gather,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bacon")

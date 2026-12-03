@@ -5,6 +5,7 @@ import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import MigrationDialog from '@/components/notes/MigrationDialog';
 import ReviewDrawer from '@/components/notes/ReviewDrawer';
+import FolderRulesSection from './FolderRulesSection';
 
 function formatWhen(iso: string): string {
   const d = new Date(iso);
@@ -187,6 +188,8 @@ export default function SortingLogPanel() {
           </div>
         </div>
       )}
+
+      <FolderRulesSection />
 
       <div className="card">
         <div

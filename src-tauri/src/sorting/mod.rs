@@ -410,6 +410,13 @@ async fn run_steps_with_session(
     )
     .await;
     let _ = sorting_log::record_metric(pool, "sort", Some(&item.item_id), &genre_id).await;
+    let _ = crate::folder_rules::evaluate_folder_rules(
+        pool,
+        &item.item_kind,
+        &item.item_id,
+        batch_id,
+    )
+    .await;
     let _ = app.emit("db://changed", ());
 
     Ok(SortOutcome::Sorted {

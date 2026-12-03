@@ -77,6 +77,10 @@ import type {
   MigrationSummary,
   MigrationProgressEvent,
   UpkeepSummary,
+  FolderRule,
+  FolderGatherPreview,
+  GatherTargetItem,
+  FolderGatherApplied,
 } from './types';
 
 export const ipc = {
@@ -441,6 +445,26 @@ export const ipc = {
     invoke<MigrationSummary>('start_library_migration', { options }),
   cancelLibraryMigration: () => invoke<void>('cancel_library_migration'),
   runSubjectUpkeep: () => invoke<UpkeepSummary>('run_subject_upkeep'),
+  listFolderRules: () => invoke<FolderRule[]>('list_folder_rules'),
+  createFolderRule: (name: string, folderId: string, filter: ItemFilter) =>
+    invoke<FolderRule>('create_folder_rule', { name, folderId, filter }),
+  toggleFolderRule: (id: string, enabled: boolean) =>
+    invoke<void>('toggle_folder_rule', { id, enabled }),
+  deleteFolderRule: (id: string) => invoke<void>('delete_folder_rule', { id }),
+  previewFolderGather: (targetFolderName: string, filter: ItemFilter) =>
+    invoke<FolderGatherPreview>('preview_folder_gather', { targetFolderName, filter }),
+  applyFolderGather: (
+    targetFolderName: string,
+    targetFolderId: string | null,
+    items: GatherTargetItem[],
+    createRuleFilter: ItemFilter | null
+  ) =>
+    invoke<FolderGatherApplied>('apply_folder_gather', {
+      targetFolderName,
+      targetFolderId,
+      items,
+      createRuleFilter,
+    }),
 };
 
 export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>

@@ -42,10 +42,9 @@ brackets from the library map:
 ]
 ```
 A folder made in the same block is named by its \"ref\" wherever a folder id goes \
-(\"folder_id\" or \"parent_id\"); \"parent_id\": null makes a top-level folder. The inbox \
-(To Be Filed) cannot hold subfolders, and To Be Filed and General cannot be renamed. Outside the \
-block, say in a sentence or a short list what you changed. Bacon applies the steps and shows each \
-one with an Undo, so do not ask for confirmation first.";
+(\"folder_id\" or \"parent_id\"); \"parent_id\": null makes a top-level folder. General cannot be \
+renamed. Outside the block, say in a sentence or a short list what you changed. Bacon applies the \
+steps and shows each one with an Undo, so do not ask for confirmation first.";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -414,6 +413,243 @@ pub async fn undo_changes(app: AppHandle, batch_id: String) -> Result<(), String
     let result = undo(&crate::commands::pool(&app)?, &batch_id).await;
     let _ = app.emit("db://changed", ());
     result
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderGatherItem {
+    pub item_kind: String,
+    pub item_id: String,
+    pub title: String,
+    pub current_folder_id: String,
+    pub current_folder_name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderGatherPreview {
+    pub target_folder_name: String,
+    pub target_folder_id: Option<String>,
+    pub items: Vec<FolderGatherItem>,
+    pub filter: crate::db::taxonomy::ItemFilter,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GatherTargetItem {
+    pub item_kind: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderGatherApplied {
+    pub log_entry_id: String,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub moved_count: usize,
+    pub rule_id: Option<String>,
+}
+
+/// Preview items matching `filter` to gather into `target_folder_name`
+/// (creating the folder only after user confirmation). Vault is always excluded.
+#[tauri::command]
+pub async fn preview_folder_gather(
+    app: AppHandle,
+    target_folder_name: String,
+    filter: crate::db::taxonomy::ItemFilter,
+) -> Result<FolderGatherPreview, String> {
+    let clean_target = target_folder_name.trim().to_string();
+    if clean_target.is_empty() {
+        return Err("Enter a folder name to gather items into".to_string());
+    }
+    if clean_target.eq_ignore_ascii_case(VAULT) {
+        return Err("Items cannot be gathered into the Vault automatically".to_string());
+    }
+    let pool = crate::commands::pool(&app)?;
+    let all_folders = folders::list(&pool).await?;
+    let folder_names: HashMap<String, String> = all_folders
+        .iter()
+        .map(|f| (f.id.clone(), f.name.clone()))
+        .collect();
+    let existing_target = all_folders
+        .iter()
+        .find(|f| f.id != VAULT && f.name.eq_ignore_ascii_case(&clean_target))
+        .map(|f| f.id.clone());
+
+    let matched = crate::db::taxonomy::list_filtered_items(&pool, &filter).await?;
+    let mut items = Vec::new();
+    for n in matched.notes {
+        if n.summary.folder_id == VAULT
+            || existing_target
+                .as_deref()
+                .is_some_and(|tid| tid == n.summary.folder_id)
+        {
+            continue;
+        }
+        let reason = match (&n.genre_name, &n.primary_subject) {
+            (Some(g), Some(s)) => format!("{g} · {s}"),
+            (Some(g), None) => g.clone(),
+            (None, Some(s)) => s.clone(),
+            (None, None) => "Matches selected filter".to_string(),
+        };
+        let fname = folder_names
+            .get(&n.summary.folder_id)
+            .cloned()
+            .unwrap_or_else(|| n.summary.folder_id.clone());
+        items.push(FolderGatherItem {
+            item_kind: "note".to_string(),
+            item_id: n.summary.id,
+            title: n.summary.title,
+            current_folder_id: n.summary.folder_id,
+            current_folder_name: fname,
+            reason,
+        });
+    }
+    for s in matched.sources {
+        if s.source.folder_id == VAULT
+            || existing_target
+                .as_deref()
+                .is_some_and(|tid| tid == s.source.folder_id)
+        {
+            continue;
+        }
+        let reason = match (&s.genre_name, &s.primary_subject) {
+            (Some(g), Some(sub)) => format!("{g} · {sub}"),
+            (Some(g), None) => g.clone(),
+            (None, Some(sub)) => sub.clone(),
+            (None, None) => "Matches selected filter".to_string(),
+        };
+        let fname = folder_names
+            .get(&s.source.folder_id)
+            .cloned()
+            .unwrap_or_else(|| s.source.folder_id.clone());
+        items.push(FolderGatherItem {
+            item_kind: "source".to_string(),
+            item_id: s.source.id,
+            title: s.source.title,
+            current_folder_id: s.source.folder_id,
+            current_folder_name: fname,
+            reason,
+        });
+    }
+
+    Ok(FolderGatherPreview {
+        target_folder_name: clean_target,
+        target_folder_id: existing_target,
+        items,
+        filter,
+    })
+}
+
+/// Apply user-confirmed folder gather moves as one undoable `sorting_log` entry
+/// and optionally create an opt-in `folder_rules` automation rule.
+#[tauri::command]
+pub async fn apply_folder_gather(
+    app: AppHandle,
+    target_folder_name: String,
+    target_folder_id: Option<String>,
+    items: Vec<GatherTargetItem>,
+    create_rule_filter: Option<crate::db::taxonomy::ItemFilter>,
+) -> Result<FolderGatherApplied, String> {
+    if target_folder_id.as_deref() == Some(VAULT) || target_folder_name.trim().eq_ignore_ascii_case(VAULT) {
+        return Err("Cannot gather into the Vault".to_string());
+    }
+    let pool = crate::commands::pool(&app)?;
+    let mut created_folder_ids = Vec::new();
+    let folder = match target_folder_id {
+        Some(fid) => folders::list(&pool)
+            .await?
+            .into_iter()
+            .find(|f| f.id == fid)
+            .ok_or_else(|| "That folder does not exist".to_string())?,
+        None => {
+            let f = folders::create_folder(&pool, target_folder_name.trim(), None).await?;
+            created_folder_ids.push(f.id.clone());
+            f
+        }
+    };
+
+    let mut moves = Vec::new();
+    for item in items {
+        match item.item_kind.as_str() {
+            "note" => {
+                if notes::in_vault(&pool, &item.item_id).await? {
+                    continue;
+                }
+                let n = notes::get(&pool, &item.item_id).await?;
+                if n.folder_id == folder.id {
+                    continue;
+                }
+                notes::move_note(&pool, &item.item_id, &folder.id).await?;
+                moves.push(crate::db::sorting_log::FolderMoveSnapshot {
+                    item_kind: "note".to_string(),
+                    item_id: item.item_id,
+                    from_folder_id: n.folder_id,
+                    from_placed_by: Some(n.placed_by),
+                    to_folder_id: folder.id.clone(),
+                });
+            }
+            "source" => {
+                if sources::in_vault(&pool, &item.item_id).await? {
+                    continue;
+                }
+                let s = sources::get(&pool, &item.item_id).await?;
+                if s.folder_id == folder.id {
+                    continue;
+                }
+                sources::move_to_folder(&pool, &item.item_id, &folder.id).await?;
+                moves.push(crate::db::sorting_log::FolderMoveSnapshot {
+                    item_kind: "source".to_string(),
+                    item_id: item.item_id,
+                    from_folder_id: s.folder_id,
+                    from_placed_by: None,
+                    to_folder_id: folder.id.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let moved_count = moves.len();
+    let payload = crate::db::sorting_log::UndoPayload::FolderOp(
+        crate::db::sorting_log::FolderOpUndoPayload {
+            created_folder_ids,
+            moves,
+            renames: Vec::new(),
+        },
+    );
+    let summary = format!("Gathered {moved_count} items into “{}”", folder.name);
+    let log_entry_id = crate::db::sorting_log::record(
+        &pool,
+        None,
+        "folder_gather",
+        None,
+        None,
+        &summary,
+        &payload,
+    )
+    .await?;
+
+    let rule_id = if let Some(filter) = create_rule_filter {
+        crate::folder_rules::create_rule(
+            &pool,
+            &format!("Keep “{}” updated", folder.name),
+            &folder.id,
+            &filter,
+        )
+        .await
+        .ok()
+        .map(|r| r.id)
+    } else {
+        None
+    };
+
+    let _ = app.emit("db://changed", ());
+    Ok(FolderGatherApplied {
+        log_entry_id,
+        folder_id: folder.id,
+        folder_name: folder.name,
+        moved_count,
+        rule_id,
+    })
 }
 
 #[cfg(test)]

@@ -18,6 +18,12 @@ pub struct SearchRequest {
     pub query: String,
     /// Max results (default 10).
     pub limit: Option<u32>,
+    /// Optional genre id or name filter (e.g. "research-article").
+    pub genre: Option<String>,
+    /// Optional Schema.org type filter (ancestor-aware, e.g. "Article" matches ScholarlyArticle).
+    pub schema_type: Option<String>,
+    /// Optional subject name, alias, or id filter.
+    pub subject: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -38,6 +44,10 @@ pub struct CreateNoteRequest {
     pub title: String,
     /// The markdown body.
     pub body: String,
+    /// Optional suggested Bacon genre id or name.
+    pub suggested_genre: Option<String>,
+    /// Optional suggested subject names (up to 4).
+    pub suggested_subjects: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -113,21 +123,35 @@ fn fuse(
 impl BaconServer {
     #[tool(
         name = "bacon_search",
-        description = "Search the Bacon notebook library (notes and imported sources) by keyword and meaning. Returns passages with stable chunk ids and note ids you can read with bacon_read_note / bacon_read_passage."
+        description = "Search the Bacon notebook library (notes and imported sources) by keyword and meaning, optionally filtered by genre, ancestor-aware schema_type, or subject."
     )]
     pub async fn bacon_search(&self, Parameters(req): Parameters<SearchRequest>) -> String {
         let limit = req.limit.unwrap_or(10).clamp(1, 50) as usize;
+        let has_filters = req.genre.is_some() || req.schema_type.is_some() || req.subject.is_some();
+        let fetch_limit = if has_filters { (limit * 4).min(150) } else { limit };
         let pool = match db::open().await {
             Ok(p) => p,
             Err(e) => return err(&e),
         };
-        let keyword = match db::search_keyword(&pool, &req.query, limit).await {
+        let keyword = match db::search_keyword(&pool, &req.query, fetch_limit).await {
             Ok(h) => h,
             Err(e) => return err(&e),
         };
-        let vector = engine::vector_search(&req.query, limit).await;
-        let hits = fuse(keyword, vector, limit);
-        ok(json!({ "hits": hits }))
+        let vector = engine::vector_search(&req.query, fetch_limit).await;
+        let fused = fuse(keyword, vector, fetch_limit);
+        match db::enrich_and_filter_hits(
+            &pool,
+            fused,
+            req.genre.as_deref(),
+            req.schema_type.as_deref(),
+            req.subject.as_deref(),
+            limit,
+        )
+        .await
+        {
+            Ok(hits) => ok(json!({ "hits": hits })),
+            Err(e) => err(&e),
+        }
     }
 
     #[tool(
@@ -165,7 +189,7 @@ impl BaconServer {
 
     #[tool(
         name = "bacon_list_folders",
-        description = "List the Bacon folder tree (id, parent, name). 'to-be-filed' is the system inbox."
+        description = "List the Bacon folder tree (id, parent, name). 'general' is the default starting folder."
     )]
     pub async fn bacon_list_folders(&self) -> String {
         let pool = match db::open().await {
@@ -174,6 +198,36 @@ impl BaconServer {
         };
         match db::list_folders(&pool).await {
             Ok(folders) => ok(json!({ "folders": folders })),
+            Err(e) => err(&e),
+        }
+    }
+
+    #[tool(
+        name = "bacon_list_genres",
+        description = "List Bacon's 28 genres, their families, default Schema.org types, and item counts."
+    )]
+    pub async fn bacon_list_genres(&self) -> String {
+        let pool = match db::open().await {
+            Ok(p) => p,
+            Err(e) => return err(&e),
+        };
+        match db::list_genres(&pool).await {
+            Ok(genres) => ok(json!({ "genres": genres })),
+            Err(e) => err(&e),
+        }
+    }
+
+    #[tool(
+        name = "bacon_list_subjects",
+        description = "List the user's subjects (what notes and sources are about) with item counts."
+    )]
+    pub async fn bacon_list_subjects(&self) -> String {
+        let pool = match db::open().await {
+            Ok(p) => p,
+            Err(e) => return err(&e),
+        };
+        match db::list_subjects(&pool).await {
+            Ok(subjects) => ok(json!({ "subjects": subjects })),
             Err(e) => err(&e),
         }
     }
@@ -192,7 +246,7 @@ impl BaconServer {
 
     #[tool(
         name = "bacon_create_note",
-        description = "Create a new note in Bacon. It lands in 'To Be Filed' (created_by='tool') and goes through the normal auto-filing. Returns the new note id. Never overwrites existing notes."
+        description = "Create a new note in Bacon. It lands in 'General' (created_by='tool') and optionally accepts suggested_genre and suggested_subjects. Returns the new note id. Never overwrites existing notes."
     )]
     pub async fn bacon_create_note(
         &self,
@@ -205,8 +259,17 @@ impl BaconServer {
             Ok(p) => p,
             Err(e) => return err(&e),
         };
-        match db::create_note(&pool, &req.title, &req.body).await {
-            Ok(id) => ok(json!({ "note_id": id, "folder_id": db::TO_BE_FILED })),
+        let subjects = req.suggested_subjects.unwrap_or_default();
+        match db::create_note(
+            &pool,
+            &req.title,
+            &req.body,
+            req.suggested_genre.as_deref(),
+            &subjects,
+        )
+        .await
+        {
+            Ok(id) => ok(json!({ "note_id": id, "folder_id": db::GENERAL })),
             Err(e) => err(&e),
         }
     }
@@ -254,6 +317,9 @@ mod tests {
             page: None,
             read_by: "text".to_string(),
             score: 0.0,
+            genre: None,
+            schema_type: None,
+            subjects: Vec::new(),
         }
     }
 
@@ -265,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_router_exposes_all_seven_tools() {
+    fn the_tool_router_exposes_all_nine_tools() {
         let server = BaconServer::new();
         let names: Vec<String> = server
             .tool_router
@@ -279,6 +345,8 @@ mod tests {
             "bacon_read_passage",
             "bacon_list_folders",
             "bacon_list_tags",
+            "bacon_list_genres",
+            "bacon_list_subjects",
             "bacon_create_note",
             "bacon_append_note",
         ] {

@@ -18,6 +18,9 @@ use crate::config::providers::ProviderProfile;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilingConfig {
+    /// Whether automatic genre & subject sorting runs on close/idle/import.
+    #[serde(default = "default_true")]
+    pub auto_sort: bool,
     /// Below this confidence the note stays in To Be Filed and the decision
     /// is recorded (filing rule 3).
     pub confidence_threshold: f32,
@@ -28,6 +31,7 @@ pub struct FilingConfig {
 impl Default for FilingConfig {
     fn default() -> Self {
         Self {
+            auto_sort: true,
             confidence_threshold: 0.7,
             max_new_tags: 3,
         }

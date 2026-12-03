@@ -185,6 +185,26 @@ async fn run_sweep(app: &AppHandle) -> Result<Option<Value>, String> {
             json!({ "embedded": embedded, "model": model }),
         );
     }
+
+    // Also embed any subject descriptions missing vectors for this model.
+    loop {
+        let missing =
+            crate::db::subjects::subjects_missing_vectors(&pool, &model, MAX_BATCH).await?;
+        if missing.is_empty() {
+            break;
+        }
+        let ids: Vec<String> = missing.iter().map(|(id, _)| id.clone()).collect();
+        let texts: Vec<String> = missing.iter().map(|(_, text)| text.clone()).collect();
+        let Some(batch) = embed_texts(&client, &texts).await? else {
+            return Ok(None);
+        };
+        if batch.model != model {
+            break;
+        }
+        for (id, vec) in ids.iter().zip(batch.embeddings.iter()) {
+            crate::db::subjects::store_vector(&pool, id, &batch.model, vec).await?;
+        }
+    }
     Ok(Some(
         json!({ "embedded": embedded, "model": model, "available": true }),
     ))

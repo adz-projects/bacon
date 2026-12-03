@@ -13,6 +13,7 @@ pub mod pdf;
 pub mod provider;
 pub mod reference;
 pub mod search;
+pub mod sorting;
 pub mod sources;
 pub mod stack;
 pub mod style;

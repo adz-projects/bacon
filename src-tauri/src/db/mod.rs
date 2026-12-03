@@ -109,10 +109,10 @@ pub fn spawn_data_version_watcher(app: &AppHandle, pool: SqlitePool) {
                 if prev != version {
                     let _ = app.emit("db://changed", ());
                     // A write Bacon did not make may be a tool-created note
-                    // (bacon-mcp). File any that are waiting in To Be Filed.
+                    // (bacon-mcp). Sort any unclassified tool-created notes.
                     let app2 = app.clone();
                     tauri::async_runtime::spawn(async move {
-                        crate::commands::filing::file_pending_tool_notes(&app2).await;
+                        crate::commands::sorting::sort_pending_tool_notes(&app2).await;
                     });
                 }
             }

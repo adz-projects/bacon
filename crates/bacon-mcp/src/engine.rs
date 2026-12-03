@@ -82,6 +82,9 @@ pub async fn vector_search(query: &str, limit: usize) -> Vec<db::SearchHit> {
                 page: p.page,
                 read_by: p.read_by,
                 score: score as f64,
+                genre: p.genre,
+                schema_type: p.schema_type,
+                subjects: p.subjects,
             });
         }
     }

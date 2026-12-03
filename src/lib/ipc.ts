@@ -47,6 +47,7 @@ import type {
   PartnerStatusEvent,
   ProviderProfile,
   ProviderView,
+  SearchFilters,
   SearchResponse,
   Source,
   StackStatus,
@@ -68,6 +69,8 @@ import type {
   ItemFilter,
   FilteredItems,
   SmartView,
+  SortingLogEntry,
+  SortingMetricsSummary,
 } from './types';
 
 export const ipc = {
@@ -193,8 +196,12 @@ export const ipc = {
 
   /** Notes and sources for the composers' `@` list (never the vault). */
   mentionCandidates: (query: string) => invoke<MentionCandidate[]>('mention_candidates', { query }),
-  search: (query: string, folderId: string | null, limit: number | null) =>
-    invoke<SearchResponse>('search', { query, folderId, limit }),
+  search: (
+    query: string,
+    folderId: string | null,
+    limit: number | null,
+    filters: SearchFilters | null = null
+  ) => invoke<SearchResponse>('search', { query, folderId, limit, filters }),
   rebuildIndex: () => invoke<void>('rebuild_index'),
   indexStatus: () => invoke<IndexStatus>('index_status'),
   embeddingStatus: () => invoke<EmbeddingStatus>('embedding_status'),
@@ -411,6 +418,16 @@ export const ipc = {
   createSmartView: (name: string, filter: ItemFilter) =>
     invoke<SmartView>('create_smart_view', { name, filter }),
   deleteSmartView: (id: string) => invoke<void>('delete_smart_view', { id }),
+  maybeSortNote: (noteId: string) => invoke<string>('maybe_sort_note', { noteId }),
+  resortItem: (itemKind: 'note' | 'source', itemId: string) =>
+    invoke<ItemTaxonomy>('resort_item', { itemKind, itemId }),
+  resortItems: (items: { item_kind: 'note' | 'source'; item_id: string }[]) =>
+    invoke<number>('resort_items', { items }),
+  listSortingLog: (limit?: number) => invoke<SortingLogEntry[]>('list_sorting_log', { limit }),
+  undoSortingEntry: (entryId: string) => invoke<void>('undo_sorting_entry', { entryId }),
+  undoSortingBatch: (batchId: string) => invoke<number>('undo_sorting_batch', { batchId }),
+  undoSortingToday: () => invoke<number>('undo_sorting_today'),
+  getSortingMetrics: () => invoke<SortingMetricsSummary>('get_sorting_metrics'),
 };
 
 export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>

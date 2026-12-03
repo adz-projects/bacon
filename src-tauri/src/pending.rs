@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 
 pub const COMMENT: &str = "comment";
 pub const FILING: &str = "filing";
+pub const SORT: &str = "sort";
 
 /// What a queued comment shows in its thread until it is answered.
 pub const WAITING_REPLY: &str = "No model could be reached, so this comment is saved and waiting. \
@@ -37,7 +38,7 @@ pub async fn queue(
     target_id: &str,
     message: &str,
 ) -> Result<(), String> {
-    if kind == FILING && is_queued(pool, kind, target_id).await? {
+    if (kind == FILING || kind == SORT) && is_queued(pool, kind, target_id).await? {
         return Ok(());
     }
     sqlx::query(
@@ -221,6 +222,21 @@ async fn sweep_once(app: &AppHandle) -> Result<(), String> {
                 let offline = matches!(
                     crate::commands::filing::file_note_now(app, &note_id).await,
                     Err(crate::commands::filing::Offline)
+                );
+                if offline {
+                    break;
+                }
+                remove(&pool, &task.id).await?;
+            }
+            SORT => {
+                if bump_attempts(&pool, &task.id).await? > MAX_FILING_ATTEMPTS {
+                    remove(&pool, &task.id).await?;
+                    continue;
+                }
+                let target = task.target_id.clone();
+                let offline = matches!(
+                    crate::commands::sorting::sort_item_now(app, &target).await,
+                    Err(crate::commands::sorting::Offline)
                 );
                 if offline {
                     break;

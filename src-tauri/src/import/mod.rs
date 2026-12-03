@@ -20,6 +20,92 @@ use sha2::{Digest, Sha256};
 /// whose original Bacon kept are converted again at startup.
 pub const EXTRACTOR: &str = "bacon-2";
 
+/// Structured metadata hints persisted in `sources.imported_meta_json` for
+/// deterministic genre mapping and display without re-reading raw files.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SourceImportedMeta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub og_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation_doi: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation_journal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+impl SourceImportedMeta {
+    pub fn from_html(meta: html::ExtractedHtmlMeta, kind: Option<&str>, origin: Option<&str>) -> Self {
+        Self {
+            schema_types: meta.schema_types,
+            og_type: meta.og_type,
+            citation_doi: meta.citation_doi,
+            citation_journal: meta.citation_journal,
+            file_kind: kind.map(str::to_string),
+            origin: origin.map(str::to_string),
+        }
+    }
+
+    pub fn to_json_string(&self) -> Option<String> {
+        if self.schema_types.is_empty()
+            && self.og_type.is_none()
+            && self.citation_doi.is_none()
+            && self.citation_journal.is_none()
+            && self.file_kind.is_none()
+            && self.origin.is_none()
+        {
+            return None;
+        }
+        serde_json::to_string(self).ok()
+    }
+}
+
+/// Deterministically map `SourceImportedMeta` to a Bacon genre + schema type
+/// using `bacon_taxonomy::metadata`. Order of precedence:
+/// 1. JSON-LD `@type` / `mainEntity.@type` (ignoring generic `WebPage` when a richer type or hint exists)
+/// 2. Citation DOI / journal meta (scholarly research article)
+/// 3. OpenGraph `og:type`
+/// 4. File kind / extension (`from_source_kind`)
+pub fn map_imported_meta(
+    meta: &SourceImportedMeta,
+) -> Option<bacon_taxonomy::metadata::MappedClassification> {
+    use bacon_taxonomy::metadata;
+    // Prefer specific schema.org types over generic WebPage if present
+    for ty in &meta.schema_types {
+        if ty.eq_ignore_ascii_case("WebPage") {
+            continue;
+        }
+        if let Some(m) = metadata::from_schema_type(ty) {
+            return Some(m);
+        }
+    }
+    if meta.citation_doi.is_some() || meta.citation_journal.is_some() {
+        if let Some(m) = metadata::from_crossref_type("journal-article") {
+            return Some(m);
+        }
+    }
+    if let Some(og) = meta.og_type.as_deref() {
+        if let Some(m) = metadata::from_opengraph(og) {
+            return Some(m);
+        }
+    }
+    for ty in &meta.schema_types {
+        if let Some(m) = metadata::from_schema_type(ty) {
+            return Some(m);
+        }
+    }
+    if let (Some(kind), Some(origin)) = (meta.file_kind.as_deref(), meta.origin.as_deref()) {
+        if let Some(m) = metadata::from_source_kind(kind, origin) {
+            return Some(m);
+        }
+    }
+    None
+}
+
 /// Extracted content ready for storing. `pages` carries 1-based page (or
 /// slide) numbers for paginated formats, `None` otherwise. `notes` are
 /// things the user should know about the import (scanned pages).
@@ -30,6 +116,8 @@ pub struct ImportedText {
     pub notes: Vec<String>,
     /// Page numbers printed on the pages, `(page, "402")` (PDF only).
     pub labels: Vec<(i64, String)>,
+    /// Serialized `SourceImportedMeta` JSON when metadata hints exist.
+    pub imported_meta: Option<String>,
 }
 
 pub fn sources_dir() -> Result<PathBuf, String> {
@@ -171,12 +259,19 @@ pub fn extract_file(path: &Path) -> Result<ImportedText, String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Untitled".to_string());
+    let origin_str = path.to_string_lossy().into_owned();
     let one = |kind: &str, md: String| ImportedText {
         kind: kind.to_string(),
         title: title.clone(),
         pages: vec![(None, md)],
         notes: Vec::new(),
         labels: Vec::new(),
+        imported_meta: SourceImportedMeta {
+            file_kind: Some(kind.to_string()),
+            origin: Some(origin_str.clone()),
+            ..Default::default()
+        }
+        .to_json_string(),
     };
     match ext.as_str() {
         "pdf" => {
@@ -200,6 +295,12 @@ pub fn extract_file(path: &Path) -> Result<ImportedText, String> {
                 pages: converted.pages,
                 notes,
                 labels: converted.labels,
+                imported_meta: SourceImportedMeta {
+                    file_kind: Some("pdf".to_string()),
+                    origin: Some(origin_str),
+                    ..Default::default()
+                }
+                .to_json_string(),
             })
         }
         "docx" => {
@@ -223,12 +324,30 @@ pub fn extract_file(path: &Path) -> Result<ImportedText, String> {
                     .collect(),
                 notes: Vec::new(),
                 labels: Vec::new(),
+                imported_meta: SourceImportedMeta {
+                    file_kind: Some("pptx".to_string()),
+                    origin: Some(origin_str),
+                    ..Default::default()
+                }
+                .to_json_string(),
             })
         }
         "html" | "htm" | "xhtml" => {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let (_, md) = html::to_markdown(&html::decode(&bytes, None), None);
-            Ok(one("html", md))
+            let (_, md, html_meta) = html::to_markdown_with_meta(&html::decode(&bytes, None), None);
+            Ok(ImportedText {
+                kind: "html".to_string(),
+                title,
+                pages: vec![(None, md)],
+                notes: Vec::new(),
+                labels: Vec::new(),
+                imported_meta: SourceImportedMeta::from_html(
+                    html_meta,
+                    Some("html"),
+                    Some(&origin_str),
+                )
+                .to_json_string(),
+            })
         }
         "xlsx" | "xlsm" | "xls" | "ods" => {
             let sheets = kitty_doc::tools::excel::extract_excel_sheets(path)?;
@@ -260,9 +379,21 @@ pub fn extract_file(path: &Path) -> Result<ImportedText, String> {
 
 /// A web page's title and markdown. `base` resolves its relative links.
 pub fn extract_web(bytes: &[u8], content_type: &str, base: &reqwest::Url) -> (String, String) {
+    let (title, md, _) = extract_web_with_meta(bytes, content_type, base);
+    (title, md)
+}
+
+/// A web page's title, markdown, and serialized `SourceImportedMeta` JSON.
+pub fn extract_web_with_meta(
+    bytes: &[u8],
+    content_type: &str,
+    base: &reqwest::Url,
+) -> (String, String, Option<String>) {
     let html_text = html::decode(bytes, html::header_charset(content_type).as_deref());
-    let (title, md) = html::to_markdown(&html_text, Some(base));
-    (title.unwrap_or_else(|| "Web page".to_string()), md)
+    let (title, md, html_meta) = html::to_markdown_with_meta(&html_text, Some(base));
+    let meta = SourceImportedMeta::from_html(html_meta, Some("web"), Some(base.as_str()))
+        .to_json_string();
+    (title.unwrap_or_else(|| "Web page".to_string()), md, meta)
 }
 
 #[cfg(test)]

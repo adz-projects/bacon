@@ -33,6 +33,7 @@ mod read_more;
 mod reference;
 mod reset;
 mod revision;
+mod sorting;
 mod spellcheck;
 mod state;
 mod turns;
@@ -330,6 +331,14 @@ pub fn run() {
             commands::taxonomy::list_smart_views,
             commands::taxonomy::create_smart_view,
             commands::taxonomy::delete_smart_view,
+            commands::sorting::maybe_sort_note,
+            commands::sorting::resort_item,
+            commands::sorting::resort_items,
+            commands::sorting::list_sorting_log,
+            commands::sorting::undo_sorting_entry,
+            commands::sorting::undo_sorting_batch,
+            commands::sorting::undo_sorting_today,
+            commands::sorting::get_sorting_metrics,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bacon")

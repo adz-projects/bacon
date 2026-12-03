@@ -34,7 +34,13 @@ pub async fn import_files(
             .map_err(|e| format!("could not read the dropped items: {e}"))?;
     let mut results = Vec::new();
     for path in files {
-        results.push(import_one_file(&pool, &folder_id, &path.to_string_lossy()).await);
+        let res = import_one_file(&pool, &folder_id, &path.to_string_lossy()).await;
+        if res.status == "imported" {
+            if let Some(ref sid) = res.source_id {
+                crate::commands::sorting::spawn_sort_source(app.clone(), sid.clone());
+            }
+        }
+        results.push(res);
     }
     if truncated {
         results.push(ImportResult {
@@ -105,6 +111,45 @@ async fn store_text(
     sources::set_extractor(pool, source_id, import::EXTRACTOR).await
 }
 
+/// Save harvested source metadata and apply deterministic `"import"` genre
+/// when available (never for Vault items).
+async fn record_imported_meta(
+    pool: &sqlx::SqlitePool,
+    source_id: &str,
+    meta_json: Option<&str>,
+) {
+    let Some(raw) = meta_json else {
+        return;
+    };
+    if let Err(e) = sources::set_imported_meta(pool, source_id, Some(raw)).await {
+        tracing::warn!("saving imported metadata for {source_id}: {e}");
+        return;
+    }
+    if sources::in_vault(pool, source_id).await.unwrap_or(true) {
+        return;
+    }
+    let Ok(meta) = serde_json::from_str::<import::SourceImportedMeta>(raw) else {
+        return;
+    };
+    if let Some(mapped) = import::map_imported_meta(&meta) {
+        let _ = crate::db::taxonomy::set_genre(
+            pool,
+            "source",
+            source_id,
+            mapped.genre_id,
+            Some(mapped.schema_type),
+            mapped.main_entity_type,
+            "import",
+            0.95,
+            "Matched imported document metadata.",
+            false,
+            None,
+            None,
+        )
+        .await;
+    }
+}
+
 async fn import_one_file(pool: &sqlx::SqlitePool, folder_id: &str, path: &str) -> ImportResult {
     let src = std::path::Path::new(path);
     let title = src
@@ -173,6 +218,7 @@ async fn import_one_file(pool: &sqlx::SqlitePool, folder_id: &str, path: &str) -
     if let Err(e) = chunks::set_page_labels(pool, &source.id, &extracted.labels).await {
         tracing::warn!("printed page numbers for {}: {e}", source.id);
     }
+    record_imported_meta(pool, &source.id, extracted.imported_meta.as_deref()).await;
     ImportResult {
         title: source.title.clone(),
         status: "imported".to_string(),
@@ -336,10 +382,11 @@ pub async fn import_web(
     // HTML parsing is CPU work: off the async runtime.
     let page = bytes.clone();
     let base = final_url.clone();
-    let (title, text) =
-        tokio::task::spawn_blocking(move || import::extract_web(&page, &content_type, &base))
-            .await
-            .map_err(|e| format!("could not read the page: {e}"))?;
+    let (title, text, imported_meta) = tokio::task::spawn_blocking(move || {
+        import::extract_web_with_meta(&page, &content_type, &base)
+    })
+    .await
+    .map_err(|e| format!("could not read the page: {e}"))?;
     if text.trim().is_empty() {
         return Err("no readable text found on the page".to_string());
     }
@@ -350,7 +397,9 @@ pub async fn import_web(
     // The page as fetched, so a better converter can read it again.
     keep_bytes(&source.id, WEB_PAGE_FILE, bytes).await;
     store_text(&pool, &source.id, &[(None, text)]).await?;
+    record_imported_meta(&pool, &source.id, imported_meta.as_deref()).await;
     crate::bigtiny::embeddings::spawn_index_sweep(&app);
+    crate::commands::sorting::spawn_sort_source(app.clone(), source.id.clone());
     Ok(ImportResult {
         title: source.title.clone(),
         status: "imported".to_string(),
@@ -399,7 +448,9 @@ async fn import_downloaded(
     keep_bytes(&source.id, &name, bytes).await;
     store_text(pool, &source.id, &extracted.pages).await?;
     chunks::set_page_labels(pool, &source.id, &extracted.labels).await?;
+    record_imported_meta(pool, &source.id, extracted.imported_meta.as_deref()).await;
     crate::bigtiny::embeddings::spawn_index_sweep(app);
+    crate::commands::sorting::spawn_sort_source(app.clone(), source.id.clone());
     Ok(ImportResult {
         title: source.title.clone(),
         status: "imported".to_string(),
@@ -443,7 +494,14 @@ pub async fn import_text(
     }
     let source = sources::create(&pool, &folder_id, "text", &title, &origin, &fingerprint).await?;
     store_text(&pool, &source.id, &[(None, text)]).await?;
+    let meta = import::SourceImportedMeta {
+        file_kind: Some("text".to_string()),
+        ..Default::default()
+    }
+    .to_json_string();
+    record_imported_meta(&pool, &source.id, meta.as_deref()).await;
     crate::bigtiny::embeddings::spawn_index_sweep(&app);
+    crate::commands::sorting::spawn_sort_source(app.clone(), source.id.clone());
     Ok(ImportResult {
         title: source.title.clone(),
         status: "imported".to_string(),

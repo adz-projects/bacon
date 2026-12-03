@@ -142,6 +142,8 @@ interface NotesState {
   mergeSubjects: (sourceId: string, targetId: string) => Promise<void>;
   createSmartView: (name: string, filter: ItemFilter) => Promise<void>;
   deleteSmartView: (id: string) => Promise<void>;
+  resortItem: (kind: 'note' | 'source', id: string) => Promise<void>;
+  resortItems: (items: { item_kind: 'note' | 'source'; item_id: string }[]) => Promise<number>;
 
   createFolder: (name: string, parentId: string | null) => Promise<void>;
   renameFolder: (id: string, name: string) => Promise<void>;
@@ -359,7 +361,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       await ipc.snapshotNote(currentNote.id).catch(() => {});
     }
     if (currentNote) {
-      void ipc.maybeFileNote(currentNote.id).catch(() => {});
+      void ipc.maybeSortNote(currentNote.id).catch(() => {});
     }
     saveGeneration += 1;
     set({
@@ -652,6 +654,24 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   deleteSmartView: async (id) => {
     await ipc.deleteSmartView(id);
     await get().refreshLists();
+  },
+
+  resortItem: async (kind, id) => {
+    const taxonomy = await ipc.resortItem(kind, id);
+    const { currentNote, currentSource } = get();
+    if (
+      (kind === 'note' && currentNote?.id === id) ||
+      (kind === 'source' && currentSource?.id === id)
+    ) {
+      set({ currentTaxonomy: taxonomy });
+    }
+    await get().refreshLists();
+  },
+
+  resortItems: async (items) => {
+    const count = await ipc.resortItems(items);
+    await Promise.all([get().refreshCurrentTaxonomy(), get().refreshLists()]);
+    return count;
   },
 
   createFolder: async (name, parentId) => {

@@ -3,7 +3,7 @@
 //! the model message with their stable ids; citations are those ids echoed
 //! back (resolved in phase 6).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::vectors;
@@ -19,6 +19,31 @@ pub struct SearchHit {
     pub page: Option<i64>,
     pub read_by: String,
     pub score: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SearchFilters {
+    pub genre_id: Option<String>,
+    pub schema_type: Option<String>,
+    pub subject_ids: Vec<String>,
+}
+
+impl SearchFilters {
+    pub fn is_empty(&self) -> bool {
+        self.genre_id.as_deref().map_or(true, |s| s.trim().is_empty())
+            && self
+                .schema_type
+                .as_deref()
+                .map_or(true, |s| s.trim().is_empty())
+            && self.subject_ids.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,6 +210,9 @@ async fn run_keyword(
             page,
             read_by,
             score: 0.0,
+            genre_id: None,
+            genre_name: None,
+            subjects: Vec::new(),
         });
         if hits.len() >= limit {
             break;
@@ -318,6 +346,9 @@ pub(crate) async fn chunk_rows(
                     page,
                     read_by,
                     score: 0.0,
+                    genre_id: None,
+                    genre_name: None,
+                    subjects: Vec::new(),
                 },
             );
         }
@@ -359,6 +390,85 @@ pub fn fuse(
     fused
 }
 
+/// Attach genre and subject metadata onto hits and apply optional Genre /
+/// ancestor-aware Schema.org type / Subject filters.
+pub async fn enrich_and_filter_hits(
+    pool: &SqlitePool,
+    hits: Vec<SearchHit>,
+    filters: Option<&SearchFilters>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let descendants: Option<Vec<&'static str>> = filters
+        .and_then(|f| f.schema_type.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(bacon_taxonomy::descendants);
+    let want_genre = filters
+        .and_then(|f| f.genre_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let want_subjects: Vec<&str> = filters
+        .map(|f| {
+            f.subject_ids
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut out = Vec::with_capacity(hits.len().min(limit));
+    for mut hit in hits {
+        let (item_kind, item_id) = match (&hit.note_id, &hit.source_id) {
+            (Some(nid), _) => ("note", nid.as_str()),
+            (_, Some(sid)) => ("source", sid.as_str()),
+            _ => continue,
+        };
+
+        let tax = super::taxonomy::get_item_taxonomy(pool, item_kind, item_id).await?;
+        let cls = tax.classification;
+        if let Some(gid) = want_genre {
+            if cls.as_ref().map_or(true, |c| c.genre_id != gid) {
+                continue;
+            }
+        }
+        if let Some(ref desc) = descendants {
+            let matches_schema = cls.as_ref().is_some_and(|c| {
+                desc.iter().any(|t| {
+                    t.eq_ignore_ascii_case(&c.schema_type)
+                        || c.main_entity_type
+                            .as_deref()
+                            .is_some_and(|me| t.eq_ignore_ascii_case(me))
+                })
+            });
+            if !matches_schema {
+                continue;
+            }
+        }
+        if !want_subjects.is_empty() {
+            let has_all = want_subjects.iter().all(|sid| {
+                tax.subjects
+                    .iter()
+                    .any(|s| s.subject_id == *sid || s.name.eq_ignore_ascii_case(sid))
+            });
+            if !has_all {
+                continue;
+            }
+        }
+
+        if let Some(c) = cls {
+            hit.genre_id = Some(c.genre_id);
+            hit.genre_name = Some(c.genre_name);
+        }
+        hit.subjects = tax.subjects.into_iter().map(|s| s.name).collect();
+        out.push(hit);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +485,9 @@ mod tests {
             page: None,
             read_by: "text".to_string(),
             score: 0.0,
+            genre_id: None,
+            genre_name: None,
+            subjects: Vec::new(),
         }
     }
 

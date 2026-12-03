@@ -266,6 +266,15 @@ export interface SearchHit {
   page: number | null;
   read_by: 'text' | 'vision';
   score: number;
+  genre_id?: string;
+  genre_name?: string;
+  subjects?: string[];
+}
+
+export interface SearchFilters {
+  genre_id?: string | null;
+  schema_type?: string | null;
+  subject_ids?: string[];
 }
 
 export interface SearchResponse {

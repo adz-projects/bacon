@@ -21,10 +21,14 @@ function snippet(text: string, query: string): string {
 export default function SearchView() {
   const [query, setQuery] = useState('');
   const [scoped, setScoped] = useState(false);
+  const [genreId, setGenreId] = useState('');
+  const [subjectId, setSubjectId] = useState('');
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedFolderId = useNotesStore((s) => s.selectedFolderId);
+  const genres = useNotesStore((s) => s.genres);
+  const subjects = useNotesStore((s) => s.sidebarTaxonomy?.subjects ?? []);
   const openNote = useNotesStore((s) => s.openNote);
   const openSource = useNotesStore((s) => s.openSource);
   const goto = useRouteStore((s) => s.goto);
@@ -47,7 +51,14 @@ export default function SearchView() {
       setError(null);
       try {
         const folder = scoped ? selectedFolderId : null;
-        const found = await ipc.search(query.trim(), folder, 30);
+        const filters =
+          genreId || subjectId
+            ? {
+                genre_id: genreId || null,
+                subject_ids: subjectId ? [subjectId] : [],
+              }
+            : null;
+        const found = await ipc.search(query.trim(), folder, 30, filters);
         if (current) setResponse(found);
       } catch (e) {
         if (current) setError(String(e));
@@ -59,7 +70,7 @@ export default function SearchView() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, scoped, selectedFolderId]);
+  }, [query, scoped, selectedFolderId, genreId, subjectId]);
 
   // Right-click on a result: open it, or (a note) open it in a new window.
   const hitsRef = useRef<HTMLUListElement>(null);
@@ -103,15 +114,46 @@ export default function SearchView() {
 
   return (
     <div className="content" style={{ padding: '1rem 1.25rem', overflowY: 'auto' }}>
-      <div className="field-row" style={{ marginBottom: '0.75rem' }}>
+      <div
+        className="field-row"
+        style={{ marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}
+      >
         <input
           ref={inputRef}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search notes and sources…"
           aria-label="Search the library"
-          style={{ flex: 1, fontSize: '1rem' }}
+          style={{ flex: 1, minWidth: '14rem', fontSize: '1rem' }}
         />
+        <select
+          className="filter-select"
+          value={genreId}
+          aria-label="Filter results by genre"
+          onChange={(e) => setGenreId(e.target.value)}
+        >
+          <option value="">All genres</option>
+          {genres.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+        {subjects.length > 0 && (
+          <select
+            className="filter-select"
+            value={subjectId}
+            aria-label="Filter results by subject"
+            onChange={(e) => setSubjectId(e.target.value)}
+          >
+            <option value="">All subjects</option>
+            {subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
         <label className="field-row" style={{ fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
           <input type="checkbox" checked={scoped} onChange={(e) => setScoped(e.target.checked)} />
           Current folder only
@@ -160,6 +202,16 @@ export default function SearchView() {
                       vision
                     </span>
                   )}
+                  {hit.genre_name && (
+                    <span className="badge" style={{ marginLeft: '0.4rem' }}>
+                      {hit.genre_name}
+                    </span>
+                  )}
+                  {(hit.subjects ?? []).slice(0, 2).map((sub) => (
+                    <span key={sub} className="badge" style={{ marginLeft: '0.3rem' }}>
+                      {sub}
+                    </span>
+                  ))}
                 </span>
               </span>
               <span className="card-sub" style={{ whiteSpace: 'normal' }}>

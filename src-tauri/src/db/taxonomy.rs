@@ -136,10 +136,18 @@ fn genre_name(genre_id: &str) -> String {
         .unwrap_or_else(|| "Note".to_string())
 }
 
-/// Refuse any taxonomy read/write on a note in the Vault.
+async fn item_in_vault(pool: &SqlitePool, kind: &str, id: &str) -> Result<bool, String> {
+    match kind {
+        "note" => notes::in_vault(pool, id).await,
+        "source" => sources::in_vault(pool, id).await,
+        _ => Ok(false),
+    }
+}
+
+/// Refuse any taxonomy read/write on a note or source in the Vault.
 async fn ensure_not_vault(pool: &SqlitePool, kind: &str, id: &str) -> Result<(), String> {
-    if kind == "note" && notes::in_vault(pool, id).await? {
-        return Err("Vault notes are never sorted or tagged".to_string());
+    if item_in_vault(pool, kind, id).await? {
+        return Err("Vault items are never sorted or tagged".to_string());
     }
     Ok(())
 }
@@ -149,7 +157,7 @@ pub async fn get_classification(
     kind: &str,
     id: &str,
 ) -> Result<Option<ItemClassification>, String> {
-    if kind == "note" && notes::in_vault(pool, id).await? {
+    if item_in_vault(pool, kind, id).await? {
         return Ok(None);
     }
     let row = sqlx::query_as::<
@@ -206,7 +214,7 @@ pub async fn get_item_subjects(
     kind: &str,
     id: &str,
 ) -> Result<Vec<ItemSubjectView>, String> {
-    if kind == "note" && notes::in_vault(pool, id).await? {
+    if item_in_vault(pool, kind, id).await? {
         return Ok(Vec::new());
     }
     let rows = sqlx::query_as::<

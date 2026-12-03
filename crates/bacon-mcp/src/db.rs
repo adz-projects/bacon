@@ -9,10 +9,10 @@ use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
-pub const TO_BE_FILED: &str = "to-be-filed";
-/// The vault: notes no model may read. This server hands text to a model, so
-/// it behaves as though the vault were not there — it never lists it, searches
-/// it, reads from it, or writes to it, however the note ids come by.
+pub const GENERAL: &str = "general";
+/// The vault: notes and sources no model may read. This server hands text to
+/// a model, so it behaves as though the vault were not there — it never lists
+/// it, searches it, reads from it, or writes to it, however ids come by.
 pub const VAULT: &str = "vault";
 
 /// `%APPDATA%/Bacon/bacon.db` on Windows; the app-private config dir elsewhere.
@@ -59,6 +59,12 @@ pub struct SearchHit {
     pub page: Option<i64>,
     pub read_by: String,
     pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
 }
 
 /// FTS5 keyword search over notes and sources, best first. The query is
@@ -83,7 +89,7 @@ pub async fn search_keyword(
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
          WHERE chunks_fts MATCH ?
-           AND COALESCE(n.folder_id, '') <> ?
+           AND COALESCE(n.folder_id, s.folder_id, '') <> ?
          ORDER BY bm25(chunks_fts)
          LIMIT ?",
     )
@@ -104,8 +110,136 @@ pub async fn search_keyword(
             page: r.5,
             read_by: r.6,
             score: r.7,
+            genre: None,
+            schema_type: None,
+            subjects: Vec::new(),
         })
         .collect())
+}
+
+async fn item_classification(
+    pool: &SqlitePool,
+    kind: &str,
+    id: &str,
+) -> Result<Option<(String, String, Option<String>)>, String> {
+    sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT genre_id, schema_type, main_entity_type
+         FROM item_classifications WHERE item_kind = ? AND item_id = ?",
+    )
+    .bind(kind)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn item_subjects(
+    pool: &SqlitePool,
+    kind: &str,
+    id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT s.id, s.name
+         FROM item_subjects isub
+         JOIN subjects s ON s.id = isub.subject_id
+         WHERE isub.item_kind = ? AND isub.item_id = ?
+         ORDER BY isub.is_primary DESC, isub.assigned_at ASC, s.name COLLATE NOCASE",
+    )
+    .bind(kind)
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn genre_label(id: &str) -> String {
+    bacon_taxonomy::find_genre(id)
+        .map(|g| g.name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// Attach genre, schema type, and subjects onto search hits and apply optional
+/// `genre`, ancestor-aware `schema_type`, and `subject` filters.
+pub async fn enrich_and_filter_hits(
+    pool: &SqlitePool,
+    hits: Vec<SearchHit>,
+    genre: Option<&str>,
+    schema_type: Option<&str>,
+    subject: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let want_genre = genre.map(str::trim).filter(|s| !s.is_empty());
+    let schema_descendants = schema_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(bacon_taxonomy::descendants);
+    let want_subject = subject.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_subject_id: Option<String> = if let Some(q) = want_subject {
+        sqlx::query_scalar::<_, String>(
+            "SELECT s.id FROM subjects s
+             LEFT JOIN subject_aliases a ON a.subject_id = s.id
+             WHERE s.id = ?1 OR s.name = ?1 COLLATE NOCASE OR a.alias = ?1 COLLATE NOCASE
+             LIMIT 1",
+        )
+        .bind(q)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+
+    // If a subject filter was requested and does not match any known subject/alias, no hit qualifies.
+    if want_subject.is_some() && resolved_subject_id.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::with_capacity(hits.len().min(limit));
+    for mut hit in hits {
+        let (kind, id) = match (&hit.note_id, &hit.source_id) {
+            (Some(nid), _) => ("note", nid.as_str()),
+            (_, Some(sid)) => ("source", sid.as_str()),
+            _ => continue,
+        };
+        let cls = item_classification(pool, kind, id).await?;
+        let subjs = item_subjects(pool, kind, id).await?;
+
+        if let Some(g) = want_genre {
+            let matches_genre = cls.as_ref().is_some_and(|(gid, _, _)| {
+                gid.eq_ignore_ascii_case(g) || genre_label(gid).eq_ignore_ascii_case(g)
+            });
+            if !matches_genre {
+                continue;
+            }
+        }
+        if let Some(ref desc) = schema_descendants {
+            let matches_schema = cls.as_ref().is_some_and(|(_, st, me)| {
+                desc.iter().any(|t| {
+                    t.eq_ignore_ascii_case(st)
+                        || me.as_deref().is_some_and(|m| t.eq_ignore_ascii_case(m))
+                })
+            });
+            if !matches_schema {
+                continue;
+            }
+        }
+        if let Some(ref target_sid) = resolved_subject_id {
+            if !subjs.iter().any(|(sid, _)| sid == target_sid) {
+                continue;
+            }
+        }
+
+        if let Some((gid, st, _)) = cls {
+            hit.genre = Some(genre_label(&gid));
+            hit.schema_type = Some(st);
+        }
+        hit.subjects = subjs.into_iter().map(|(_, name)| name).collect();
+        out.push(hit);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +250,12 @@ pub struct NoteView {
     pub folder_id: String,
     pub folder_name: String,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
     pub created_by: String,
     pub updated_at: String,
 }
@@ -139,6 +279,12 @@ pub async fn read_note(pool: &SqlitePool, note_id: &str) -> Result<NoteView, Str
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
+    let cls = item_classification(pool, "note", note_id).await?;
+    let subjects = item_subjects(pool, "note", note_id)
+        .await?
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
     Ok(NoteView {
         id: row.0,
         title: row.1,
@@ -146,6 +292,9 @@ pub async fn read_note(pool: &SqlitePool, note_id: &str) -> Result<NoteView, Str
         folder_id: row.3,
         folder_name: row.4,
         tags,
+        genre: cls.as_ref().map(|(gid, _, _)| genre_label(gid)),
+        schema_type: cls.map(|(_, st, _)| st),
+        subjects,
         created_by: row.5,
         updated_at: row.6,
     })
@@ -160,6 +309,12 @@ pub struct PassageView {
     pub text: String,
     pub page: Option<i64>,
     pub read_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
 }
 
 pub async fn read_passage(pool: &SqlitePool, chunk_id: &str) -> Result<PassageView, String> {
@@ -168,7 +323,7 @@ pub async fn read_passage(pool: &SqlitePool, chunk_id: &str) -> Result<PassageVi
          FROM chunks c
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
-         WHERE c.id = ? AND COALESCE(n.folder_id, '') <> ?",
+         WHERE c.id = ? AND COALESCE(n.folder_id, s.folder_id, '') <> ?",
     )
     .bind(chunk_id)
     .bind(VAULT)
@@ -176,6 +331,25 @@ pub async fn read_passage(pool: &SqlitePool, chunk_id: &str) -> Result<PassageVi
     .await
     .map_err(|e| e.to_string())?
     .ok_or("passage not found")?;
+    let (cls, subjects) = match (&row.1, &row.2) {
+        (Some(nid), _) => (
+            item_classification(pool, "note", nid).await?,
+            item_subjects(pool, "note", nid)
+                .await?
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect(),
+        ),
+        (_, Some(sid)) => (
+            item_classification(pool, "source", sid).await?,
+            item_subjects(pool, "source", sid)
+                .await?
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect(),
+        ),
+        _ => (None, Vec::new()),
+    };
     Ok(PassageView {
         chunk_id: row.0,
         note_id: row.1,
@@ -184,6 +358,9 @@ pub async fn read_passage(pool: &SqlitePool, chunk_id: &str) -> Result<PassageVi
         text: row.4,
         page: row.5,
         read_by: row.6,
+        genre: cls.as_ref().map(|(gid, _, _)| genre_label(gid)),
+        schema_type: cls.map(|(_, st, _)| st),
+        subjects,
     })
 }
 
@@ -222,25 +399,192 @@ pub async fn list_tags(pool: &SqlitePool) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Create a note. Tool-created notes land in To Be Filed with
-/// `created_by='tool'` and `placed_by='default'`, so they go through the
-/// normal auto-filing. Never overwrites anything.
-pub async fn create_note(pool: &SqlitePool, title: &str, body: &str) -> Result<String, String> {
+#[derive(Debug, Clone, Serialize)]
+pub struct GenreCountView {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub default_schema_type: String,
+    pub count: i64,
+}
+
+pub async fn list_genres(pool: &SqlitePool) -> Result<Vec<GenreCountView>, String> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        "SELECT ic.genre_id, COUNT(*)
+         FROM item_classifications ic
+         LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
+         LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
+         WHERE (ic.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+            OR (ic.item_kind = 'source' AND s.id IS NOT NULL AND s.folder_id <> ?)
+         GROUP BY ic.genre_id",
+    )
+    .bind(VAULT)
+    .bind(VAULT)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let counts: std::collections::HashMap<String, i64> = rows.into_iter().collect();
+    Ok(bacon_taxonomy::GENRES
+        .iter()
+        .map(|g| GenreCountView {
+            id: g.id.to_string(),
+            name: g.name.to_string(),
+            family: g.family.label().to_string(),
+            default_schema_type: g.default_schema_type.to_string(),
+            count: counts.get(g.id).copied().unwrap_or(0),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubjectView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub count: i64,
+}
+
+pub async fn list_subjects(pool: &SqlitePool) -> Result<Vec<SubjectView>, String> {
+    let rows = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT s.id, s.name, s.description,
+                (SELECT COUNT(*)
+                 FROM item_subjects isub
+                 LEFT JOIN notes n ON isub.item_kind = 'note' AND n.id = isub.item_id
+                 LEFT JOIN sources src ON isub.item_kind = 'source' AND src.id = isub.item_id
+                 WHERE isub.subject_id = s.id
+                   AND ((isub.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+                     OR (isub.item_kind = 'source' AND src.id IS NOT NULL AND src.folder_id <> ?)))
+         FROM subjects s
+         ORDER BY s.updated_at DESC, s.name COLLATE NOCASE",
+    )
+    .bind(VAULT)
+    .bind(VAULT)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|r| SubjectView {
+            id: r.0,
+            name: r.1,
+            description: r.2,
+            count: r.3,
+        })
+        .collect())
+}
+
+/// Create a note. Tool-created notes land in General with `created_by='tool'`
+/// and `placed_by='default'`, and optionally record MCP-suggested genre and
+/// up to 4 subjects (`set_by = 'model:mcp'`). Never overwrites anything.
+pub async fn create_note(
+    pool: &SqlitePool,
+    title: &str,
+    body: &str,
+    suggested_genre: Option<&str>,
+    suggested_subjects: &[String],
+) -> Result<String, String> {
     let id = new_id("note");
     let stamp = now();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO notes (id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by)
          VALUES (?, ?, ?, ?, ?, ?, 'default', 'tool')",
     )
     .bind(&id)
-    .bind(TO_BE_FILED)
+    .bind(GENERAL)
     .bind(title)
     .bind(body)
     .bind(&stamp)
     .bind(&stamp)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
+
+    if let Some(raw_genre) = suggested_genre.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(genre) = bacon_taxonomy::GENRES.iter().find(|g| {
+            g.id.eq_ignore_ascii_case(raw_genre) || g.name.eq_ignore_ascii_case(raw_genre)
+        }) {
+            let wc = format!("{title} {body}").split_whitespace().count() as i64;
+            sqlx::query(
+                "INSERT INTO item_classifications
+                 (item_kind, item_id, genre_id, schema_type, main_entity_type, set_by, confidence,
+                  reason, confirmed_at, needs_look, needs_look_reason, sorted_word_count,
+                  sorted_fingerprint, updated_at)
+                 VALUES ('note', ?, ?, ?, NULL, 'model:mcp', 0.7, 'Suggested via MCP when created.',
+                         NULL, 0, NULL, ?, '', ?)",
+            )
+            .bind(&id)
+            .bind(genre.id)
+            .bind(genre.default_schema_type)
+            .bind(wc)
+            .bind(&stamp)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    let mut attached = 0usize;
+    let mut seen_sids = std::collections::HashSet::new();
+    for raw_sub in suggested_subjects {
+        if attached >= 4 {
+            break;
+        }
+        let clean = raw_sub.trim();
+        if clean.is_empty() || bacon_taxonomy::metadata::is_genre_word(clean) {
+            continue;
+        }
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT s.id FROM subjects s
+             LEFT JOIN subject_aliases a ON a.subject_id = s.id
+             WHERE s.name = ?1 COLLATE NOCASE OR a.alias = ?1 COLLATE NOCASE
+             LIMIT 1",
+        )
+        .bind(clean)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        let sid = match existing {
+            Some(s) => s,
+            None => {
+                let s = new_id("subj");
+                sqlx::query(
+                    "INSERT INTO subjects (id, name, description, status, created_by, created_at, updated_at)
+                     VALUES (?, ?, '', 'provisional', 'model', ?, ?)",
+                )
+                .bind(&s)
+                .bind(clean)
+                .bind(&stamp)
+                .bind(&stamp)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+                s
+            }
+        };
+        if !seen_sids.insert(sid.clone()) {
+            continue;
+        }
+        let is_primary = i64::from(attached == 0);
+        sqlx::query(
+            "INSERT INTO item_subjects
+             (item_kind, item_id, subject_id, is_primary, set_by, confidence, reason, confirmed_at, assigned_at)
+             VALUES ('note', ?, ?, ?, 'model:mcp', 0.7, 'Suggested via MCP when created.', NULL, ?)",
+        )
+        .bind(&id)
+        .bind(&sid)
+        .bind(is_primary)
+        .bind(&stamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        attached += 1;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(id)
 }
 
@@ -302,10 +646,13 @@ pub async fn vectors_for_model(
     let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
         "SELECT chunk_id, vector FROM chunk_vectors WHERE model = ?
            AND chunk_id NOT IN (
-               SELECT c.id FROM chunks c JOIN notes n ON n.id = c.note_id
-               WHERE n.folder_id = ?)",
+               SELECT c.id FROM chunks c
+               LEFT JOIN notes n ON n.id = c.note_id
+               LEFT JOIN sources s ON s.id = c.source_id
+               WHERE n.folder_id = ? OR s.folder_id = ?)",
     )
     .bind(model)
+    .bind(VAULT)
     .bind(VAULT)
     .fetch_all(pool)
     .await
@@ -355,7 +702,7 @@ mod tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE folders (id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, is_system INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO folders VALUES ('to-be-filed', NULL, 'To Be Filed', 1);
+             INSERT INTO folders VALUES ('general', NULL, 'General', 0);
              CREATE TABLE notes (id TEXT PRIMARY KEY, folder_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body_md TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, placed_by TEXT NOT NULL DEFAULT 'default', created_by TEXT NOT NULL DEFAULT 'user');
              CREATE TABLE note_versions (id TEXT PRIMARY KEY, note_id TEXT NOT NULL, title TEXT NOT NULL, body_md TEXT NOT NULL, created_at TEXT NOT NULL, cause TEXT NOT NULL);
              CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -363,6 +710,10 @@ mod tests {
              CREATE TABLE sources (id TEXT PRIMARY KEY, folder_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, origin TEXT NOT NULL, fingerprint TEXT NOT NULL, imported_at TEXT NOT NULL);
              CREATE TABLE chunks (id TEXT PRIMARY KEY, note_id TEXT, source_id TEXT, ordinal INTEGER NOT NULL, text TEXT NOT NULL, page INTEGER, read_by TEXT NOT NULL DEFAULT 'text');
              CREATE TABLE chunk_vectors (chunk_id TEXT NOT NULL, model TEXT NOT NULL, dims INTEGER NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (chunk_id, model));
+             CREATE TABLE subjects (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'provisional', created_by TEXT NOT NULL DEFAULT 'model', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE subject_aliases (alias TEXT NOT NULL, subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, created_at TEXT NOT NULL, PRIMARY KEY (alias COLLATE NOCASE));
+             CREATE TABLE item_classifications (item_kind TEXT NOT NULL, item_id TEXT NOT NULL, genre_id TEXT NOT NULL, schema_type TEXT NOT NULL, main_entity_type TEXT, set_by TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 1.0, reason TEXT NOT NULL DEFAULT '', confirmed_at TEXT, needs_look INTEGER NOT NULL DEFAULT 0, needs_look_reason TEXT, sorted_word_count INTEGER NOT NULL DEFAULT 0, sorted_fingerprint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY (item_kind, item_id));
+             CREATE TABLE item_subjects (item_kind TEXT NOT NULL, item_id TEXT NOT NULL, subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, is_primary INTEGER NOT NULL DEFAULT 0, set_by TEXT NOT NULL, confidence REAL NOT NULL DEFAULT 1.0, reason TEXT NOT NULL DEFAULT '', confirmed_at TEXT, assigned_at TEXT NOT NULL, PRIMARY KEY (item_kind, item_id, subject_id));
              CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='rowid');
              CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid, text) VALUES (new.rowid, new.text); END;",
         )
@@ -373,19 +724,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_note_lands_in_tbf_as_tool_created() {
+    async fn create_note_lands_in_general_with_suggested_taxonomy() {
         let pool = test_pool().await;
-        let id = create_note(&pool, "From Kitty", "hello").await.unwrap();
+        let id = create_note(
+            &pool,
+            "From Kitty",
+            "hello world",
+            Some("research-article"),
+            &["Optics".into(), "Essay".into()], // "Essay" is a genre word and must be rejected as a subject
+        )
+        .await
+        .unwrap();
         let note = read_note(&pool, &id).await.unwrap();
-        assert_eq!(note.folder_id, TO_BE_FILED);
+        assert_eq!(note.folder_id, GENERAL);
         assert_eq!(note.created_by, "tool");
-        assert_eq!(note.body_md, "hello");
+        assert_eq!(note.body_md, "hello world");
+        assert_eq!(note.genre.as_deref(), Some("Research article"));
+        assert_eq!(note.schema_type.as_deref(), Some("ScholarlyArticle"));
+        assert_eq!(note.subjects, vec!["Optics".to_string()]);
     }
 
     #[tokio::test]
     async fn append_snapshots_a_tool_version_first() {
         let pool = test_pool().await;
-        let id = create_note(&pool, "n", "original").await.unwrap();
+        let id = create_note(&pool, "n", "original", None, &[]).await.unwrap();
         append_note(&pool, &id, "appended").await.unwrap();
         let note = read_note(&pool, &id).await.unwrap();
         assert_eq!(note.body_md, "original\n\nappended");
@@ -407,23 +769,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyword_search_finds_note_chunks() {
+    async fn keyword_search_and_schema_ancestor_filter_find_note_chunks() {
         let pool = test_pool().await;
-        let id = create_note(&pool, "n", "").await.unwrap();
-        sqlx::query("INSERT INTO chunks (id, note_id, ordinal, text) VALUES (?, ?, 0, 'the quick brown fox')")
-            .bind(format!("note:{id}:0"))
-            .bind(&id)
-            .execute(&pool)
+        let id = create_note(
+            &pool,
+            "n",
+            "",
+            Some("research-article"),
+            &["Quantum Optics".into()],
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chunks (id, note_id, ordinal, text) VALUES (?, ?, 0, 'the quick brown fox')",
+        )
+        .bind(format!("note:{id}:0"))
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let raw = search_keyword(&pool, "fox", 10).await.unwrap();
+        // Ancestor filter "Article" matches child schema type "ScholarlyArticle"
+        let hits = enrich_and_filter_hits(&pool, raw, None, Some("Article"), Some("Quantum Optics"), 10)
             .await
             .unwrap();
-        let hits = search_keyword(&pool, "fox", 10).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note_id.as_deref(), Some(id.as_str()));
+        assert_eq!(hits[0].genre.as_deref(), Some("Research article"));
     }
 
     /// Whatever else is true of the data, nothing in the vault is reachable
     /// through this server: not by search, by note id, by passage id, by vector,
-    /// in the folder list, or as a place to append.
+    /// in the folder/genre/subject counts, or as a place to append.
     #[tokio::test]
     async fn the_vault_is_invisible_to_every_tool() {
         let pool = test_pool().await;
@@ -431,13 +808,21 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let id = create_note(&pool, "Diary", "secret fox").await.unwrap();
+        let id = create_note(
+            &pool,
+            "Diary",
+            "secret fox",
+            Some("essay-or-article"),
+            &["Private Topic".into()],
+        )
+        .await
+        .unwrap();
         sqlx::query("UPDATE notes SET folder_id = 'vault' WHERE id = ?")
             .bind(&id)
             .execute(&pool)
             .await
             .unwrap();
-        // Even a chunk that should never exist (a bug, an old index) stays hidden.
+        // Even a chunk that should never exist stays hidden.
         let chunk = format!("note:{id}:0");
         sqlx::query(
             "INSERT INTO chunks (id, note_id, ordinal, text) VALUES (?, ?, 0, 'secret fox')",
@@ -463,6 +848,8 @@ mod tests {
             .unwrap()
             .iter()
             .all(|f| f.id != VAULT));
+        assert!(list_genres(&pool).await.unwrap().iter().all(|g| g.count == 0));
+        assert!(list_subjects(&pool).await.unwrap().iter().all(|s| s.count == 0));
     }
 
     #[test]

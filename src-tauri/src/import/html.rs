@@ -168,12 +168,119 @@ fn tidy(md: &str) -> String {
     out.trim().to_string()
 }
 
+/// Structured metadata hints harvested deterministically from HTML `<head>` /
+/// JSON-LD without any AI model.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ExtractedHtmlMeta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schema_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub og_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation_doi: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation_journal: Option<String>,
+}
+
+impl ExtractedHtmlMeta {
+    pub fn is_empty(&self) -> bool {
+        self.schema_types.is_empty()
+            && self.og_type.is_none()
+            && self.citation_doi.is_none()
+            && self.citation_journal.is_none()
+    }
+}
+
+fn push_unique_type(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn collect_jsonld_types(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_jsonld_types(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(ty) = map.get("@type") {
+                match ty {
+                    serde_json::Value::String(s) => push_unique_type(out, s),
+                    serde_json::Value::Array(arr) => {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                push_unique_type(out, s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(main_entity) = map.get("mainEntity") {
+                collect_jsonld_types(main_entity, out);
+            }
+            if let Some(graph) = map.get("@graph") {
+                collect_jsonld_types(graph, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn meta_content(doc: &Html, selector: &str) -> Option<String> {
+    let sel = Selector::parse(selector).ok()?;
+    doc.select(&sel).find_map(|el| {
+        el.value()
+            .attr("content")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// Extract deterministic JSON-LD `@type`/`mainEntity.@type`, OpenGraph
+/// `og:type`, and Google Scholar / Highwire citation meta tags from parsed HTML.
+pub fn extract_meta(doc: &Html) -> ExtractedHtmlMeta {
+    let mut meta = ExtractedHtmlMeta::default();
+
+    if let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) {
+        for script in doc.select(&sel) {
+            let raw = script.text().collect::<String>();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                collect_jsonld_types(&val, &mut meta.schema_types);
+            }
+        }
+    }
+
+    meta.og_type = meta_content(doc, r#"meta[property="og:type"]"#)
+        .or_else(|| meta_content(doc, r#"meta[name="og:type"]"#));
+    meta.citation_doi = meta_content(doc, r#"meta[name="citation_doi"]"#);
+    meta.citation_journal = meta_content(doc, r#"meta[name="citation_journal_title"]"#);
+    meta
+}
+
 /// Convert an HTML document. `base` is the page's address (for web pages;
 /// `None` for a local file, whose relative links lead nowhere in Bacon).
 /// Returns the page's title (when it has one) and its markdown.
 pub fn to_markdown(html: &str, base: Option<&reqwest::Url>) -> (Option<String>, String) {
+    let (title, md, _) = to_markdown_with_meta(html, base);
+    (title, md)
+}
+
+/// Convert an HTML document and extract structured metadata hints at the same time.
+pub fn to_markdown_with_meta(
+    html: &str,
+    base: Option<&reqwest::Url>,
+) -> (Option<String>, String, ExtractedHtmlMeta) {
     let doc = Html::parse_document(html);
     let title = title_of(&doc);
+    let meta = extract_meta(&doc);
     let (content, strip_chrome) = main_content(&doc);
     let mut skip: Vec<&str> = NEVER.to_vec();
     if strip_chrome {
@@ -184,7 +291,7 @@ pub fn to_markdown(html: &str, base: Option<&reqwest::Url>) -> (Option<String>, 
         .build()
         .convert(&content)
         .unwrap_or_default();
-    (title, tidy(&fix_links(&md, base)))
+    (title, tidy(&fix_links(&md, base)), meta)
 }
 
 #[cfg(test)]
@@ -242,6 +349,39 @@ mod tests {
         assert_eq!(
             header_charset("text/html; charset=\"Shift_JIS\"").as_deref(),
             Some("Shift_JIS")
+        );
+    }
+
+    #[test]
+    fn extracts_jsonld_opengraph_and_citation_meta() {
+        let html = r#"<!doctype html><html><head>
+            <title>Paper</title>
+            <meta property="og:type" content="article">
+            <meta name="citation_doi" content="10.1000/xyz123">
+            <meta name="citation_journal_title" content="Journal of Testing">
+            <script type="application/ld+json">
+            {
+                "@context": "https://schema.org",
+                "@type": ["ScholarlyArticle", "WebPage"],
+                "mainEntity": { "@type": "Dataset" }
+            }
+            </script>
+        </head><body><article><p>Body text.</p></article></body></html>"#;
+        let (_, md, meta) = to_markdown_with_meta(html, None);
+        assert!(md.contains("Body text."));
+        assert_eq!(
+            meta.schema_types,
+            vec![
+                "ScholarlyArticle".to_string(),
+                "WebPage".to_string(),
+                "Dataset".to_string()
+            ]
+        );
+        assert_eq!(meta.og_type.as_deref(), Some("article"));
+        assert_eq!(meta.citation_doi.as_deref(), Some("10.1000/xyz123"));
+        assert_eq!(
+            meta.citation_journal.as_deref(),
+            Some("Journal of Testing")
         );
     }
 }

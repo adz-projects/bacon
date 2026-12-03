@@ -70,14 +70,15 @@ in them.";
 pub const LIBRARY_GUIDE: &str = "\
 HOW THE LIBRARY IS ORGANISED
 Everything the user has written or imported lives in one local library (a SQLite database).
-- FOLDERS form a tree (a folder, its subfolders, and so on). \"To Be Filed\" is the inbox: notes \
-that have not been put anywhere yet land there.
+- FOLDERS form a tree (a folder, its subfolders, and so on). \"General\" is the default starting \
+folder for notes before they are organized further.
 - NOTES are the user's own markdown writing. Each note lives in exactly one folder, has a title, \
-and may carry tags.
+a Genre (one of 28 genres mapped to Schema.org types), up to 4 Subjects (with at most 1 starred \
+primary subject), and optional tags.
 - SOURCES are documents the user imported into a folder: PDFs, Word, Excel, web pages, text and \
-pasted text. Their text was extracted and indexed alongside the notes. PDF passages carry a page \
-number; a passage marked \"vision-read\" was transcribed from an image by a model, so it may \
-contain mistakes.
+pasted text. Sources carry the same Genre and Subject classification alongside their extracted \
+text. PDF passages carry a page number; a passage marked \"vision-read\" was transcribed from an \
+image by a model, so it may contain mistakes.
 - PASSAGES are the unit you can read: notes and sources are split into passages of roughly a \
 paragraph or two. Every passage has an id: `note:<note id>:<n>` for a note, `source:<source id>:<n>` \
 for a source. The ids in the library map below are the note and source ids, so you can tell which \
@@ -180,25 +181,59 @@ pub async fn library_map(pool: &SqlitePool, scope: Option<&[String]>) -> Result<
     let folders = load_folders(pool).await?;
     let in_scope = |id: &str| scope.map(|s| s.iter().any(|f| f == id)).unwrap_or(true);
 
-    type NoteRow = (String, String, String, String, i64, Option<String>);
+    type NoteRow = (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let notes = sqlx::query_as::<_, NoteRow>(
         "SELECT n.id, n.title, n.folder_id, n.updated_at,
                 CASE WHEN length(trim(n.body_md)) = 0 THEN 0
                      ELSE length(trim(n.body_md)) - length(replace(trim(n.body_md), ' ', '')) + 1
                 END,
                 (SELECT group_concat(t.name, ', ') FROM note_tags nt
-                   JOIN tags t ON t.id = nt.tag_id WHERE nt.note_id = n.id)
+                   JOIN tags t ON t.id = nt.tag_id WHERE nt.note_id = n.id),
+                (SELECT ic.genre_id FROM item_classifications ic
+                   WHERE ic.item_kind = 'note' AND ic.item_id = n.id),
+                (SELECT group_concat(
+                    CASE WHEN isub.is_primary = 1 THEN s.name || ' [primary]' ELSE s.name END,
+                    ', '
+                 )
+                 FROM item_subjects isub JOIN subjects s ON s.id = isub.subject_id
+                 WHERE isub.item_kind = 'note' AND isub.item_id = n.id)
          FROM notes n WHERE n.folder_id <> 'vault' ORDER BY n.updated_at DESC",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    type SourceRow = (String, String, String, String, String, Option<i64>);
+    type SourceRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
     let sources = sqlx::query_as::<_, SourceRow>(
         "SELECT s.id, s.title, s.kind, s.folder_id, s.imported_at,
-                (SELECT max(page) FROM chunks c WHERE c.source_id = s.id)
-         FROM sources s ORDER BY s.imported_at DESC",
+                (SELECT max(page) FROM chunks c WHERE c.source_id = s.id),
+                (SELECT ic.genre_id FROM item_classifications ic
+                   WHERE ic.item_kind = 'source' AND ic.item_id = s.id),
+                (SELECT group_concat(
+                    CASE WHEN isub.is_primary = 1 THEN sub.name || ' [primary]' ELSE sub.name END,
+                    ', '
+                 )
+                 FROM item_subjects isub JOIN subjects sub ON sub.id = isub.subject_id
+                 WHERE isub.item_kind = 'source' AND isub.item_id = s.id)
+         FROM sources s WHERE s.folder_id <> 'vault' ORDER BY s.imported_at DESC",
     )
     .fetch_all(pool)
     .await
@@ -263,8 +298,18 @@ pub async fn library_map(pool: &SqlitePool, scope: Option<&[String]>) -> Result<
                     .filter(|t| !t.is_empty())
                     .map(|t| format!(" · tags: {t}"))
                     .unwrap_or_default();
+            let genre =
+                n.6.as_deref()
+                    .and_then(bacon_taxonomy::find_genre)
+                    .map(|g| format!(" · genre: {}", g.name))
+                    .unwrap_or_default();
+            let subjects =
+                n.7.as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" · subjects: {s}"))
+                    .unwrap_or_default();
             out.push_str(&format!(
-                "{pad}  note \"{title}\" [{}]{tags} · ≈{} words · updated {}\n",
+                "{pad}  note \"{title}\" [{}]{genre}{subjects}{tags} · ≈{} words · updated {}\n",
                 n.0,
                 n.4,
                 n.3.get(..10).unwrap_or(&n.3)
@@ -277,8 +322,18 @@ pub async fn library_map(pool: &SqlitePool, scope: Option<&[String]>) -> Result<
             }
             listed += 1;
             let pages = s.5.map(|p| format!(" · {p} pages")).unwrap_or_default();
+            let genre =
+                s.6.as_deref()
+                    .and_then(bacon_taxonomy::find_genre)
+                    .map(|g| format!(" · genre: {}", g.name))
+                    .unwrap_or_default();
+            let subjects =
+                s.7.as_deref()
+                    .filter(|sub| !sub.is_empty())
+                    .map(|sub| format!(" · subjects: {sub}"))
+                    .unwrap_or_default();
             out.push_str(&format!(
-                "{pad}  source \"{}\" [{}] · {}{pages} · imported {}\n",
+                "{pad}  source \"{}\" [{}] · {}{pages}{genre}{subjects} · imported {}\n",
                 s.1,
                 s.0,
                 s.2,
@@ -761,6 +816,9 @@ mod tests {
             page: None,
             read_by: "text".to_string(),
             score: 0.0,
+            genre_id: None,
+            genre_name: None,
+            subjects: Vec::new(),
         }
     }
 

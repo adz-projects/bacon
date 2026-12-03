@@ -93,6 +93,11 @@ pub async fn install_handle(app: &AppHandle, handle: DaemonHandle) {
         {
             tracing::warn!("could not register the filing specialist: {e}");
         }
+        if let Err(e) =
+            crate::bigtiny::specialists::ensure_genre_classifier(&client, organize.as_ref()).await
+        {
+            tracing::warn!("could not register the genre classifier specialist: {e}");
+        }
     }
 }
 

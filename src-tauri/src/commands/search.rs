@@ -17,16 +17,22 @@ pub async fn search(
     query: String,
     folder_id: Option<String>,
     limit: Option<usize>,
+    filters: Option<search::SearchFilters>,
 ) -> Result<SearchResponse, String> {
     let pool = pool(&app)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).min(100);
+    let fetch_limit = if filters.as_ref().is_some_and(|f| !f.is_empty()) {
+        (limit * 4).min(200)
+    } else {
+        limit
+    };
     let scope = match &folder_id {
         Some(id) => Some(search::folder_subtree(&pool, id).await?),
         None => None,
     };
     let scope_ref = scope.as_deref();
 
-    let keyword_hits = search::keyword(&pool, &query, scope_ref, limit).await?;
+    let keyword_hits = search::keyword(&pool, &query, scope_ref, fetch_limit).await?;
 
     // Vector half: one embedding call for the query. Engine down or no
     // model (503) degrades to keyword-only — a normal state, not an error.
@@ -43,18 +49,25 @@ pub async fn search(
                     let mut current = state.embedding_model.lock().unwrap();
                     *current = Some(batch.model.clone());
                 }
-                let vector_hits =
-                    search::vector(&pool, &batch.embeddings[0], &batch.model, scope_ref, limit)
-                        .await?;
-                fused = search::fuse(keyword_hits, vector_hits, limit);
+                let vector_hits = search::vector(
+                    &pool,
+                    &batch.embeddings[0],
+                    &batch.model,
+                    scope_ref,
+                    fetch_limit,
+                )
+                .await?;
+                fused = search::fuse(keyword_hits, vector_hits, fetch_limit);
             }
             Ok(_) => {}
             Err(e) => tracing::debug!("vector search unavailable: {e}"),
         }
     }
 
+    let hits = search::enrich_and_filter_hits(&pool, fused, filters.as_ref(), limit).await?;
+
     Ok(SearchResponse {
-        hits: fused,
+        hits,
         embedding_available,
         embedding_model,
     })

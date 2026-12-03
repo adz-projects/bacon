@@ -60,6 +60,7 @@ name = "bacon-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bacon-taxonomy",
  "bigtiny2-client",
  "chrono",
  "dirs",
@@ -73,6 +74,14 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "bacon-taxonomy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

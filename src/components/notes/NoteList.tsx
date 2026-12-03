@@ -205,6 +205,17 @@ export default function NoteList() {
       groups.push([
         item('Set genre…', () => setGenreForRows(picked)),
         item('Add subject…', () => setSubjectForRows(picked)),
+        item(single ? 'Re-sort' : `Re-sort ${picked.length} items`, () => {
+          void useNotesStore
+            .getState()
+            .resortItems(picked.map((r) => ({ item_kind: r.kind, item_id: r.id })))
+            .then((n) => {
+              useToastStore
+                .getState()
+                .show(n === 1 ? 'Re-sorted 1 item' : `Re-sorted ${n} items`, 'info');
+            })
+            .catch(warn);
+        }),
       ]);
     }
     if (single && row.kind === 'note') {

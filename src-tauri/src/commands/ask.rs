@@ -482,6 +482,9 @@ pub async fn compile_send(
                 page,
                 read_by,
                 score: 0.0,
+                genre_id: None,
+                genre_name: None,
+                subjects: Vec::new(),
             });
         }
     }

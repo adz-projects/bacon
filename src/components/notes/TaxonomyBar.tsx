@@ -12,7 +12,9 @@ export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id:
   const removeItemSubject = useNotesStore((s) => s.removeItemSubject);
   const setPrimarySubject = useNotesStore((s) => s.setPrimarySubject);
   const confirmItemTaxonomy = useNotesStore((s) => s.confirmItemTaxonomy);
+  const resortItem = useNotesStore((s) => s.resortItem);
 
+  const [resorting, setResorting] = useState(false);
   const [genrePickerOpen, setGenrePickerOpen] = useState(false);
   const [subjectPickerOpen, setSubjectPickerOpen] = useState(false);
   const [openWhy, setOpenWhy] = useState<
@@ -90,6 +92,21 @@ export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id:
           + Subject
         </button>
       )}
+
+      <button
+        type="button"
+        className="taxonomy-add-btn"
+        disabled={resorting}
+        onClick={() => {
+          setResorting(true);
+          void resortItem(kind, id)
+            .catch(warn)
+            .finally(() => setResorting(false));
+        }}
+        title="Re-sort genre and subjects automatically (preserves items you set)"
+      >
+        {resorting ? 'Sorting…' : 'Re-sort'}
+      </button>
 
       {openWhy?.kind === 'genre' && cls && (
         <WhyPopover

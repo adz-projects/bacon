@@ -107,6 +107,15 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Source, String> {
         .ok_or_else(|| "That source does not exist".to_string())
 }
 
+pub async fn in_vault(pool: &SqlitePool, id: &str) -> Result<bool, String> {
+    let folder: Option<String> = sqlx::query_scalar("SELECT folder_id FROM sources WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(folder.as_deref() == Some(super::VAULT))
+}
+
 /// A source with the same origin and fingerprint already exists.
 pub async fn find_by_origin(
     pool: &SqlitePool,

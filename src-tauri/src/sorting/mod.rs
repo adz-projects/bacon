@@ -9,6 +9,7 @@
 
 pub mod genre;
 pub mod intrinsic;
+pub mod migrate;
 pub mod precedent;
 
 use std::collections::{BTreeMap, HashSet};

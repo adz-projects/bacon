@@ -331,6 +331,8 @@ pub fn run() {
             commands::taxonomy::list_smart_views,
             commands::taxonomy::create_smart_view,
             commands::taxonomy::delete_smart_view,
+            commands::taxonomy::seed_subjects,
+            commands::taxonomy::list_review_batch,
             commands::sorting::maybe_sort_note,
             commands::sorting::resort_item,
             commands::sorting::resort_items,
@@ -339,6 +341,9 @@ pub fn run() {
             commands::sorting::undo_sorting_batch,
             commands::sorting::undo_sorting_today,
             commands::sorting::get_sorting_metrics,
+            commands::sorting::migration_preview,
+            commands::sorting::start_library_migration,
+            commands::sorting::cancel_library_migration,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bacon")

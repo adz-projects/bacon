@@ -71,6 +71,11 @@ import type {
   SmartView,
   SortingLogEntry,
   SortingMetricsSummary,
+  ReviewBatchItem,
+  MigrationPreview,
+  MigrationOptions,
+  MigrationSummary,
+  MigrationProgressEvent,
 } from './types';
 
 export const ipc = {
@@ -428,6 +433,12 @@ export const ipc = {
   undoSortingBatch: (batchId: string) => invoke<number>('undo_sorting_batch', { batchId }),
   undoSortingToday: () => invoke<number>('undo_sorting_today'),
   getSortingMetrics: () => invoke<SortingMetricsSummary>('get_sorting_metrics'),
+  seedSubjects: (names: string[]) => invoke<Subject[]>('seed_subjects', { names }),
+  listReviewBatch: (limit?: number) => invoke<ReviewBatchItem[]>('list_review_batch', { limit }),
+  migrationPreview: () => invoke<MigrationPreview>('migration_preview'),
+  startLibraryMigration: (options: MigrationOptions) =>
+    invoke<MigrationSummary>('start_library_migration', { options }),
+  cancelLibraryMigration: () => invoke<void>('cancel_library_migration'),
 };
 
 export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>
@@ -485,6 +496,10 @@ export const onProviderSwitched = (cb: (p: ProviderSwitched) => void): Promise<U
   listen<ProviderSwitched>('providers://failover', (e) => cb(e.payload));
 export const onFilingChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('filing://changed', () => cb());
+export const onMigrationProgress = (cb: (p: MigrationProgressEvent) => void): Promise<UnlistenFn> =>
+  listen<MigrationProgressEvent>('migration://progress', (e) => cb(e.payload));
+export const onMigrationDone = (cb: (s: MigrationSummary) => void): Promise<UnlistenFn> =>
+  listen<MigrationSummary>('migration://done', (e) => cb(e.payload));
 export const onSpellcheckChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('spellcheck://changed', () => cb());
 /** A right-click in THIS window (the WebView2 bridge): only this window's. */

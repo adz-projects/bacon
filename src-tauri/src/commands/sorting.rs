@@ -240,6 +240,43 @@ pub async fn get_sorting_metrics(
     sorting_log::metrics_summary(&pool(&app)?).await
 }
 
+#[tauri::command]
+pub async fn migration_preview(
+    app: AppHandle,
+) -> Result<crate::sorting::migrate::MigrationPreview, String> {
+    let pool = pool(&app)?;
+    let author_tag = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .author_context_tag
+        .clone();
+    crate::sorting::migrate::migration_preview(&pool, &author_tag).await
+}
+
+#[tauri::command]
+pub async fn start_library_migration(
+    app: AppHandle,
+    options: crate::sorting::migrate::MigrationOptions,
+) -> Result<crate::sorting::migrate::MigrationSummary, String> {
+    let pool = pool(&app)?;
+    let author_tag = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .author_context_tag
+        .clone();
+    crate::sorting::migrate::run_migration(&app, &pool, &options, &author_tag).await
+}
+
+#[tauri::command]
+pub async fn cancel_library_migration() -> Result<(), String> {
+    crate::sorting::migrate::cancel_migration();
+    Ok(())
+}
+
 static TOOL_SWEEP_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

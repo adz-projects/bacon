@@ -814,3 +814,68 @@ export interface SortingMetricsSummary {
   splits_applied: number;
   splits_undone: number;
 }
+
+export interface ReviewBatchItem {
+  item_kind: 'note' | 'source';
+  item_id: string;
+  title: string;
+  snippet: string;
+  folder_id: string;
+  folder_name: string;
+  classification: ItemClassification;
+  subjects: ItemSubjectView[];
+}
+
+export interface LegacyTagSummary {
+  id: string;
+  name: string;
+  item_count: number;
+}
+
+export interface TagMergeSuggestion {
+  from_tag_id: string;
+  from_name: string;
+  into_tag_id: string;
+  into_name: string;
+}
+
+export interface FolderHintPreview {
+  folder_id: string;
+  folder_name: string;
+  genre_id: string;
+  genre_name: string;
+  unclassified_count: number;
+}
+
+export interface MigrationPreview {
+  unclassified_notes: number;
+  unclassified_sources: number;
+  total_unclassified_eligible: number;
+  legacy_tags: LegacyTagSummary[];
+  duplicate_tag_merges: TagMergeSuggestion[];
+  folder_hints: FolderHintPreview[];
+  author_context_tag: string | null;
+}
+
+export interface MigrationOptions {
+  convert_tags: boolean;
+  approved_tag_merges: [string, string][];
+  use_folder_hints: boolean;
+  run_ai_sort: boolean;
+}
+
+export interface MigrationSummary {
+  batch_id: string;
+  tags_converted: number;
+  folder_hints_applied: number;
+  items_sorted: number;
+  needs_look: number;
+  cancelled: boolean;
+}
+
+export interface MigrationProgressEvent {
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+}

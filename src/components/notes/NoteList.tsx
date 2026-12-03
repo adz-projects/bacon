@@ -31,6 +31,8 @@ import ExportNoteDialog from './ExportNoteDialog';
 import MoveToFolderDialog from './MoveToFolderDialog';
 import GenrePickerDialog from './GenrePickerDialog';
 import SubjectPickerDialog from './SubjectPickerDialog';
+import ReviewDrawer from './ReviewDrawer';
+import MigrationDialog from './MigrationDialog';
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -161,7 +163,27 @@ export default function NoteList() {
   const [converting, setConverting] = useState<Row[] | null>(null);
   const [genreForRows, setGenreForRows] = useState<Row[] | null>(null);
   const [subjectForRows, setSubjectForRows] = useState<Row[] | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [migrationOpen, setMigrationOpen] = useState(false);
+  const [migrationDismissed, setMigrationDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('bacon:migration-banner-dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [unclassifiedCount, setUnclassifiedCount] = useState(0);
   const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
+
+  useEffect(() => {
+    if (migrationDismissed || inVault) return;
+    void ipc
+      .migrationPreview()
+      .then((p) => {
+        setUnclassifiedCount(p.total_unclassified_eligible + p.legacy_tags.length);
+      })
+      .catch(() => {});
+  }, [migrationDismissed, inVault, notes.length, sources.length]);
   const asItems = (list: Row[]): DragItem[] =>
     list.map((r) => ({ kind: r.kind, id: r.id, label: r.title, fromId: r.folderId }));
 
@@ -355,16 +377,46 @@ export default function NoteList() {
       </div>
 
       {/* Combined filter bar: genre + subject + folder + needs a look */}
+      {!inVault && !migrationDismissed && unclassifiedCount >= 3 && (
+        <div className="migration-banner">
+          <span>Existing notes &amp; tags can be sorted into Genres &amp; Subjects.</span>
+          <div style={{ display: 'flex', gap: '0.35rem' }}>
+            <button type="button" className="ghost-btn" onClick={() => setMigrationOpen(true)}>
+              Sort library…
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              aria-label="Dismiss sort banner"
+              onClick={() => {
+                setMigrationDismissed(true);
+                try {
+                  localStorage.setItem('bacon:migration-banner-dismissed', '1');
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
       {!inVault && (hasCombinedFilter || selectedFolderId !== null) && (
         <div className="filter-bar" aria-label="Active filters">
           {filter.needs_look && (
-            <button
-              type="button"
-              className="filter-pill"
-              onClick={() => void setFilter({ needs_look: false })}
-            >
-              Needs a look ✕
-            </button>
+            <>
+              <button
+                type="button"
+                className="filter-pill"
+                onClick={() => void setFilter({ needs_look: false })}
+              >
+                Needs a look ✕
+              </button>
+              <button type="button" className="ghost-btn" onClick={() => setReviewOpen(true)}>
+                Review all…
+              </button>
+            </>
           )}
           {activeGenreName && (
             <button
@@ -724,6 +776,16 @@ export default function NoteList() {
         />
       )}
       {importing && <ImportDialog folderId={importFolder} onClose={() => setImporting(false)} />}
+      {reviewOpen && <ReviewDrawer onClose={() => setReviewOpen(false)} />}
+      {migrationOpen && (
+        <MigrationDialog
+          onClose={() => {
+            setMigrationOpen(false);
+            setUnclassifiedCount(0);
+          }}
+          onOpenReview={() => setReviewOpen(true)}
+        />
+      )}
     </>
   );
 }

@@ -269,3 +269,117 @@ pub async fn delete_smart_view(app: AppHandle, id: String) -> Result<(), String>
     let _ = app.emit("db://changed", ());
     Ok(())
 }
+
+/// First-run subject seeding ("What are you working on?"): creates user
+/// subjects immediately as `'established'` (skipping bare genre words).
+#[tauri::command]
+pub async fn seed_subjects(
+    app: AppHandle,
+    names: Vec<String>,
+) -> Result<Vec<subjects::Subject>, String> {
+    let pool = pool(&app)?;
+    let mut created = Vec::new();
+    for raw in names {
+        let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() || bacon_taxonomy::metadata::is_genre_word(&clean) {
+            continue;
+        }
+        let s = subjects::create_or_get(&pool, &clean, "", "established", "user").await?;
+        subjects::set_established(&pool, &s.id).await?;
+        created.push(s);
+    }
+    if !created.is_empty() {
+        crate::bigtiny::embeddings::spawn_index_sweep(&app);
+        let _ = app.emit("db://changed", ());
+    }
+    Ok(created)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReviewBatchItem {
+    pub item_kind: String,
+    pub item_id: String,
+    pub title: String,
+    pub snippet: String,
+    pub folder_id: String,
+    pub folder_name: String,
+    pub classification: taxonomy::ItemClassification,
+    pub subjects: Vec<taxonomy::ItemSubjectView>,
+}
+
+/// List non-vault items >= 50 words currently flagged `needs_look = 1` for
+/// keyboard-driven batch review.
+#[tauri::command]
+pub async fn list_review_batch(
+    app: AppHandle,
+    limit: Option<i64>,
+) -> Result<Vec<ReviewBatchItem>, String> {
+    let pool = pool(&app)?;
+    let cap = limit.unwrap_or(50).clamp(1, 200);
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT ic.item_kind, ic.item_id
+         FROM item_classifications ic
+         LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
+         LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
+         WHERE ic.needs_look = 1
+           AND ic.sorted_word_count >= 50
+           AND ((ic.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+             OR (ic.item_kind = 'source' AND s.id IS NOT NULL AND s.folder_id <> ?))
+         ORDER BY ic.updated_at DESC
+         LIMIT ?",
+    )
+    .bind(crate::db::VAULT)
+    .bind(crate::db::VAULT)
+    .bind(cap)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let folders: std::collections::HashMap<String, String> = crate::db::folders::list(&pool)
+        .await?
+        .into_iter()
+        .map(|f| (f.id, f.name))
+        .collect();
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (kind, id) in rows {
+        let Some(cls) = taxonomy::get_classification(&pool, &kind, &id).await? else {
+            continue;
+        };
+        let subjs = taxonomy::get_item_subjects(&pool, &kind, &id).await?;
+        let (title, raw_text, folder_id) = match kind.as_str() {
+            "note" => {
+                let n = notes::get(&pool, &id).await?;
+                (n.title, n.body_md, n.folder_id)
+            }
+            "source" => {
+                let s = crate::db::sources::get(&pool, &id).await?;
+                let txt = crate::db::sources::text(&pool, &id).await.unwrap_or_default();
+                (s.title, txt, s.folder_id)
+            }
+            _ => continue,
+        };
+        let folder_name = folders
+            .get(&folder_id)
+            .cloned()
+            .unwrap_or_else(|| folder_id.clone());
+        let snippet: String = raw_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(260)
+            .collect();
+        out.push(ReviewBatchItem {
+            item_kind: kind,
+            item_id: id,
+            title,
+            snippet,
+            folder_id,
+            folder_name,
+            classification: cls,
+            subjects: subjs,
+        });
+    }
+    Ok(out)
+}

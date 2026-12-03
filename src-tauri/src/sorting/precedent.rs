@@ -298,7 +298,7 @@ pub async fn score_candidates(
         if let Some(scores) = decider.yes_scores("sorting-precedent", &items).await {
             let mut matched: Vec<MatchedSubject> = candidates
                 .iter()
-                .zip(scores.into_iter())
+                .zip(scores)
                 .filter_map(|(c, sc)| {
                     let s = sc?;
                     (s >= 0.55).then(|| MatchedSubject {

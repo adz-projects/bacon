@@ -280,7 +280,10 @@ pub async fn undo_today(pool: &SqlitePool) -> Result<usize, String> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM sorting_log
          WHERE undone_at IS NULL AND substr(created_at, 1, 10) = ?
-           AND kind IN ('sort', 'resort', 'merge_subject', 'split_subject', 'folder_rule')
+           AND kind IN (
+               'sort', 'auto_sort', 'resort', 'manual_resort', 'migration',
+               'folder_gather', 'merge_subject', 'split_subject', 'folder_rule'
+           )
          ORDER BY created_at DESC, rowid DESC",
     )
     .bind(today_prefix)

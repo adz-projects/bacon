@@ -3,7 +3,7 @@ import ProvidersPanel from './ProvidersPanel';
 import AiModelsPanel from './AiModelsPanel';
 import McpServersPanel from './McpServersPanel';
 import SearchPanel from './SearchPanel';
-import FilingPanel from './FilingPanel';
+import SortingLogPanel from './SortingLogPanel';
 import HelperModelsPanel from './HelperModelsPanel';
 import VaultPanel from './VaultPanel';
 import HotkeysPanel from './HotkeysPanel';
@@ -17,7 +17,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'helpers', label: 'Helper models' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'search', label: 'Search' },
-  { id: 'filing', label: 'Auto-filing' },
+  { id: 'filing', label: 'Sorting' },
   { id: 'vault', label: 'Vault' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'hotkeys', label: 'Hotkeys' },
@@ -49,7 +49,7 @@ export default function SettingsView() {
         {section === 'helpers' && <HelperModelsPanel />}
         {section === 'mcp' && <McpServersPanel />}
         {section === 'search' && <SearchPanel />}
-        {section === 'filing' && <FilingPanel />}
+        {section === 'filing' && <SortingLogPanel />}
         {section === 'vault' && <VaultPanel />}
         {section === 'appearance' && <AppearancePanel />}
         {section === 'hotkeys' && <HotkeysPanel />}

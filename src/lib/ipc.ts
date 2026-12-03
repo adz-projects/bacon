@@ -76,6 +76,7 @@ import type {
   MigrationOptions,
   MigrationSummary,
   MigrationProgressEvent,
+  UpkeepSummary,
 } from './types';
 
 export const ipc = {
@@ -439,6 +440,7 @@ export const ipc = {
   startLibraryMigration: (options: MigrationOptions) =>
     invoke<MigrationSummary>('start_library_migration', { options }),
   cancelLibraryMigration: () => invoke<void>('cancel_library_migration'),
+  runSubjectUpkeep: () => invoke<UpkeepSummary>('run_subject_upkeep'),
 };
 
 export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>

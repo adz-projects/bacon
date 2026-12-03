@@ -3,6 +3,7 @@ export type StartupPhase = 'spawning_backend' | 'ready';
 export type NetworkTier = 'local' | 'personal' | 'remote';
 
 export interface FilingConfig {
+  auto_sort?: boolean;
   confidence_threshold: number;
   max_new_tags: number;
 }
@@ -878,4 +879,10 @@ export interface MigrationProgressEvent {
   done: number;
   total: number;
   message: string;
+}
+
+export interface UpkeepSummary {
+  batch_id: string;
+  merges_applied: number;
+  splits_applied: number;
 }

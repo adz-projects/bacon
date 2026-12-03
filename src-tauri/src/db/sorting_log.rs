@@ -471,7 +471,18 @@ async fn apply_undo_payload(pool: &SqlitePool, payload: &UndoPayload) -> Result<
                 .map_err(|e| e.to_string())?;
             }
             for mem in &m.absorbed_memberships {
-                if mem.item_kind == "note" && notes::in_vault(pool, &mem.item_id).await? {
+                let in_vault = if mem.item_kind == "note" {
+                    sqlx::query_scalar::<_, String>("SELECT folder_id FROM notes WHERE id = ?")
+                        .bind(&mem.item_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .as_deref()
+                        == Some(VAULT)
+                } else {
+                    false
+                };
+                if in_vault {
                     continue;
                 }
                 sqlx::query(

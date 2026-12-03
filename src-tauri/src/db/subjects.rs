@@ -305,16 +305,6 @@ pub async fn add_alias(pool: &SqlitePool, subject_id: &str, alias: &str) -> Resu
     Ok(())
 }
 
-pub async fn remove_alias(pool: &SqlitePool, subject_id: &str, alias: &str) -> Result<(), String> {
-    sqlx::query("DELETE FROM subject_aliases WHERE subject_id = ? AND alias = ? COLLATE NOCASE")
-        .bind(subject_id)
-        .bind(alias.trim())
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
     sqlx::query("DELETE FROM subjects WHERE id = ?")
         .bind(id)

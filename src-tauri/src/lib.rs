@@ -344,6 +344,7 @@ pub fn run() {
             commands::sorting::migration_preview,
             commands::sorting::start_library_migration,
             commands::sorting::cancel_library_migration,
+            commands::sorting::run_subject_upkeep,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bacon")

@@ -66,17 +66,27 @@ pub async fn maybe_sort_note(app: AppHandle, note_id: String) -> Result<String, 
     if notes::in_vault(&pool, &note_id).await? {
         return Ok("skipped".to_string());
     }
-    if taxonomy::get_classification(&pool, "note", &note_id)
-        .await?
-        .is_some_and(|c| !c.sorted_fingerprint.is_empty())
-    {
-        return Ok("skipped".to_string());
+    let existing = taxonomy::get_classification(&pool, "note", &note_id).await?;
+    let mut kind_label = "auto_sort";
+    if let Some(cls) = existing {
+        if !cls.sorted_fingerprint.is_empty() {
+            let note = notes::get(&pool, &note_id).await?;
+            if !crate::sorting::drift::has_drifted(
+                cls.sorted_word_count,
+                &cls.sorted_fingerprint,
+                &note.title,
+                &note.body_md,
+            ) {
+                return Ok("skipped".to_string());
+            }
+            kind_label = "drift_resort";
+        }
     }
     let key = format!("note:{note_id}");
     let Some(_guard) = InFlightGuard::acquire(&key) else {
         return Ok("skipped".to_string());
     };
-    match sort_item(&app, &pool, "note", &note_id, None, "auto_sort", false).await {
+    match sort_item(&app, &pool, "note", &note_id, None, kind_label, false).await {
         Ok(SortOutcome::Sorted { .. }) => Ok("sorted".to_string()),
         Ok(_) => Ok("skipped".to_string()),
         Err(SortError::Offline(_)) => {
@@ -275,6 +285,14 @@ pub async fn start_library_migration(
 pub async fn cancel_library_migration() -> Result<(), String> {
     crate::sorting::migrate::cancel_migration();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn run_subject_upkeep(
+    app: AppHandle,
+) -> Result<crate::sorting::upkeep::UpkeepSummary, String> {
+    let pool = pool(&app)?;
+    crate::sorting::upkeep::run_subject_upkeep(Some(&app), &pool).await
 }
 
 static TOOL_SWEEP_RUNNING: std::sync::atomic::AtomicBool =

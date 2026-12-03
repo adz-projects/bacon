@@ -182,15 +182,6 @@ pub struct ExtractedHtmlMeta {
     pub citation_journal: Option<String>,
 }
 
-impl ExtractedHtmlMeta {
-    pub fn is_empty(&self) -> bool {
-        self.schema_types.is_empty()
-            && self.og_type.is_none()
-            && self.citation_doi.is_none()
-            && self.citation_journal.is_none()
-    }
-}
-
 fn push_unique_type(out: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -268,6 +259,7 @@ pub fn extract_meta(doc: &Html) -> ExtractedHtmlMeta {
 /// Convert an HTML document. `base` is the page's address (for web pages;
 /// `None` for a local file, whose relative links lead nowhere in Bacon).
 /// Returns the page's title (when it has one) and its markdown.
+#[cfg(test)]
 pub fn to_markdown(html: &str, base: Option<&reqwest::Url>) -> (Option<String>, String) {
     let (title, md, _) = to_markdown_with_meta(html, base);
     (title, md)

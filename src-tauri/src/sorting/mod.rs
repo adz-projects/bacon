@@ -7,15 +7,16 @@
 //! - Provisional status is strictly internal (precedent weight / promotion threshold 2) and
 //!   is never collapsed or hidden in user views.
 
+pub mod drift;
 pub mod genre;
 pub mod intrinsic;
 pub mod migrate;
 pub mod precedent;
+pub mod upkeep;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -71,29 +72,7 @@ pub fn count_words(text: &str) -> i64 {
 /// Deterministic content fingerprint (normalized length + top-term signature)
 /// used so drift detection never re-sorts items merely because a model changed.
 pub fn content_fingerprint(title: &str, text: &str) -> String {
-    let mut freq: BTreeMap<String, usize> = BTreeMap::new();
-    for raw in title.split(|c: char| !c.is_alphanumeric()).chain(
-        text.split(|c: char| !c.is_alphanumeric()),
-    ) {
-        let lower = raw.to_ascii_lowercase();
-        if lower.chars().count() < 3 {
-            continue;
-        }
-        *freq.entry(lower).or_insert(0) += 1;
-    }
-    let mut terms: Vec<(String, usize)> = freq.into_iter().collect();
-    terms.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    terms.truncate(32);
-
-    let mut hasher = Sha256::new();
-    for (term, count) in terms {
-        hasher.update(term.as_bytes());
-        hasher.update(b":");
-        hasher.update(count.to_le_bytes());
-        hasher.update(b";");
-    }
-    let hex = format!("{:x}", hasher.finalize());
-    format!("{}:{}", count_words(text), &hex[..16])
+    drift::fingerprint(title, text)
 }
 
 pub fn strip_json_fence(raw: &str) -> &str {

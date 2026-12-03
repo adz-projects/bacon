@@ -194,6 +194,8 @@ function NoteEditorView() {
   const [body, setBody] = useState(note.body_md);
   const [style, setStyle] = useState<BlockStyle>({ kind: 'body' });
   const ribbonTop = useConfigStore((c) => c.config?.ribbon_position) === 'top';
+  const styleSheetNoteId = useConfigStore((c) => c.config?.style_sheet_note_id ?? null);
+  const isStyleSheet = note.id === styleSheetNoteId;
   const [marks, setMarks] = useState<MarkState>(NO_MARKS);
   const [topPos, setTopPos] = useState(0);
   // The section-jump headings lag a render behind the text: extracting them
@@ -661,17 +663,26 @@ function NoteEditorView() {
         />
         <span
           className="header-btn header-folder"
-          title={`Folder: ${folderPath(folders, note.folder_id)}`}
+          title={
+            isStyleSheet
+              ? 'Folder: General — the style sheet stays in General'
+              : `Folder: ${folderPath(folders, note.folder_id)}`
+          }
         >
           <FolderIcon />
           <select
             value={note.folder_id}
+            disabled={isStyleSheet}
             onChange={(e) =>
               void moveCurrent(e.target.value).catch((err) =>
                 useToastStore.getState().show(String(err), 'warn')
               )
             }
-            aria-label={`Folder: ${folderPath(folders, note.folder_id)}. Move note to folder`}
+            aria-label={
+              isStyleSheet
+                ? 'Folder: General (style sheet is locked in General)'
+                : `Folder: ${folderPath(folders, note.folder_id)}. Move note to folder`
+            }
           >
             {folders.map((f) => (
               <option key={f.id} value={f.id}>
@@ -749,7 +760,7 @@ function NoteEditorView() {
           onDelete={() => setDeleting(true)}
           isStyleSample={note.is_style_sample}
           onToggleStyleSample={
-            note.folder_id !== VAULT
+            note.folder_id !== VAULT && !isStyleSheet
               ? () =>
                   void setNoteStyleSample(note.id, !note.is_style_sample).catch((err) =>
                     useToastStore.getState().show(String(err), 'warn')
@@ -758,7 +769,7 @@ function NoteEditorView() {
           }
         />
       </div>
-      {note.folder_id !== VAULT && <TaxonomyBar kind="note" id={note.id} />}
+      {note.folder_id !== VAULT && !isStyleSheet && <TaxonomyBar kind="note" id={note.id} />}
       {diffOpen && (
         <DiffBar
           noteId={note.id}

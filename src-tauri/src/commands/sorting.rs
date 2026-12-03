@@ -62,7 +62,7 @@ pub async fn maybe_sort_note(app: AppHandle, note_id: String) -> Result<String, 
         return Ok("skipped".to_string());
     }
     let pool = pool(&app)?;
-    if notes::in_vault(&pool, &note_id).await? {
+    if notes::in_vault(&pool, &note_id).await? || notes::is_style_sheet(&pool, &note_id).await? {
         return Ok("skipped".to_string());
     }
     let existing = taxonomy::get_classification(&pool, "note", &note_id).await?;

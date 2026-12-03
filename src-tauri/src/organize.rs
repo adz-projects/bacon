@@ -610,10 +610,21 @@ pub async fn apply_folder_gather(
     };
 
     let stamp = crate::db::now();
+    let style_sheet_id: Option<String> =
+        sqlx::query_scalar("SELECT value FROM app_state WHERE key = ?")
+            .bind(notes::STYLE_SHEET_KEY)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     let mut moves = Vec::new();
     for item in items {
         match item.item_kind.as_str() {
             "note" => {
+                if style_sheet_id.as_deref() == Some(item.item_id.as_str())
+                    && folder_id != crate::db::GENERAL
+                {
+                    continue;
+                }
                 let row = sqlx::query_as::<_, (String, String)>(
                     "SELECT folder_id, placed_by FROM notes WHERE id = ?",
                 )

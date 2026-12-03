@@ -108,6 +108,7 @@ pub async fn migration_preview(
     let note_bodies = sqlx::query_as::<_, (String, String)>(
         "SELECT n.title, n.body_md FROM notes n
          WHERE n.folder_id <> ?
+           AND n.id <> COALESCE((SELECT value FROM app_state WHERE key = 'style_sheet_note_id'), '')
            AND NOT EXISTS (
                SELECT 1 FROM item_classifications ic
                WHERE ic.item_kind = 'note' AND ic.item_id = n.id

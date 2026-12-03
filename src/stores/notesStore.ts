@@ -24,6 +24,28 @@ let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export type SidebarMode = 'genre' | 'subject' | 'folders';
 
+const SIDEBAR_MODE_KEY = 'bacon:sidebar-mode';
+
+function readSavedSidebarMode(): SidebarMode {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_MODE_KEY);
+    if (raw === 'genre' || raw === 'subject' || raw === 'folders') {
+      return raw;
+    }
+  } catch {
+    // Unavailable in non-DOM environments.
+  }
+  return 'genre';
+}
+
+function saveSidebarMode(mode: SidebarMode): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_MODE_KEY, mode);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export const EMPTY_FILTER: ItemFilter = {
   genre_id: null,
   schema_type: null,
@@ -173,7 +195,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   subjects: [],
   sidebarTaxonomy: null,
   smartViews: [],
-  sidebarMode: 'genre',
+  sidebarMode: readSavedSidebarMode(),
   filter: { ...EMPTY_FILTER },
   selectedFolderId: null,
   selectedTagId: null,
@@ -261,7 +283,10 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     });
   },
 
-  setSidebarMode: (mode) => set({ sidebarMode: mode }),
+  setSidebarMode: (mode) => {
+    saveSidebarMode(mode);
+    set({ sidebarMode: mode });
+  },
 
   setFilter: async (patch) => {
     await get().closeNote();

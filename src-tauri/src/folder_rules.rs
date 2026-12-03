@@ -179,7 +179,7 @@ pub async fn evaluate_folder_rules(
 ) -> Result<Option<String>, String> {
     let (current_folder, current_placed_by, title) = match item_kind {
         "note" => {
-            if notes::in_vault(pool, item_id).await? {
+            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await? {
                 return Ok(None);
             }
             let n = notes::get(pool, item_id).await?;

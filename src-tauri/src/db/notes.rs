@@ -282,6 +282,81 @@ pub async fn update(
 /// vectors, its filing decisions, and (when the vault is encrypted) its
 /// version history are removed, and it is sealed. Out of the vault it is
 /// opened again; the caller re-indexes it.
+pub const STYLE_SHEET_KEY: &str = "style_sheet_note_id";
+
+pub async fn style_sheet_note_id(pool: &SqlitePool) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM app_state WHERE key = ?")
+        .bind(STYLE_SHEET_KEY)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())
+        .map(|opt| opt.filter(|s| !s.trim().is_empty()))
+}
+
+pub async fn is_style_sheet(pool: &SqlitePool, id: &str) -> Result<bool, String> {
+    Ok(style_sheet_note_id(pool).await?.as_deref() == Some(id))
+}
+
+/// Mirror `config.style_sheet_note_id` into `app_state`, lock the style sheet
+/// note into `General` (when outside the vault), and strip any genre/subject
+/// classifications or queued sorts from it.
+pub async fn sync_style_sheet_note(pool: &SqlitePool, note_id: Option<&str>) -> Result<(), String> {
+    let clean = note_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    match clean {
+        Some(id) => {
+            sqlx::query(
+                "INSERT INTO app_state (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(STYLE_SHEET_KEY)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            sqlx::query(
+                "DELETE FROM item_classifications WHERE item_kind = 'note' AND item_id = ?",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM item_subjects WHERE item_kind = 'note' AND item_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM pending_tasks WHERE target_id IN (?, ?)")
+                .bind(id)
+                .bind(format!("note:{id}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "UPDATE notes
+                 SET folder_id = ?, placed_by = 'user', is_style_sample = 0
+                 WHERE id = ? AND folder_id <> ?",
+            )
+            .bind(GENERAL)
+            .bind(id)
+            .bind(VAULT)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        None => {
+            sqlx::query("DELETE FROM app_state WHERE key = ?")
+                .bind(STYLE_SHEET_KEY)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<Note, String> {
     move_note_with_placer(pool, id, folder_id, "user").await
 }
@@ -292,6 +367,9 @@ pub async fn move_note_with_placer(
     folder_id: &str,
     placed_by: &str,
 ) -> Result<Note, String> {
+    if folder_id != GENERAL && is_style_sheet(pool, id).await? {
+        return Err("The style sheet stays in General".to_string());
+    }
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
         .bind(folder_id)
         .fetch_optional(pool)
@@ -381,6 +459,9 @@ pub async fn set_style_sample(
     if is_sample && in_vault(pool, id).await? {
         return Err("Vault notes cannot be used for style calibration".to_string());
     }
+    if is_sample && is_style_sheet(pool, id).await? {
+        return Err("The style sheet cannot be marked as a writing sample".to_string());
+    }
     let res = sqlx::query("UPDATE notes SET is_style_sample = ? WHERE id = ?")
         .bind(i64::from(is_sample))
         .bind(id)
@@ -417,6 +498,12 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM app_state WHERE key = ? AND value = ?")
         .bind(LAST_NOTE_KEY)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM app_state WHERE key = ? AND value = ?")
+        .bind(STYLE_SHEET_KEY)
         .bind(id)
         .execute(pool)
         .await
@@ -600,5 +687,82 @@ mod tests {
 
         set_last_note_id(&pool, Some("missing")).await.unwrap();
         assert_eq!(get_last_note_id(&pool).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn style_sheet_is_locked_in_general_and_excluded_from_taxonomy() {
+        let pool = test_pool().await;
+        let other = crate::db::folders::create_folder(&pool, "Projects", None)
+            .await
+            .unwrap();
+        let sheet = create_note(&pool, Some(&other.id), "Style sheet")
+            .await
+            .unwrap();
+        let subj = crate::db::subjects::create_or_get(&pool, "Writing", "", "established", "user")
+            .await
+            .unwrap();
+        crate::db::taxonomy::set_genre(
+            &pool,
+            "note",
+            &sheet.id,
+            "note",
+            None,
+            None,
+            "user",
+            1.0,
+            "test",
+            false,
+            Some(60),
+            Some("fp"),
+        )
+        .await
+        .unwrap();
+        crate::db::taxonomy::add_subject(&pool, "note", &sheet.id, &subj.id, true, "user", 1.0, "u")
+            .await
+            .unwrap();
+
+        sync_style_sheet_note(&pool, Some(&sheet.id)).await.unwrap();
+
+        // Moved back to General and stripped of genre/subjects.
+        assert_eq!(get(&pool, &sheet.id).await.unwrap().folder_id, GENERAL);
+        assert!(crate::db::taxonomy::get_classification(&pool, "note", &sheet.id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(crate::db::taxonomy::get_item_subjects(&pool, "note", &sheet.id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Cannot be moved out of General or assigned a genre/subject.
+        assert!(move_note(&pool, &sheet.id, &other.id).await.is_err());
+        assert!(crate::db::taxonomy::set_genre(
+            &pool,
+            "note",
+            &sheet.id,
+            "note",
+            None,
+            None,
+            "user",
+            1.0,
+            "test",
+            false,
+            Some(60),
+            Some("fp"),
+        )
+        .await
+        .is_err());
+        assert!(crate::db::taxonomy::add_subject(
+            &pool,
+            "note",
+            &sheet.id,
+            &subj.id,
+            true,
+            "user",
+            1.0,
+            "u",
+        )
+        .await
+        .is_err());
     }
 }

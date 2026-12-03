@@ -208,12 +208,14 @@ pub async fn build_style_sheet(app: AppHandle) -> Result<notes::Note, String> {
             versions::snapshot_if_changed(&pool, &note.id, "suggestion").await?;
             let updated = notes::update(&pool, &note.id, None, Some(&body)).await?;
             set_sheet(&app, Some(updated.id.clone()), started)?;
+            notes::sync_style_sheet_note(&pool, Some(&updated.id)).await?;
             updated
         }
         _ => {
             let made = notes::create_note(&pool, Some(GENERAL), TITLE).await?;
             let made = notes::update(&pool, &made.id, None, Some(&body)).await?;
             set_sheet(&app, Some(made.id.clone()), started)?;
+            notes::sync_style_sheet_note(&pool, Some(&made.id)).await?;
             made
         }
     };

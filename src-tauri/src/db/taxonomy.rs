@@ -144,10 +144,13 @@ async fn item_in_vault(pool: &SqlitePool, kind: &str, id: &str) -> Result<bool, 
     }
 }
 
-/// Refuse any taxonomy read/write on a note or source in the Vault.
+/// Refuse any taxonomy read/write on a Vault item or the writing-partner style sheet.
 async fn ensure_not_vault(pool: &SqlitePool, kind: &str, id: &str) -> Result<(), String> {
     if item_in_vault(pool, kind, id).await? {
         return Err("Vault items are never sorted or tagged".to_string());
+    }
+    if kind == "note" && notes::is_style_sheet(pool, id).await? {
+        return Err("The style sheet is excluded from genres and subjects".to_string());
     }
     Ok(())
 }
@@ -157,7 +160,9 @@ pub async fn get_classification(
     kind: &str,
     id: &str,
 ) -> Result<Option<ItemClassification>, String> {
-    if item_in_vault(pool, kind, id).await? {
+    if item_in_vault(pool, kind, id).await?
+        || (kind == "note" && notes::is_style_sheet(pool, id).await?)
+    {
         return Ok(None);
     }
     let row = sqlx::query_as::<
@@ -214,7 +219,9 @@ pub async fn get_item_subjects(
     kind: &str,
     id: &str,
 ) -> Result<Vec<ItemSubjectView>, String> {
-    if item_in_vault(pool, kind, id).await? {
+    if item_in_vault(pool, kind, id).await?
+        || (kind == "note" && notes::is_style_sheet(pool, id).await?)
+    {
         return Ok(Vec::new());
     }
     let rows = sqlx::query_as::<

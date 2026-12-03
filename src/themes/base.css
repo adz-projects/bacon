@@ -4306,7 +4306,7 @@ kbd {
 .sidebar-mode-bar {
   display: flex;
   gap: 2px;
-  padding: 0.45rem 0.6rem 0.2rem;
+  padding: 0.45rem 0.6rem;
   border-bottom: 1px solid var(--border);
   flex: none;
 }
@@ -4330,7 +4330,6 @@ kbd {
   background: var(--surface-2);
   color: var(--text);
   font-weight: 600;
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .tree-count {

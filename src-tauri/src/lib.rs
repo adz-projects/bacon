@@ -112,11 +112,22 @@ pub fn run() {
             let state = app.state::<AppState>();
             let _ = state.db.set(pool.clone());
             // One-time decoupling of Style Calibration from legacy tags.
-            let style_tag = state.config.lock().unwrap().effective_author_tag().map(str::to_string);
+            let (style_tag, sheet_id) = {
+                let cfg = state.config.lock().unwrap();
+                (
+                    cfg.effective_author_tag().map(str::to_string),
+                    cfg.style_sheet_note_id.clone(),
+                )
+            };
             if let Err(e) = tauri::async_runtime::block_on(
                 author_context::migrate_style_samples_from_tag(&pool, style_tag.as_deref()),
             ) {
                 tracing::warn!("style sample migration: {e}");
+            }
+            if let Err(e) = tauri::async_runtime::block_on(
+                db::notes::sync_style_sheet_note(&pool, sheet_id.as_deref()),
+            ) {
+                tracing::warn!("style sheet sync: {e}");
             }
             // Old one-model provider cards become providers, before anything
             // reads the AI model choices or the engine is attached.

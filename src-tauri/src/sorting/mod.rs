@@ -97,7 +97,7 @@ pub async fn load_item_content(
 ) -> Result<Option<ItemContent>, String> {
     match item_kind {
         "note" => {
-            if notes::in_vault(pool, item_id).await? {
+            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await? {
                 return Ok(None);
             }
             let note = notes::get(pool, item_id).await?;

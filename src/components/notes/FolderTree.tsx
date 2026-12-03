@@ -479,27 +479,29 @@ export default function FolderTree() {
         </div>
 
         <ul className="tree">
-          {/* Pinned at the top of every view: Needs a look + All notes */}
-          <li>
-            <div className={`tree-row needs-look-row${filter.needs_look ? ' selected' : ''}`}>
-              <span className="tree-toggle" aria-hidden="true" />
-              <button
-                className="folder-name"
-                onClick={() =>
-                  void setFilter({
-                    genre_id: null,
-                    schema_type: null,
-                    subject_ids: [],
-                    folder_id: null,
-                    needs_look: true,
-                  })
-                }
-              >
-                <span>Needs a look</span>
-                {needsLookCount > 0 && <span className="tree-count">{needsLookCount}</span>}
-              </button>
-            </div>
-          </li>
+          {/* Needs a look applies to Genre & Subject views; Folders omits it */}
+          {sidebarMode !== 'folders' && (
+            <li>
+              <div className={`tree-row needs-look-row${filter.needs_look ? ' selected' : ''}`}>
+                <span className="tree-toggle" aria-hidden="true" />
+                <button
+                  className="folder-name"
+                  onClick={() =>
+                    void setFilter({
+                      genre_id: null,
+                      schema_type: null,
+                      subject_ids: [],
+                      folder_id: null,
+                      needs_look: true,
+                    })
+                  }
+                >
+                  <span>Needs a look</span>
+                  {needsLookCount > 0 && <span className="tree-count">{needsLookCount}</span>}
+                </button>
+              </div>
+            </li>
+          )}
           <li>
             <div className={`tree-row${isAllNotes ? ' selected' : ''}`}>
               <span className="tree-toggle" aria-hidden="true" />

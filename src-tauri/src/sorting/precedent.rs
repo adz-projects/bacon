@@ -73,12 +73,35 @@ pub fn precedent_weight(set_by: &str, confirmed_at: Option<&str>, status: &str) 
     }
 }
 
+/// Whole-word (non-alphanumeric boundary) case-insensitive term match.
+/// Allows 2-character acronyms like "AI" or "ML" while avoiding substring
+/// false positives like "Law" matching "flaw".
 fn contains_term(haystack_lower: &str, needle: &str) -> bool {
     let needle_lower = needle.trim().to_ascii_lowercase();
-    if needle_lower.chars().count() < 3 {
+    if needle_lower.chars().count() < 2 {
         return false;
     }
-    haystack_lower.contains(&needle_lower)
+    let mut start = 0usize;
+    while let Some(rel) = haystack_lower[start..].find(&needle_lower) {
+        let idx = start + rel;
+        let end = idx + needle_lower.len();
+        let before_ok = haystack_lower[..idx]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !c.is_alphanumeric());
+        let after_ok = haystack_lower[end..]
+            .chars()
+            .next()
+            .map_or(true, |c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + needle_lower.chars().next().map_or(1, char::len_utf8);
+        if start >= haystack_lower.len() {
+            break;
+        }
+    }
+    false
 }
 
 async fn neighbor_items(
@@ -90,8 +113,10 @@ async fn neighbor_items(
 ) -> Result<Vec<(String, String, f32)>, String> {
     let mut ranked: HashMap<(String, String), f32> = HashMap::new();
 
-    // Keyword neighbors
-    let kw_hits = search::keyword(pool, query_text, None, 24).await.unwrap_or_default();
+    // Keyword neighbors (OR-ed natural-language query so long excerpts don't fail strict AND)
+    let kw_hits = search::keyword_any(pool, query_text, None, 24)
+        .await
+        .unwrap_or_default();
     for (rank, hit) in kw_hits.into_iter().enumerate() {
         let (kind, id) = match (hit.note_id, hit.source_id) {
             (Some(nid), _) => ("note".to_string(), nid),
@@ -182,7 +207,18 @@ pub async fn gather_candidates(
         }
     }
 
-    // B) Lexical name + alias match
+    // B) Lexical name + alias match (bulk-load aliases in one query)
+    let alias_rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT subject_id, alias FROM subject_aliases",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut aliases_by_subject: HashMap<String, Vec<String>> = HashMap::new();
+    for (sid, alias) in alias_rows {
+        aliases_by_subject.entry(sid).or_default().push(alias);
+    }
+
     let hay_lower = excerpt.to_ascii_lowercase();
     for s in &all_subjects {
         if exclude_subject_ids.contains(&s.id) {
@@ -190,8 +226,9 @@ pub async fn gather_candidates(
         }
         let mut matched = contains_term(&hay_lower, &s.name);
         if !matched {
-            let aliases = subjects::aliases_for(pool, &s.id).await.unwrap_or_default();
-            matched = aliases.iter().any(|a| contains_term(&hay_lower, a));
+            if let Some(aliases) = aliases_by_subject.get(&s.id) {
+                matched = aliases.iter().any(|a| contains_term(&hay_lower, a));
+            }
         }
         if matched {
             *scores.entry(s.id.clone()).or_insert(0.0) += 0.9;
@@ -418,5 +455,14 @@ mod tests {
             precedent_weight("model:gpt", None, "provisional"),
             WEIGHT_PROVISIONAL
         );
+    }
+
+    #[test]
+    fn contains_term_uses_word_boundaries_and_allows_two_char_acronyms() {
+        assert!(contains_term("notes on ai research", "AI"));
+        assert!(!contains_term("he paid the invoice", "AI"));
+        assert!(contains_term("constitutional law overview", "Law"));
+        assert!(!contains_term("a fatal flaw in the proof", "Law"));
+        assert!(!contains_term("x marks the spot", "x"));
     }
 }

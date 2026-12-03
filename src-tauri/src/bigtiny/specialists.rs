@@ -94,6 +94,42 @@ and an optional `main_entity_type` when appropriate (e.g. Trip, Invoice, Recipe,
 SoftwareApplication, Grant). Give a `confidence` from 0.0 to 1.0 and a brief one-sentence `reason` \
 for the choice. Respond with JSON matching the schema only.";
 
+type GenreClassifierModelKey = (Option<String>, Option<String>);
+
+static GENRE_CLASSIFIER_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<GenreClassifierModelKey>>,
+> = std::sync::OnceLock::new();
+
+pub fn invalidate_genre_classifier_cache() {
+    if let Some(m) = GENRE_CLASSIFIER_CACHE.get() {
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Upsert the genre classifier specialist only when the pinned model changes
+/// (or after a previous run failed).
+pub async fn ensure_genre_classifier_cached(
+    client: &BigTinyClient,
+    model: Option<&crate::config::ModelRef>,
+) -> Result<(), String> {
+    let key = (
+        model.map(|m| m.provider_id.clone()),
+        model.map(|m| m.model.clone()),
+    );
+    let cache = GENRE_CLASSIFIER_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|cached| cached == &key)
+    {
+        return Ok(());
+    }
+    ensure_genre_classifier(client, model).await?;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+    Ok(())
+}
+
 /// Upsert the genre classifier specialist pinned to `model` (`ModelUse::Organize`).
 pub async fn ensure_genre_classifier(
     client: &BigTinyClient,

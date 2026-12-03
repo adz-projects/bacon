@@ -53,15 +53,31 @@ pub async fn load(
     load_with(pool, tag_name, &[exclude_note_id], PROMPT_BUDGET).await
 }
 
+const STYLE_SAMPLE_MIGRATED_KEY: &str = "style_samples_migrated_v1";
+
 /// One-time migration helper: copy any user-added `author_context_tag` rows on
-/// non-vault notes onto `notes.is_style_sample = 1`.
+/// non-vault notes onto `notes.is_style_sample = 1`, remove those legacy tag
+/// associations, and record a once-marker in `app_state` so later unmarking is
+/// never reverted on restart.
 pub async fn migrate_style_samples_from_tag(
     pool: &SqlitePool,
     tag_name: Option<&str>,
 ) -> Result<u64, String> {
+    let already: Option<String> =
+        sqlx::query_scalar("SELECT value FROM app_state WHERE key = ?")
+            .bind(STYLE_SAMPLE_MIGRATED_KEY)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if already.is_some() {
+        return Ok(0);
+    }
+
     let Some(tag_name) = tag_name.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(0);
     };
+
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let res = sqlx::query(
         "UPDATE notes SET is_style_sample = 1
          WHERE folder_id <> ?1
@@ -74,9 +90,33 @@ pub async fn migrate_style_samples_from_tag(
     )
     .bind(VAULT)
     .bind(tag_name)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
+
+    sqlx::query(
+        "DELETE FROM note_tags
+         WHERE added_by = 'user'
+           AND tag_id IN (SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE)
+           AND note_id IN (SELECT id FROM notes WHERE folder_id <> ?2)",
+    )
+    .bind(tag_name)
+    .bind(VAULT)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query(
+        "INSERT INTO app_state (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )
+    .bind(STYLE_SAMPLE_MIGRATED_KEY)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    let _ = crate::db::tags::prune_orphans(pool).await;
     Ok(res.rows_affected())
 }
 
@@ -538,5 +578,33 @@ mod tests {
                 .section
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn style_sample_migration_runs_once_and_does_not_revert_unmark() {
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, Some(crate::db::GENERAL), "Essay")
+            .await
+            .unwrap();
+        let tag = tags::create_tag(&pool, "my-writing").await.unwrap();
+        tags::set_note_tags(&pool, &note.id, &[tag.id], "user")
+            .await
+            .unwrap();
+
+        let migrated = migrate_style_samples_from_tag(&pool, Some("my-writing"))
+            .await
+            .unwrap();
+        assert_eq!(migrated, 1);
+        assert!(notes::get(&pool, &note.id).await.unwrap().is_style_sample);
+
+        // User unmarks the note; subsequent restarts must keep it unmarked.
+        notes::set_style_sample(&pool, &note.id, false)
+            .await
+            .unwrap();
+        let second = migrate_style_samples_from_tag(&pool, Some("my-writing"))
+            .await
+            .unwrap();
+        assert_eq!(second, 0);
+        assert!(!notes::get(&pool, &note.id).await.unwrap().is_style_sample);
     }
 }

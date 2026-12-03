@@ -1,7 +1,9 @@
 //! Unified sorting & upkeep log with 7-day (plus single-most-recent) undo,
 //! and local sorting health metrics.
 
-use chrono::{DateTime, Duration, Utc};
+use std::collections::HashSet;
+
+use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -71,6 +73,8 @@ pub struct FolderOpUndoPayload {
     pub created_folder_ids: Vec<String>,
     pub moves: Vec<FolderMoveSnapshot>,
     pub renames: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_rule_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,7 +244,7 @@ pub async fn undo_entry_at(
 
     let payload: UndoPayload =
         serde_json::from_str(&row.1).map_err(|e| format!("Corrupt undo data: {e}"))?;
-    apply_undo_payload(pool, &payload).await?;
+    apply_undo_payload(pool, &payload, &row.2).await?;
 
     sqlx::query("UPDATE sorting_log SET undone_at = ? WHERE id = ?")
         .bind(now())
@@ -276,17 +280,26 @@ pub async fn undo_batch(pool: &SqlitePool, batch_id: &str) -> Result<usize, Stri
 }
 
 pub async fn undo_today(pool: &SqlitePool) -> Result<usize, String> {
-    let today_prefix = Utc::now().format("%Y-%m-%d").to_string();
+    let local_midnight = Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("00:00:00 is always valid");
+    let start_utc = match Local.from_local_datetime(&local_midnight) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(dt, _) => dt.with_timezone(&Utc),
+        chrono::LocalResult::None => Utc::now() - Duration::hours(24),
+    }
+    .to_rfc3339();
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM sorting_log
-         WHERE undone_at IS NULL AND substr(created_at, 1, 10) = ?
+         WHERE undone_at IS NULL AND created_at >= ?
            AND kind IN (
                'sort', 'auto_sort', 'resort', 'manual_resort', 'migration',
                'folder_gather', 'merge_subject', 'split_subject', 'folder_rule'
            )
          ORDER BY created_at DESC, rowid DESC",
     )
-    .bind(today_prefix)
+    .bind(start_utc)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -299,55 +312,119 @@ pub async fn undo_today(pool: &SqlitePool) -> Result<usize, String> {
     Ok(count)
 }
 
-async fn apply_undo_payload(pool: &SqlitePool, payload: &UndoPayload) -> Result<(), String> {
+async fn apply_undo_payload(
+    pool: &SqlitePool,
+    payload: &UndoPayload,
+    entry_created_at: &str,
+) -> Result<(), String> {
     match payload {
         UndoPayload::ItemSort(p) => {
-            if p.item_kind == "note" && notes::in_vault(pool, &p.item_id).await? {
-                return Err("That note is in the vault now".to_string());
-            }
             let mut tx = pool
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|e| e.to_string())?;
-            sqlx::query("DELETE FROM item_classifications WHERE item_kind = ? AND item_id = ?")
-                .bind(&p.item_kind)
-                .bind(&p.item_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(prev) = &p.prev_classification {
-                sqlx::query(
-                    "INSERT INTO item_classifications
-                     (item_kind, item_id, genre_id, schema_type, main_entity_type, set_by, confidence,
-                      reason, confirmed_at, needs_look, needs_look_reason, sorted_word_count,
-                      sorted_fingerprint, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(&p.item_kind)
-                .bind(&p.item_id)
-                .bind(&prev.genre_id)
-                .bind(&prev.schema_type)
-                .bind(&prev.main_entity_type)
-                .bind(&prev.set_by)
-                .bind(prev.confidence as f64)
-                .bind(&prev.reason)
-                .bind(&prev.confirmed_at)
-                .bind(i64::from(prev.needs_look))
-                .bind(&prev.needs_look_reason)
-                .bind(prev.sorted_word_count)
-                .bind(&prev.sorted_fingerprint)
-                .bind(&prev.updated_at)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Verify the item still exists and is not in the vault.
+            let folder_id: Option<String> = if p.item_kind == "note" {
+                sqlx::query_scalar("SELECT folder_id FROM notes WHERE id = ?")
+                    .bind(&p.item_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                sqlx::query_scalar("SELECT folder_id FROM sources WHERE id = ?")
+                    .bind(&p.item_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?
+            };
+            let Some(fid) = folder_id else {
+                // Item was deleted; never recreate orphan taxonomy rows.
+                tx.commit().await.map_err(|e| e.to_string())?;
+                return Ok(());
+            };
+            if fid == VAULT {
+                return Err("That item is in the vault now".to_string());
             }
-            sqlx::query("DELETE FROM item_subjects WHERE item_kind = ? AND item_id = ?")
-                .bind(&p.item_kind)
-                .bind(&p.item_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+
+            // Preserve a newer user-locked genre classification.
+            let current_cls = sqlx::query_as::<_, (String, String)>(
+                "SELECT set_by, updated_at FROM item_classifications
+                 WHERE item_kind = ? AND item_id = ?",
+            )
+            .bind(&p.item_kind)
+            .bind(&p.item_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            let preserve_user_cls = current_cls
+                .as_ref()
+                .is_some_and(|(by, ts)| by == "user" && ts.as_str() > entry_created_at);
+
+            if !preserve_user_cls {
+                sqlx::query("DELETE FROM item_classifications WHERE item_kind = ? AND item_id = ?")
+                    .bind(&p.item_kind)
+                    .bind(&p.item_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if let Some(prev) = &p.prev_classification {
+                    sqlx::query(
+                        "INSERT INTO item_classifications
+                         (item_kind, item_id, genre_id, schema_type, main_entity_type, set_by, confidence,
+                          reason, confirmed_at, needs_look, needs_look_reason, sorted_word_count,
+                          sorted_fingerprint, updated_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&p.item_kind)
+                    .bind(&p.item_id)
+                    .bind(&prev.genre_id)
+                    .bind(&prev.schema_type)
+                    .bind(&prev.main_entity_type)
+                    .bind(&prev.set_by)
+                    .bind(prev.confidence as f64)
+                    .bind(&prev.reason)
+                    .bind(&prev.confirmed_at)
+                    .bind(i64::from(prev.needs_look))
+                    .bind(&prev.needs_look_reason)
+                    .bind(prev.sorted_word_count)
+                    .bind(&prev.sorted_fingerprint)
+                    .bind(&prev.updated_at)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+
+            // Preserve user-locked subject assignments made after this log entry.
+            let preserved_rows = sqlx::query_as::<_, (String, i64)>(
+                "SELECT subject_id, is_primary FROM item_subjects
+                 WHERE item_kind = ? AND item_id = ? AND set_by = 'user' AND assigned_at > ?",
+            )
+            .bind(&p.item_kind)
+            .bind(&p.item_id)
+            .bind(entry_created_at)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            let preserved_has_primary = preserved_rows.iter().any(|(_, pri)| *pri != 0);
+            let preserved_ids: HashSet<String> =
+                preserved_rows.into_iter().map(|(sid, _)| sid).collect();
+
+            sqlx::query(
+                "DELETE FROM item_subjects
+                 WHERE item_kind = ? AND item_id = ?
+                   AND NOT (set_by = 'user' AND assigned_at > ?)",
+            )
+            .bind(&p.item_kind)
+            .bind(&p.item_id)
+            .bind(entry_created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             for s in &p.prev_subjects {
+                if preserved_ids.contains(&s.subject_id) {
+                    continue;
+                }
                 // Only re-insert if the subject still exists.
                 let exists: Option<String> =
                     sqlx::query_scalar("SELECT id FROM subjects WHERE id = ?")
@@ -356,15 +433,17 @@ async fn apply_undo_payload(pool: &SqlitePool, payload: &UndoPayload) -> Result<
                         .await
                         .map_err(|e| e.to_string())?;
                 if exists.is_some() {
+                    let is_pri = s.is_primary && !preserved_has_primary;
                     sqlx::query(
                         "INSERT INTO item_subjects
                          (item_kind, item_id, subject_id, is_primary, set_by, confidence, reason, confirmed_at, assigned_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT DO NOTHING",
                     )
                     .bind(&p.item_kind)
                     .bind(&p.item_id)
                     .bind(&s.subject_id)
-                    .bind(i64::from(s.is_primary))
+                    .bind(i64::from(is_pri))
                     .bind(&s.set_by)
                     .bind(s.confidence as f64)
                     .bind(&s.reason)
@@ -548,6 +627,22 @@ async fn apply_undo_payload(pool: &SqlitePool, payload: &UndoPayload) -> Result<
                     .map_err(|e| e.to_string())?;
             }
             for mem in restored_memberships {
+                let folder_id: Option<String> = if mem.item_kind == "note" {
+                    sqlx::query_scalar("SELECT folder_id FROM notes WHERE id = ?")
+                        .bind(&mem.item_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?
+                } else {
+                    sqlx::query_scalar("SELECT folder_id FROM sources WHERE id = ?")
+                        .bind(&mem.item_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
+                if folder_id.is_none() || folder_id.as_deref() == Some(VAULT) {
+                    continue;
+                }
                 sqlx::query(
                     "INSERT INTO item_subjects
                      (item_kind, item_id, subject_id, is_primary, set_by, confidence, reason, confirmed_at, assigned_at)
@@ -567,9 +662,27 @@ async fn apply_undo_payload(pool: &SqlitePool, payload: &UndoPayload) -> Result<
                 .await
                 .map_err(|e| e.to_string())?;
             }
+            // Record a split rejection so upkeep does not re-split this subject.
+            sqlx::query(
+                "INSERT INTO rejected_merges (subject_a, subject_b, at) VALUES (?, ?, ?)
+                 ON CONFLICT DO UPDATE SET at = excluded.at",
+            )
+            .bind(parent_subject_id)
+            .bind(crate::sorting::upkeep::SPLIT_REJECT_SENTINEL)
+            .bind(now())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
         }
         UndoPayload::FolderOp(op) => {
+            if let Some(ref rule_id) = op.created_rule_id {
+                sqlx::query("DELETE FROM folder_rules WHERE id = ?")
+                    .bind(rule_id)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             for (fid, old_name) in op.renames.iter().rev() {
                 let _ = super::folders::rename(pool, fid, old_name).await;
             }
@@ -784,5 +897,152 @@ mod tests {
         let entries = list(&pool, 10).await.unwrap();
         assert!(entries[0].is_undoable);
         assert!(!entries[1].is_undoable);
+    }
+
+    #[tokio::test]
+    async fn item_sort_undo_skips_deleted_note_and_preserves_newer_user_lock() {
+        let pool = test_pool().await;
+        let n_del = notes::create_note(&pool, Some(GENERAL), "Gone")
+            .await
+            .unwrap();
+        let del_entry = record(
+            &pool,
+            None,
+            "auto_sort",
+            Some("note"),
+            Some(&n_del.id),
+            "Sorted",
+            &UndoPayload::ItemSort(ItemUndoPayload {
+                item_kind: "note".into(),
+                item_id: n_del.id.clone(),
+                prev_classification: Some(ClassificationSnapshot {
+                    genre_id: "note".into(),
+                    schema_type: "NoteDigitalDocument".into(),
+                    main_entity_type: None,
+                    set_by: "model:test".into(),
+                    confidence: 0.8,
+                    reason: "old".into(),
+                    confirmed_at: None,
+                    needs_look: false,
+                    needs_look_reason: None,
+                    sorted_word_count: 60,
+                    sorted_fingerprint: "fp".into(),
+                    updated_at: now(),
+                }),
+                prev_subjects: vec![],
+                created_subject_ids: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+        notes::delete(&pool, &n_del.id).await.unwrap();
+        undo_entry(&pool, &del_entry).await.unwrap();
+        assert!(crate::db::taxonomy::get_classification(&pool, "note", &n_del.id)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Newer user classification must not be clobbered by undoing an older auto-sort.
+        let n_user = notes::create_note(&pool, Some(GENERAL), "Locked")
+            .await
+            .unwrap();
+        let old_ts = (Utc::now() - Duration::minutes(10)).to_rfc3339();
+        let payload = serde_json::to_string(&UndoPayload::ItemSort(ItemUndoPayload {
+            item_kind: "note".into(),
+            item_id: n_user.id.clone(),
+            prev_classification: None,
+            prev_subjects: vec![],
+            created_subject_ids: vec![],
+        }))
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sorting_log (id, kind, item_kind, item_id, summary, undo_payload, created_at)
+             VALUES ('slog_older', 'auto_sort', 'note', ?, 'Sorted', ?, ?)",
+        )
+        .bind(&n_user.id)
+        .bind(&payload)
+        .bind(&old_ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        crate::db::taxonomy::set_genre(
+            &pool,
+            "note",
+            &n_user.id,
+            "essay-or-article",
+            None,
+            None,
+            "user",
+            1.0,
+            "user set",
+            false,
+            Some(80),
+            Some("fp2"),
+        )
+        .await
+        .unwrap();
+        undo_entry(&pool, "slog_older").await.unwrap();
+        let cls = crate::db::taxonomy::get_classification(&pool, "note", &n_user.id)
+            .await
+            .unwrap()
+            .expect("user classification should be preserved");
+        assert_eq!(cls.genre_id, "essay-or-article");
+        assert_eq!(cls.set_by, "user");
+    }
+
+    #[tokio::test]
+    async fn split_undo_skips_vault_notes_and_records_split_rejection() {
+        let pool = test_pool().await;
+        let parent = subjects::create_or_get(&pool, "Broad", "", "established", "user")
+            .await
+            .unwrap();
+        let child = subjects::create_or_get(&pool, "Broad — Sub", "", "provisional", "model")
+            .await
+            .unwrap();
+        let note = notes::create_note(&pool, Some(GENERAL), "SecretLater")
+            .await
+            .unwrap();
+        notes::move_note(&pool, &note.id, VAULT).await.unwrap();
+
+        let entry = record(
+            &pool,
+            None,
+            "split_subject",
+            None,
+            None,
+            "Split",
+            &UndoPayload::SplitSubject {
+                parent_subject_id: parent.id.clone(),
+                created_subject_ids: vec![child.id.clone()],
+                restored_memberships: vec![subjects::MergeItemSnapshot {
+                    item_kind: "note".into(),
+                    item_id: note.id.clone(),
+                    is_primary: true,
+                    set_by: "model:test".into(),
+                    confidence: 0.8,
+                    reason: "auto".into(),
+                    confirmed_at: None,
+                    assigned_at: now(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        undo_entry(&pool, &entry).await.unwrap();
+        assert!(crate::db::taxonomy::get_item_subjects(&pool, "note", &note.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let rej: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM rejected_merges WHERE subject_a = ? AND subject_b = ?",
+        )
+        .bind(&parent.id)
+        .bind(crate::sorting::upkeep::SPLIT_REJECT_SENTINEL)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rej, 1);
     }
 }

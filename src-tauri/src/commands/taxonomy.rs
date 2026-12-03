@@ -113,14 +113,21 @@ pub async fn set_item_genre(
 ) -> Result<taxonomy::ItemClassification, String> {
     let pool = pool(&app)?;
     let prev = taxonomy::get_classification(&pool, &kind, &id).await?;
-    let wc = if kind == "note" {
+    let (wc, fp) = if kind == "note" {
         let note = notes::get(&pool, &id).await?;
-        Some(
-            (note.title.split_whitespace().count() + note.body_md.split_whitespace().count())
-                as i64,
+        let combined = format!("{} {}", note.title, note.body_md);
+        (
+            crate::sorting::count_words(&combined),
+            crate::sorting::content_fingerprint(&note.title, &note.body_md),
         )
     } else {
-        Some(50) // Imported sources are treated as eligible unless empty.
+        let source = crate::db::sources::get(&pool, &id).await?;
+        let body = crate::db::sources::text(&pool, &id).await?;
+        let combined = format!("{} {body}", source.title);
+        (
+            crate::sorting::count_words(&combined),
+            crate::sorting::content_fingerprint(&source.title, &body),
+        )
     };
     let cls = taxonomy::set_genre(
         &pool,
@@ -133,8 +140,8 @@ pub async fn set_item_genre(
         1.0,
         "Set by you",
         false,
-        wc,
-        None,
+        Some(wc),
+        Some(&fp),
     )
     .await?;
     if prev
@@ -307,8 +314,45 @@ pub struct ReviewBatchItem {
     pub subjects: Vec<taxonomy::ItemSubjectView>,
 }
 
+#[derive(sqlx::FromRow)]
+struct ReviewBatchRow {
+    item_kind: String,
+    item_id: String,
+    genre_id: String,
+    schema_type: String,
+    main_entity_type: Option<String>,
+    set_by: String,
+    confidence: f64,
+    reason: String,
+    confirmed_at: Option<String>,
+    needs_look: i64,
+    needs_look_reason: Option<String>,
+    sorted_word_count: i64,
+    sorted_fingerprint: String,
+    updated_at: String,
+    title: String,
+    folder_id: String,
+    note_snippet: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReviewSubjectRow {
+    item_kind: String,
+    item_id: String,
+    subject_id: String,
+    name: String,
+    description: String,
+    status: String,
+    is_primary: i64,
+    set_by: String,
+    confidence: f64,
+    reason: String,
+    confirmed_at: Option<String>,
+    assigned_at: String,
+}
+
 /// List non-vault items >= 50 words currently flagged `needs_look = 1` for
-/// keyboard-driven batch review.
+/// keyboard-driven batch review (batched SQL with bounded snippet reads).
 #[tauri::command]
 pub async fn list_review_batch(
     app: AppHandle,
@@ -316,8 +360,13 @@ pub async fn list_review_batch(
 ) -> Result<Vec<ReviewBatchItem>, String> {
     let pool = pool(&app)?;
     let cap = limit.unwrap_or(50).clamp(1, 200);
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT ic.item_kind, ic.item_id
+    let rows = sqlx::query_as::<_, ReviewBatchRow>(
+        "SELECT ic.item_kind, ic.item_id, ic.genre_id, ic.schema_type, ic.main_entity_type,
+                ic.set_by, ic.confidence, ic.reason, ic.confirmed_at, ic.needs_look,
+                ic.needs_look_reason, ic.sorted_word_count, ic.sorted_fingerprint, ic.updated_at,
+                COALESCE(n.title, s.title, '') AS title,
+                COALESCE(n.folder_id, s.folder_id, '') AS folder_id,
+                COALESCE(substr(n.body_md, 1, 800), '') AS note_snippet
          FROM item_classifications ic
          LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
          LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
@@ -335,34 +384,104 @@ pub async fn list_review_batch(
     .await
     .map_err(|e| e.to_string())?;
 
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let folders: std::collections::HashMap<String, String> = crate::db::folders::list(&pool)
         .await?
         .into_iter()
         .map(|f| (f.id, f.name))
         .collect();
 
+    // Bulk-load subjects for all items in the review batch.
+    let subj_rows = sqlx::query_as::<_, ReviewSubjectRow>(
+        "SELECT isub.item_kind, isub.item_id, isub.subject_id, s.name, s.description, s.status,
+                isub.is_primary, isub.set_by, isub.confidence, isub.reason,
+                isub.confirmed_at, isub.assigned_at
+         FROM item_subjects isub
+         JOIN subjects s ON s.id = isub.subject_id
+         JOIN item_classifications ic
+           ON ic.item_kind = isub.item_kind AND ic.item_id = isub.item_id
+         WHERE ic.needs_look = 1 AND ic.sorted_word_count >= 50
+         ORDER BY isub.is_primary DESC, isub.assigned_at ASC, s.name COLLATE NOCASE",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut subjs_by_item: std::collections::HashMap<
+        (String, String),
+        Vec<taxonomy::ItemSubjectView>,
+    > = std::collections::HashMap::new();
+    for r in subj_rows {
+        subjs_by_item
+            .entry((r.item_kind, r.item_id))
+            .or_default()
+            .push(taxonomy::ItemSubjectView {
+                subject_id: r.subject_id,
+                name: r.name,
+                description: r.description,
+                status: r.status,
+                is_primary: r.is_primary != 0,
+                set_by: r.set_by,
+                confidence: r.confidence as f32,
+                reason: r.reason,
+                confirmed_at: r.confirmed_at,
+                assigned_at: r.assigned_at,
+            });
+    }
+
+    // Bulk-load bounded first-chunk snippets for any sources in the batch.
+    let mut source_snippets: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if rows.iter().any(|r| r.item_kind == "source") {
+        let src_rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT c.source_id, substr(c.text, 1, 800)
+             FROM chunks c
+             JOIN item_classifications ic
+               ON ic.item_kind = 'source' AND ic.item_id = c.source_id
+             WHERE ic.needs_look = 1 AND ic.sorted_word_count >= 50
+             ORDER BY c.source_id, c.ordinal ASC",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        for (sid, txt) in src_rows {
+            source_snippets.entry(sid).or_insert(txt);
+        }
+    }
+
     let mut out = Vec::with_capacity(rows.len());
-    for (kind, id) in rows {
-        let Some(cls) = taxonomy::get_classification(&pool, &kind, &id).await? else {
-            continue;
+    for r in rows {
+        let def = bacon_taxonomy::find_genre(&r.genre_id);
+        let cls = taxonomy::ItemClassification {
+            item_kind: r.item_kind.clone(),
+            item_id: r.item_id.clone(),
+            genre_id: r.genre_id.clone(),
+            genre_name: def
+                .map(|g| g.name.to_string())
+                .unwrap_or_else(|| r.genre_id.clone()),
+            schema_type: r.schema_type,
+            main_entity_type: r.main_entity_type,
+            set_by: r.set_by,
+            confidence: r.confidence as f32,
+            reason: r.reason,
+            confirmed_at: r.confirmed_at,
+            needs_look: r.needs_look != 0,
+            needs_look_reason: r.needs_look_reason,
+            sorted_word_count: r.sorted_word_count,
+            sorted_fingerprint: r.sorted_fingerprint,
+            updated_at: r.updated_at,
         };
-        let subjs = taxonomy::get_item_subjects(&pool, &kind, &id).await?;
-        let (title, raw_text, folder_id) = match kind.as_str() {
-            "note" => {
-                let n = notes::get(&pool, &id).await?;
-                (n.title, n.body_md, n.folder_id)
-            }
-            "source" => {
-                let s = crate::db::sources::get(&pool, &id).await?;
-                let txt = crate::db::sources::text(&pool, &id).await.unwrap_or_default();
-                (s.title, txt, s.folder_id)
-            }
-            _ => continue,
+        let raw_text = if r.item_kind == "source" {
+            source_snippets.remove(&r.item_id).unwrap_or_default()
+        } else {
+            r.note_snippet
         };
         let folder_name = folders
-            .get(&folder_id)
+            .get(&r.folder_id)
             .cloned()
-            .unwrap_or_else(|| folder_id.clone());
+            .unwrap_or_else(|| r.folder_id.clone());
         let snippet: String = raw_text
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -370,15 +489,18 @@ pub async fn list_review_batch(
             .chars()
             .take(260)
             .collect();
+        let subjects = subjs_by_item
+            .remove(&(r.item_kind.clone(), r.item_id.clone()))
+            .unwrap_or_default();
         out.push(ReviewBatchItem {
-            item_kind: kind,
-            item_id: id,
-            title,
+            item_kind: r.item_kind,
+            item_id: r.item_id,
+            title: r.title,
             snippet,
-            folder_id,
+            folder_id: r.folder_id,
             folder_name,
             classification: cls,
-            subjects: subjs,
+            subjects,
         });
     }
     Ok(out)

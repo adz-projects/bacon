@@ -78,17 +78,23 @@ fn normalize_outcome(raw: RawGenreReply, set_by: &str) -> GenreOutcome {
         .genre_id
         .as_deref()
         .unwrap_or(bacon_taxonomy::FALLBACK_GENRE_ID);
+    let was_valid_genre = bacon_taxonomy::find_genre(raw_genre).is_some();
     let (genre, schema_type, main_entity_type) = bacon_taxonomy::normalize_classification(
         raw_genre,
         raw.schema_type.as_deref(),
         raw.main_entity_type.as_deref(),
     );
-    let conf = raw
+    let raw_conf = raw
         .confidence
         .filter(|c| c.is_finite())
         .map(|c| c.clamp(0.0, 1.0))
         .unwrap_or(0.5);
-    let unsure = conf < GENRE_CONFIDENCE_THRESHOLD;
+    let conf = if was_valid_genre {
+        raw_conf
+    } else {
+        raw_conf.min(0.45)
+    };
+    let unsure = !was_valid_genre || conf < GENRE_CONFIDENCE_THRESHOLD;
     let reason = raw
         .reason
         .map(|r| r.trim().to_string())
@@ -137,14 +143,19 @@ pub async fn classify_genre(
         .clone();
     let request = build_genre_prompt(item);
 
-    // 1. Try the dedicated JSON-schema specialist first.
-    if specialists::ensure_genre_classifier(client, organize_model.as_ref())
+    // 1. Try the dedicated JSON-schema specialist first (upsert cached per model).
+    if specialists::ensure_genre_classifier_cached(client, organize_model.as_ref())
         .await
         .is_ok()
     {
-        if let Ok(val) = specialists::run_genre_classifier(client, session_id, &request).await {
-            if let Some(parsed) = parse_genre_reply(&val) {
-                return Ok(normalize_outcome(parsed, &format!("model:{model_label}")));
+        match specialists::run_genre_classifier(client, session_id, &request).await {
+            Ok(val) => {
+                if let Some(parsed) = parse_genre_reply(&val) {
+                    return Ok(normalize_outcome(parsed, &format!("model:{model_label}")));
+                }
+            }
+            Err(_) => {
+                specialists::invalidate_genre_classifier_cache();
             }
         }
     }
@@ -206,7 +217,8 @@ mod tests {
         let out = normalize_outcome(raw, "model:test");
         assert_eq!(out.genre_id, bacon_taxonomy::FALLBACK_GENRE_ID);
         assert_eq!(out.schema_type, "NoteDigitalDocument");
-        assert!(!out.unsure);
+        assert!(out.unsure);
+        assert!(out.confidence <= 0.45);
     }
 
     #[test]

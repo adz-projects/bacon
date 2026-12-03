@@ -212,7 +212,7 @@ pub async fn evaluate_folder_rules(
 
         match item_kind {
             "note" => {
-                notes::move_note(pool, item_id, &rule.folder_id).await?;
+                notes::move_note_with_placer(pool, item_id, &rule.folder_id, "rule").await?;
             }
             "source" => {
                 sources::move_to_folder(pool, item_id, &rule.folder_id).await?;
@@ -230,6 +230,7 @@ pub async fn evaluate_folder_rules(
                 to_folder_id: rule.folder_id.clone(),
             }],
             renames: Vec::new(),
+            created_rule_id: None,
         });
         let summary = format!(
             "Moved “{}” into “{}” (rule: {})",

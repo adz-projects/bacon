@@ -305,6 +305,11 @@ pub async fn set_genre(
         .unwrap_or_default();
     let confirmed_at = if set_by == "user" {
         Some(stamp.clone())
+    } else if existing
+        .as_ref()
+        .is_some_and(|e| e.genre_id == genre.id)
+    {
+        existing.as_ref().and_then(|e| e.confirmed_at.clone())
     } else {
         None
     };
@@ -592,9 +597,13 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
         "SELECT COUNT(*)
          FROM item_classifications ic
          LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
+         LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
          WHERE ic.needs_look = 1
-           AND (ic.item_kind <> 'note' OR (n.id IS NOT NULL AND n.folder_id <> ?))",
+           AND ic.sorted_word_count >= 50
+           AND ((ic.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+             OR (ic.item_kind = 'source' AND s.id IS NOT NULL AND s.folder_id <> ?))",
     )
+    .bind(VAULT)
     .bind(VAULT)
     .fetch_one(pool)
     .await
@@ -666,17 +675,25 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
         }
     }
 
+    let mut by_genre: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+    let mut by_subject: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+    for ((gid, sid), count) in genre_subj_counts {
+        by_genre.entry(gid.clone()).or_default().push((sid.clone(), count));
+        by_subject.entry(sid).or_default().push((gid, count));
+    }
+
     let mut genres: Vec<SidebarGenre> = genre_counts
         .into_iter()
         .filter(|(_, c)| *c > 0)
         .map(|(gid, count)| {
             let def = bacon_taxonomy::find_genre(&gid);
-            let mut child_subjects: Vec<SidebarChildCount> = genre_subj_counts
-                .iter()
-                .filter(|((g, _), _)| g == &gid)
-                .filter_map(|((_, sid), &c)| {
-                    subj_by_id.get(sid).map(|s| SidebarChildCount {
-                        id: sid.clone(),
+            let mut child_subjects: Vec<SidebarChildCount> = by_genre
+                .remove(&gid)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(sid, c)| {
+                    subj_by_id.get(&sid).map(|s| SidebarChildCount {
+                        id: sid,
                         name: s.name.clone(),
                         count: c,
                     })
@@ -703,12 +720,13 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
                 .get(&s.id)
                 .cloned()
                 .unwrap_or_else(|| s.updated_at.clone());
-            let mut child_genres: Vec<SidebarChildCount> = genre_subj_counts
-                .iter()
-                .filter(|((_, sid), _)| sid == &s.id)
-                .map(|((gid, _), &c)| SidebarChildCount {
-                    id: gid.clone(),
-                    name: genre_name(gid),
+            let mut child_genres: Vec<SidebarChildCount> = by_subject
+                .remove(&s.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(gid, c)| SidebarChildCount {
+                    name: genre_name(&gid),
+                    id: gid,
                     count: c,
                 })
                 .collect();
@@ -758,36 +776,91 @@ pub async fn list_filtered_items(
         sources::list(pool, filter.folder_id.as_deref()).await?
     };
 
-    // Load classifications & subjects in bulk for non-vault items.
-    let class_rows = sqlx::query_as::<_, (String, String, String, String, i64)>(
-        "SELECT item_kind, item_id, genre_id, schema_type, needs_look FROM item_classifications",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    // Load classifications & subjects scoped to the active folder (skipping
+    // entirely for Vault or when there are no candidate items).
     let mut cls_map: HashMap<(String, String), (String, String, bool)> = HashMap::new();
-    for (k, id, gid, st, nl) in class_rows {
-        cls_map.insert((k, id), (gid, st, nl != 0));
-    }
-
-    let subj_rows = sqlx::query_as::<_, (String, String, String, String, i64)>(
-        "SELECT isub.item_kind, isub.item_id, isub.subject_id, s.name, isub.is_primary
-         FROM item_subjects isub
-         JOIN subjects s ON s.id = isub.subject_id
-         ORDER BY isub.is_primary DESC, isub.assigned_at ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
     let mut item_subj_ids: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut item_primary_subj: HashMap<(String, String), String> = HashMap::new();
-    for (k, id, sid, sname, is_pri) in subj_rows {
-        item_subj_ids
-            .entry((k.clone(), id.clone()))
-            .or_default()
-            .insert(sid);
-        if is_pri != 0 || !item_primary_subj.contains_key(&(k.clone(), id.clone())) {
-            item_primary_subj.insert((k, id), sname);
+
+    if filter.folder_id.as_deref() != Some(VAULT)
+        && (!base_notes.is_empty() || !base_sources.is_empty())
+    {
+        let class_rows: Vec<(String, String, String, String, i64)> =
+            if let Some(fid) = filter.folder_id.as_deref() {
+                sqlx::query_as(
+                    "SELECT ic.item_kind, ic.item_id, ic.genre_id, ic.schema_type, ic.needs_look
+                     FROM item_classifications ic
+                     LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
+                     LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
+                     WHERE (ic.item_kind = 'note' AND n.folder_id = ?)
+                        OR (ic.item_kind = 'source' AND s.folder_id = ?)",
+                )
+                .bind(fid)
+                .bind(fid)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            } else {
+                sqlx::query_as(
+                    "SELECT ic.item_kind, ic.item_id, ic.genre_id, ic.schema_type, ic.needs_look
+                     FROM item_classifications ic
+                     LEFT JOIN notes n ON ic.item_kind = 'note' AND n.id = ic.item_id
+                     LEFT JOIN sources s ON ic.item_kind = 'source' AND s.id = ic.item_id
+                     WHERE (ic.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+                        OR (ic.item_kind = 'source' AND s.id IS NOT NULL AND s.folder_id <> ?)",
+                )
+                .bind(VAULT)
+                .bind(VAULT)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            };
+        for (k, id, gid, st, nl) in class_rows {
+            cls_map.insert((k, id), (gid, st, nl != 0));
+        }
+
+        let subj_rows: Vec<(String, String, String, String, i64)> =
+            if let Some(fid) = filter.folder_id.as_deref() {
+                sqlx::query_as(
+                    "SELECT isub.item_kind, isub.item_id, isub.subject_id, s.name, isub.is_primary
+                     FROM item_subjects isub
+                     JOIN subjects s ON s.id = isub.subject_id
+                     LEFT JOIN notes n ON isub.item_kind = 'note' AND n.id = isub.item_id
+                     LEFT JOIN sources src ON isub.item_kind = 'source' AND src.id = isub.item_id
+                     WHERE (isub.item_kind = 'note' AND n.folder_id = ?)
+                        OR (isub.item_kind = 'source' AND src.folder_id = ?)
+                     ORDER BY isub.is_primary DESC, isub.assigned_at ASC",
+                )
+                .bind(fid)
+                .bind(fid)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            } else {
+                sqlx::query_as(
+                    "SELECT isub.item_kind, isub.item_id, isub.subject_id, s.name, isub.is_primary
+                     FROM item_subjects isub
+                     JOIN subjects s ON s.id = isub.subject_id
+                     LEFT JOIN notes n ON isub.item_kind = 'note' AND n.id = isub.item_id
+                     LEFT JOIN sources src ON isub.item_kind = 'source' AND src.id = isub.item_id
+                     WHERE (isub.item_kind = 'note' AND n.id IS NOT NULL AND n.folder_id <> ?)
+                        OR (isub.item_kind = 'source' AND src.id IS NOT NULL AND src.folder_id <> ?)
+                     ORDER BY isub.is_primary DESC, isub.assigned_at ASC",
+                )
+                .bind(VAULT)
+                .bind(VAULT)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            };
+        for (k, id, sid, sname, is_pri) in subj_rows {
+            item_subj_ids
+                .entry((k.clone(), id.clone()))
+                .or_default()
+                .insert(sid);
+            if is_pri != 0 {
+                item_primary_subj.insert((k, id), sname);
+            }
         }
     }
 

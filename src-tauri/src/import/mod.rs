@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 /// The converter version stamped on each source. When it changes, sources
 /// whose original Bacon kept are converted again at startup.
-pub const EXTRACTOR: &str = "bacon-2";
+pub const EXTRACTOR: &str = "bacon-3";
 
 /// Structured metadata hints persisted in `sources.imported_meta_json` for
 /// deterministic genre mapping and display without re-reading raw files.
@@ -378,6 +378,7 @@ pub fn extract_file(path: &Path) -> Result<ImportedText, String> {
 }
 
 /// A web page's title and markdown. `base` resolves its relative links.
+#[cfg(test)]
 pub fn extract_web(bytes: &[u8], content_type: &str, base: &reqwest::Url) -> (String, String) {
     let (title, md, _) = extract_web_with_meta(bytes, content_type, base);
     (title, md)

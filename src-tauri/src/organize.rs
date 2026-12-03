@@ -540,7 +540,9 @@ pub async fn preview_folder_gather(
 }
 
 /// Apply user-confirmed folder gather moves as one undoable `sorting_log` entry
-/// and optionally create an opt-in `folder_rules` automation rule.
+/// and optionally create an opt-in `folder_rules` automation rule — all inside
+/// a single `BEGIN IMMEDIATE` transaction so a mid-loop error never leaves
+/// un-undoable moves or orphan folders.
 #[tauri::command]
 pub async fn apply_folder_gather(
     app: AppHandle,
@@ -549,64 +551,150 @@ pub async fn apply_folder_gather(
     items: Vec<GatherTargetItem>,
     create_rule_filter: Option<crate::db::taxonomy::ItemFilter>,
 ) -> Result<FolderGatherApplied, String> {
-    if target_folder_id.as_deref() == Some(VAULT) || target_folder_name.trim().eq_ignore_ascii_case(VAULT) {
+    if target_folder_id.as_deref() == Some(VAULT)
+        || target_folder_name.trim().eq_ignore_ascii_case(VAULT)
+    {
         return Err("Cannot gather into the Vault".to_string());
     }
+    if let Some(ref filter) = create_rule_filter {
+        let has_criteria = filter
+            .genre_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || filter
+                .schema_type
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || !filter.subject_ids.is_empty();
+        if !has_criteria {
+            return Err(
+                "Choose at least one genre, schema type, or subject criterion for the rule"
+                    .to_string(),
+            );
+        }
+    }
+
     let pool = crate::commands::pool(&app)?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+
     let mut created_folder_ids = Vec::new();
-    let folder = match target_folder_id {
-        Some(fid) => folders::list(&pool)
-            .await?
-            .into_iter()
-            .find(|f| f.id == fid)
-            .ok_or_else(|| "That folder does not exist".to_string())?,
+    let (folder_id, folder_name) = match target_folder_id {
+        Some(fid) => {
+            let name: Option<String> =
+                sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
+                    .bind(&fid)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let name = name.ok_or_else(|| "That folder does not exist".to_string())?;
+            (fid, name)
+        }
         None => {
-            let f = folders::create_folder(&pool, target_folder_name.trim(), None).await?;
-            created_folder_ids.push(f.id.clone());
-            f
+            let clean = target_folder_name.trim();
+            if clean.is_empty() {
+                return Err("A folder needs a name".to_string());
+            }
+            let fid = crate::db::new_id("folder");
+            sqlx::query("INSERT INTO folders (id, parent_id, name, is_system) VALUES (?, NULL, ?, 0)")
+                .bind(&fid)
+                .bind(clean)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            created_folder_ids.push(fid.clone());
+            (fid, clean.to_string())
         }
     };
 
+    let stamp = crate::db::now();
     let mut moves = Vec::new();
     for item in items {
         match item.item_kind.as_str() {
             "note" => {
-                if notes::in_vault(&pool, &item.item_id).await? {
+                let row = sqlx::query_as::<_, (String, String)>(
+                    "SELECT folder_id, placed_by FROM notes WHERE id = ?",
+                )
+                .bind(&item.item_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+                let Some((from_folder, from_placed_by)) = row else {
+                    continue;
+                };
+                if from_folder == VAULT || from_folder == folder_id {
                     continue;
                 }
-                let n = notes::get(&pool, &item.item_id).await?;
-                if n.folder_id == folder.id {
-                    continue;
-                }
-                notes::move_note(&pool, &item.item_id, &folder.id).await?;
+                sqlx::query(
+                    "UPDATE notes SET folder_id = ?, placed_by = 'organize', updated_at = ? WHERE id = ?",
+                )
+                .bind(&folder_id)
+                .bind(&stamp)
+                .bind(&item.item_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
                 moves.push(crate::db::sorting_log::FolderMoveSnapshot {
                     item_kind: "note".to_string(),
                     item_id: item.item_id,
-                    from_folder_id: n.folder_id,
-                    from_placed_by: Some(n.placed_by),
-                    to_folder_id: folder.id.clone(),
+                    from_folder_id: from_folder,
+                    from_placed_by: Some(from_placed_by),
+                    to_folder_id: folder_id.clone(),
                 });
             }
             "source" => {
-                if sources::in_vault(&pool, &item.item_id).await? {
+                let from_folder: Option<String> =
+                    sqlx::query_scalar("SELECT folder_id FROM sources WHERE id = ?")
+                        .bind(&item.item_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                let Some(from_folder) = from_folder else {
+                    continue;
+                };
+                if from_folder == VAULT || from_folder == folder_id {
                     continue;
                 }
-                let s = sources::get(&pool, &item.item_id).await?;
-                if s.folder_id == folder.id {
-                    continue;
-                }
-                sources::move_to_folder(&pool, &item.item_id, &folder.id).await?;
+                sqlx::query("UPDATE sources SET folder_id = ? WHERE id = ?")
+                    .bind(&folder_id)
+                    .bind(&item.item_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 moves.push(crate::db::sorting_log::FolderMoveSnapshot {
                     item_kind: "source".to_string(),
                     item_id: item.item_id,
-                    from_folder_id: s.folder_id,
+                    from_folder_id: from_folder,
                     from_placed_by: None,
-                    to_folder_id: folder.id.clone(),
+                    to_folder_id: folder_id.clone(),
                 });
             }
             _ => {}
         }
     }
+
+    let rule_id = if let Some(filter) = create_rule_filter {
+        let rid = crate::db::new_id("frule");
+        let rule_name = format!("Keep “{folder_name}” updated");
+        let filter_json = serde_json::to_string(&filter).map_err(|e| e.to_string())?;
+        sqlx::query(
+            "INSERT INTO folder_rules (id, name, folder_id, filter_json, enabled, created_at)
+             VALUES (?, ?, ?, ?, 1, ?)",
+        )
+        .bind(&rid)
+        .bind(&rule_name)
+        .bind(&folder_id)
+        .bind(&filter_json)
+        .bind(&stamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        Some(rid)
+    } else {
+        None
+    };
 
     let moved_count = moves.len();
     let payload = crate::db::sorting_log::UndoPayload::FolderOp(
@@ -614,39 +702,32 @@ pub async fn apply_folder_gather(
             created_folder_ids,
             moves,
             renames: Vec::new(),
+            created_rule_id: rule_id.clone(),
         },
     );
-    let summary = format!("Gathered {moved_count} items into “{}”", folder.name);
-    let log_entry_id = crate::db::sorting_log::record(
-        &pool,
-        None,
-        "folder_gather",
-        None,
-        None,
-        &summary,
-        &payload,
+    let summary = format!("Gathered {moved_count} items into “{folder_name}”");
+    let log_entry_id = crate::db::new_id("slog");
+    let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO sorting_log
+         (id, batch_id, kind, item_kind, item_id, summary, undo_payload, created_at, undone_at)
+         VALUES (?, NULL, 'folder_gather', NULL, NULL, ?, ?, ?, NULL)",
     )
-    .await?;
+    .bind(&log_entry_id)
+    .bind(&summary)
+    .bind(&payload_json)
+    .bind(&stamp)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let rule_id = if let Some(filter) = create_rule_filter {
-        crate::folder_rules::create_rule(
-            &pool,
-            &format!("Keep “{}” updated", folder.name),
-            &folder.id,
-            &filter,
-        )
-        .await
-        .ok()
-        .map(|r| r.id)
-    } else {
-        None
-    };
+    tx.commit().await.map_err(|e| e.to_string())?;
 
     let _ = app.emit("db://changed", ());
     Ok(FolderGatherApplied {
         log_entry_id,
-        folder_id: folder.id,
-        folder_name: folder.name,
+        folder_id,
+        folder_name,
         moved_count,
         rule_id,
     })

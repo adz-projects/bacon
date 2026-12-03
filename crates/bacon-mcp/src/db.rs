@@ -194,6 +194,55 @@ pub async fn enrich_and_filter_hits(
         return Ok(Vec::new());
     }
 
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Batch-load classifications and subjects for all unique items in `hits`.
+    let mut item_ids: Vec<String> = hits
+        .iter()
+        .filter_map(|h| h.note_id.as_ref().or(h.source_id.as_ref()).cloned())
+        .collect();
+    item_ids.sort();
+    item_ids.dedup();
+
+    let mut cls_map: std::collections::HashMap<(String, String), (String, String, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut subj_map: std::collections::HashMap<(String, String), Vec<(String, String)>> =
+        std::collections::HashMap::new();
+
+    if !item_ids.is_empty() {
+        let placeholders = vec!["?"; item_ids.len()].join(", ");
+        let cls_sql = format!(
+            "SELECT item_kind, item_id, genre_id, schema_type, main_entity_type
+             FROM item_classifications
+             WHERE item_id IN ({placeholders})"
+        );
+        let mut q =
+            sqlx::query_as::<_, (String, String, String, String, Option<String>)>(&cls_sql);
+        for id in &item_ids {
+            q = q.bind(id);
+        }
+        for (k, id, gid, st, me) in q.fetch_all(pool).await.map_err(|e| e.to_string())? {
+            cls_map.insert((k, id), (gid, st, me));
+        }
+
+        let subj_sql = format!(
+            "SELECT isub.item_kind, isub.item_id, s.id, s.name
+             FROM item_subjects isub
+             JOIN subjects s ON s.id = isub.subject_id
+             WHERE isub.item_id IN ({placeholders})
+             ORDER BY isub.is_primary DESC, isub.assigned_at ASC, s.name COLLATE NOCASE"
+        );
+        let mut sq = sqlx::query_as::<_, (String, String, String, String)>(&subj_sql);
+        for id in &item_ids {
+            sq = sq.bind(id);
+        }
+        for (k, id, sid, sname) in sq.fetch_all(pool).await.map_err(|e| e.to_string())? {
+            subj_map.entry((k, id)).or_default().push((sid, sname));
+        }
+    }
+
     let mut out = Vec::with_capacity(hits.len().min(limit));
     for mut hit in hits {
         let (kind, id) = match (&hit.note_id, &hit.source_id) {
@@ -201,11 +250,12 @@ pub async fn enrich_and_filter_hits(
             (_, Some(sid)) => ("source", sid.as_str()),
             _ => continue,
         };
-        let cls = item_classification(pool, kind, id).await?;
-        let subjs = item_subjects(pool, kind, id).await?;
+        let key = (kind.to_string(), id.to_string());
+        let cls = cls_map.get(&key);
+        let subjs = subj_map.get(&key);
 
         if let Some(g) = want_genre {
-            let matches_genre = cls.as_ref().is_some_and(|(gid, _, _)| {
+            let matches_genre = cls.is_some_and(|(gid, _, _)| {
                 gid.eq_ignore_ascii_case(g) || genre_label(gid).eq_ignore_ascii_case(g)
             });
             if !matches_genre {
@@ -213,7 +263,7 @@ pub async fn enrich_and_filter_hits(
             }
         }
         if let Some(ref desc) = schema_descendants {
-            let matches_schema = cls.as_ref().is_some_and(|(_, st, me)| {
+            let matches_schema = cls.is_some_and(|(_, st, me)| {
                 desc.iter().any(|t| {
                     t.eq_ignore_ascii_case(st)
                         || me.as_deref().is_some_and(|m| t.eq_ignore_ascii_case(m))
@@ -224,16 +274,18 @@ pub async fn enrich_and_filter_hits(
             }
         }
         if let Some(ref target_sid) = resolved_subject_id {
-            if !subjs.iter().any(|(sid, _)| sid == target_sid) {
+            if !subjs.is_some_and(|v| v.iter().any(|(sid, _)| sid == target_sid)) {
                 continue;
             }
         }
 
         if let Some((gid, st, _)) = cls {
-            hit.genre = Some(genre_label(&gid));
-            hit.schema_type = Some(st);
+            hit.genre = Some(genre_label(gid));
+            hit.schema_type = Some(st.clone());
         }
-        hit.subjects = subjs.into_iter().map(|(_, name)| name).collect();
+        hit.subjects = subjs
+            .map(|v| v.iter().map(|(_, name)| name.clone()).collect())
+            .unwrap_or_default();
         out.push(hit);
         if out.len() >= limit {
             break;

@@ -132,21 +132,28 @@ async fn record_imported_meta(
         return;
     };
     if let Some(mapped) = import::map_imported_meta(&meta) {
-        let _ = crate::db::taxonomy::set_genre(
-            pool,
-            "source",
-            source_id,
-            mapped.genre_id,
-            Some(mapped.schema_type),
-            mapped.main_entity_type,
-            "import",
-            0.95,
-            "Matched imported document metadata.",
-            false,
-            None,
-            None,
-        )
-        .await;
+        let already_user = crate::db::taxonomy::get_classification(pool, "source", source_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|c| c.set_by == "user");
+        if !already_user {
+            let _ = crate::db::taxonomy::set_genre(
+                pool,
+                "source",
+                source_id,
+                mapped.genre_id,
+                Some(mapped.schema_type),
+                mapped.main_entity_type,
+                "import",
+                0.95,
+                "Matched imported document metadata.",
+                false,
+                None,
+                None,
+            )
+            .await;
+        }
     }
 }
 
@@ -685,16 +692,18 @@ async fn reextract_one(pool: &sqlx::SqlitePool, source: &sources::Source) -> Res
         return Ok(false);
     };
     let mut labels: Vec<(i64, String)> = Vec::new();
+    let imported_meta_json: Option<String>;
     let pages = match source.kind.as_str() {
         // Pasted text has no file; a web page is read as HTML at its address.
         "web" => {
             let base = reqwest::Url::parse(&source.origin).map_err(|e| e.to_string())?;
-            let (_, text) = tokio::task::spawn_blocking(move || {
+            let (_, text, meta) = tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&original).map_err(|e| e.to_string())?;
-                Ok::<_, String>(import::extract_web(&bytes, "", &base))
+                Ok::<_, String>(import::extract_web_with_meta(&bytes, "", &base))
             })
             .await
             .map_err(|e| e.to_string())??;
+            imported_meta_json = meta;
             vec![(None, text)]
         }
         _ => {
@@ -702,6 +711,7 @@ async fn reextract_one(pool: &sqlx::SqlitePool, source: &sources::Source) -> Res
                 .await
                 .map_err(|e| e.to_string())??;
             labels = extracted.labels;
+            imported_meta_json = extracted.imported_meta;
             extracted.pages
         }
     };
@@ -745,6 +755,7 @@ async fn reextract_one(pool: &sqlx::SqlitePool, source: &sources::Source) -> Res
     };
     chunks::store_source_pages(pool, &source.id, &stored).await?;
     chunks::set_page_labels(pool, &source.id, &labels).await?;
+    record_imported_meta(pool, &source.id, imported_meta_json.as_deref()).await;
     Ok(true)
 }
 

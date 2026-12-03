@@ -128,7 +128,7 @@ impl BaconServer {
     pub async fn bacon_search(&self, Parameters(req): Parameters<SearchRequest>) -> String {
         let limit = req.limit.unwrap_or(10).clamp(1, 50) as usize;
         let has_filters = req.genre.is_some() || req.schema_type.is_some() || req.subject.is_some();
-        let fetch_limit = if has_filters { (limit * 4).min(150) } else { limit };
+        let fetch_limit = if has_filters { (limit * 10).min(500) } else { limit };
         let pool = match db::open().await {
             Ok(p) => p,
             Err(e) => return err(&e),

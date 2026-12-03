@@ -20,6 +20,8 @@ export const GENERAL = 'general';
 /** The vault: notes only, never read by a model, optionally encrypted. */
 export const VAULT = 'vault';
 
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
 export type SidebarMode = 'genre' | 'subject' | 'folders';
 
 export const EMPTY_FILTER: ItemFilter = {
@@ -213,17 +215,23 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   syncFromDb: () => {
-    const s = get();
-    void s.refreshLists();
-    void s.refreshCurrentTags().catch(() => {});
-    void s.refreshCurrentTaxonomy().catch(() => {});
-    if (s.currentNote && !s.dirty) {
-      void ipc.getNote(s.currentNote.id).then((note) => {
-        if (get().currentNote?.id === note.id && !get().dirty) {
-          set({ currentNote: note });
-        }
-      });
+    if (syncDebounceTimer !== null) {
+      clearTimeout(syncDebounceTimer);
     }
+    syncDebounceTimer = setTimeout(() => {
+      syncDebounceTimer = null;
+      const s = get();
+      void s.refreshLists();
+      void s.refreshCurrentTags().catch(() => {});
+      void s.refreshCurrentTaxonomy().catch(() => {});
+      if (s.currentNote && !s.dirty) {
+        void ipc.getNote(s.currentNote.id).then((note) => {
+          if (get().currentNote?.id === note.id && !get().dirty) {
+            set({ currentNote: note });
+          }
+        });
+      }
+    }, 150);
   },
 
   refreshLists: async () => {
@@ -606,11 +614,13 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   createSubject: async (name, description = null) => {
     const created = await ipc.createSubject(name, description);
     await get().refreshLists();
-    return {
-      ...created,
-      aliases: [],
-      item_count: 0,
-    };
+    return (
+      get().subjects.find((s) => s.id === created.id) ?? {
+        ...created,
+        aliases: [],
+        item_count: 0,
+      }
+    );
   },
 
   renameSubject: async (id, name) => {

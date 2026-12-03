@@ -201,9 +201,25 @@ async fn run_sweep(app: &AppHandle) -> Result<Option<Value>, String> {
         if batch.model != model {
             break;
         }
+        if batch.embeddings.len() != ids.len() {
+            tracing::warn!(
+                expected = ids.len(),
+                got = batch.embeddings.len(),
+                "subject embedding batch size mismatch; stopping sweep"
+            );
+            break;
+        }
+        if batch.dims == 0 || batch.embeddings.iter().any(|v| v.len() != batch.dims) {
+            tracing::warn!(
+                dims = batch.dims,
+                "subject embedding dimension mismatch; stopping sweep"
+            );
+            break;
+        }
         for (id, vec) in ids.iter().zip(batch.embeddings.iter()) {
             crate::db::subjects::store_vector(&pool, id, &batch.model, vec).await?;
         }
+        embedded += ids.len();
     }
     Ok(Some(
         json!({ "embedded": embedded, "model": model, "available": true }),

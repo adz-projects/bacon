@@ -283,6 +283,15 @@ pub async fn update(
 /// version history are removed, and it is sealed. Out of the vault it is
 /// opened again; the caller re-indexes it.
 pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<Note, String> {
+    move_note_with_placer(pool, id, folder_id, "user").await
+}
+
+pub async fn move_note_with_placer(
+    pool: &SqlitePool,
+    id: &str,
+    folder_id: &str,
+    placed_by: &str,
+) -> Result<Note, String> {
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
         .bind(folder_id)
         .fetch_optional(pool)
@@ -327,7 +336,6 @@ pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<N
                 "DELETE FROM note_tags WHERE note_id = ?",
                 "DELETE FROM item_classifications WHERE item_kind = 'note' AND item_id = ?",
                 "DELETE FROM item_subjects WHERE item_kind = 'note' AND item_id = ?",
-                "DELETE FROM pending_tasks WHERE target_id = ?",
                 "UPDATE notes SET is_style_sample = 0 WHERE id = ?",
             ];
             if seal_it {
@@ -340,10 +348,17 @@ pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<N
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            sqlx::query("DELETE FROM pending_tasks WHERE target_id IN (?, ?)")
+                .bind(id)
+                .bind(format!("note:{id}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
         }
     }
-    sqlx::query("UPDATE notes SET folder_id = ?, placed_by = 'user', updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE notes SET folder_id = ?, placed_by = ?, updated_at = ? WHERE id = ?")
         .bind(folder_id)
+        .bind(placed_by)
         .bind(now())
         .bind(id)
         .execute(&mut *tx)
@@ -386,6 +401,12 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM item_subjects WHERE item_kind = 'note' AND item_id = ?")
         .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM pending_tasks WHERE target_id IN (?, ?)")
+        .bind(id)
+        .bind(format!("note:{id}"))
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;

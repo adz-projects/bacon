@@ -14,7 +14,9 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::sorting_log::UndoPayload;
 use crate::db::subjects::MergeItemSnapshot;
-use crate::db::{new_id, sorting_log, subjects, taxonomy, vectors, VAULT};
+use crate::db::{new_id, now, sorting_log, subjects, taxonomy, vectors, VAULT};
+
+pub const SPLIT_REJECT_SENTINEL: &str = "__split__";
 
 const NEAR_DUP_COSINE: f32 = 0.90;
 const SPLIT_MIN_ITEMS: i64 = 25;
@@ -36,7 +38,87 @@ fn canonical_pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-pub async fn is_rejected_merge(pool: &SqlitePool, a: &str, b: &str) -> Result<bool, String> {
+async fn load_rejected_set(pool: &SqlitePool) -> Result<HashSet<(String, String)>, String> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT subject_a, subject_b FROM rejected_merges",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().collect())
+}
+
+async fn record_rejected_pair(pool: &SqlitePool, a: &str, b: &str) -> Result<(), String> {
+    let (sa, sb) = canonical_pair(a, b);
+    sqlx::query(
+        "INSERT INTO rejected_merges (subject_a, subject_b, at) VALUES (?, ?, ?)
+         ON CONFLICT(subject_a, subject_b) DO NOTHING",
+    )
+    .bind(sa)
+    .bind(sb)
+    .bind(now())
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn title_case_word(w: &str) -> String {
+    let mut chars = w.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn cluster_label_and_desc(
+    parent_name: &str,
+    own_terms: &[String],
+    other_terms: &[String],
+    fallback_tag: &str,
+) -> (String, String) {
+    let parent_words: HashSet<String> = parent_name
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let other_set: HashSet<&str> = other_terms.iter().map(String::as_str).collect();
+
+    let distinctive: Vec<&str> = own_terms
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !parent_words.contains(*t) && !other_set.contains(*t))
+        .collect();
+    let chosen: Vec<&str> = if !distinctive.is_empty() {
+        distinctive
+    } else {
+        own_terms
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !parent_words.contains(*t))
+            .collect()
+    };
+
+    let label = if chosen.is_empty() {
+        format!("{parent_name} — {fallback_tag}")
+    } else {
+        let head: Vec<String> = chosen.iter().take(2).map(|w| title_case_word(w)).collect();
+        format!("{parent_name} — {}", head.join(" & "))
+    };
+    let desc = if chosen.is_empty() {
+        format!("Distinct {fallback_tag} sub-topic split from {parent_name}.")
+    } else {
+        let kws: Vec<&str> = chosen.into_iter().take(6).collect();
+        format!(
+            "Sub-topic of {parent_name} focusing on {}.",
+            kws.join(", ")
+        )
+    };
+    (label, desc)
+}
+
+#[cfg(test)]
+async fn is_rejected_merge(pool: &SqlitePool, a: &str, b: &str) -> Result<bool, String> {
     let (sa, sb) = canonical_pair(a, b);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM rejected_merges WHERE subject_a = ? AND subject_b = ?",
@@ -135,6 +217,7 @@ async fn auto_merge_duplicates(pool: &SqlitePool, batch_id: &str) -> Result<usiz
     };
 
     let stems: Vec<String> = summaries.iter().map(|s| normalized_stem(&s.name)).collect();
+    let rejected = load_rejected_set(pool).await?;
     let mut absorbed_ids: HashSet<String> = HashSet::new();
     let mut merges = 0usize;
 
@@ -148,7 +231,8 @@ async fn auto_merge_duplicates(pool: &SqlitePool, batch_id: &str) -> Result<usiz
             }
             let a = &summaries[i];
             let b = &summaries[j];
-            if is_rejected_merge(pool, &a.id, &b.id).await? {
+            let (sa, sb) = canonical_pair(&a.id, &b.id);
+            if rejected.contains(&(sa.to_string(), sb.to_string())) {
                 continue;
             }
             let stem_match = !stems[i].is_empty() && stems[i] == stems[j];
@@ -285,6 +369,7 @@ async fn auto_split_broad_subjects(pool: &SqlitePool, batch_id: &str) -> Result<
     }
 
     let summaries = subjects::list_summaries(pool).await?;
+    let rejected = load_rejected_set(pool).await?;
     let mut splits = 0usize;
     for subj in summaries {
         if subj.item_count < SPLIT_MIN_ITEMS
@@ -292,13 +377,29 @@ async fn auto_split_broad_subjects(pool: &SqlitePool, batch_id: &str) -> Result<
         {
             continue;
         }
+        if rejected.contains(&(subj.id.clone(), SPLIT_REJECT_SENTINEL.to_string())) {
+            continue;
+        }
         // Only split non-user memberships so user assignments are never touched.
         let rows = sqlx::query_as::<
             _,
-            (String, String, i64, String, f64, String, Option<String>, String),
+            (
+                String,
+                String,
+                i64,
+                String,
+                f64,
+                String,
+                Option<String>,
+                String,
+                String,
+                String,
+            ),
         >(
             "SELECT isub.item_kind, isub.item_id, isub.is_primary, isub.set_by, isub.confidence,
-                    isub.reason, isub.confirmed_at, isub.assigned_at
+                    isub.reason, isub.confirmed_at, isub.assigned_at,
+                    COALESCE(n.title, s.title, ''),
+                    COALESCE(substr(n.body_md, 1, 400), '')
              FROM item_subjects isub
              LEFT JOIN notes n ON isub.item_kind = 'note' AND n.id = isub.item_id
              LEFT JOIN sources s ON isub.item_kind = 'source' AND s.id = isub.item_id
@@ -313,10 +414,38 @@ async fn auto_split_broad_subjects(pool: &SqlitePool, batch_id: &str) -> Result<
         .await
         .map_err(|e| e.to_string())?;
 
+        // Bulk-fetch the first chunk vector for every candidate item in one query.
+        let vec_rows = sqlx::query_as::<_, (String, String, Vec<u8>)>(
+            "SELECT isub.item_kind, isub.item_id, cv.vector
+             FROM item_subjects isub
+             JOIN chunks c
+               ON (isub.item_kind = 'note' AND c.note_id = isub.item_id)
+               OR (isub.item_kind = 'source' AND c.source_id = isub.item_id)
+             JOIN chunk_vectors cv ON cv.chunk_id = c.id AND cv.model = ?1
+             WHERE isub.subject_id = ?2 AND isub.set_by <> 'user'
+             ORDER BY isub.item_kind, isub.item_id, c.ordinal ASC",
+        )
+        .bind(&model)
+        .bind(&subj.id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let mut first_vecs: HashMap<(String, String), Vec<f32>> = HashMap::new();
+        for (kind, id, blob) in vec_rows {
+            first_vecs
+                .entry((kind, id))
+                .or_insert_with(|| vectors::bytes_to_vec(&blob));
+        }
+
         let mut vec_items: Vec<(String, String, Vec<f32>)> = Vec::new();
+        let mut texts_by_key: HashMap<(String, String), (String, String)> = HashMap::new();
         let mut snapshots_by_key: HashMap<(String, String), MergeItemSnapshot> = HashMap::new();
         for r in rows {
             let key = (r.0.clone(), r.1.clone());
+            let Some(vec) = first_vecs.remove(&key) else {
+                continue;
+            };
             let snap = MergeItemSnapshot {
                 item_kind: r.0.clone(),
                 item_id: r.1.clone(),
@@ -327,47 +456,47 @@ async fn auto_split_broad_subjects(pool: &SqlitePool, batch_id: &str) -> Result<
                 confirmed_at: r.6,
                 assigned_at: r.7,
             };
-            // Fetch first chunk vector for item
-            let blob: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT cv.vector FROM chunk_vectors cv
-                 JOIN chunks c ON c.id = cv.chunk_id
-                 WHERE cv.model = ? AND ((? = 'note' AND c.note_id = ?) OR (? = 'source' AND c.source_id = ?))
-                 ORDER BY c.ordinal LIMIT 1",
-            )
-            .bind(&model)
-            .bind(&r.0)
-            .bind(&r.1)
-            .bind(&r.0)
-            .bind(&r.1)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if let Some(b) = blob {
-                vec_items.push((r.0, r.1, vectors::bytes_to_vec(&b)));
-                snapshots_by_key.insert(key, snap);
-            }
+            texts_by_key.insert(key.clone(), (r.8, r.9));
+            vec_items.push((r.0, r.1, vec));
+            snapshots_by_key.insert(key, snap);
         }
 
         let Some((ga, gb)) = two_means_cluster(&vec_items) else {
             continue;
         };
 
-        let child_a = subjects::create_or_get(
-            pool,
-            &format!("{} — Focus A", subj.name),
-            &subj.description,
-            "provisional",
-            "model",
-        )
-        .await?;
-        let child_b = subjects::create_or_get(
-            pool,
-            &format!("{} — Focus B", subj.name),
-            &subj.description,
-            "provisional",
-            "model",
-        )
-        .await?;
+        let collect_cluster_text = |group: &[usize]| -> (String, String) {
+            let mut titles = String::new();
+            let mut bodies = String::new();
+            for &idx in group {
+                let (k, id, _) = &vec_items[idx];
+                if let Some((t, b)) = texts_by_key.get(&(k.clone(), id.clone())) {
+                    titles.push_str(t);
+                    titles.push(' ');
+                    bodies.push_str(b);
+                    bodies.push(' ');
+                }
+            }
+            (titles, bodies)
+        };
+        let (ta, ba) = collect_cluster_text(&ga);
+        let (tb, bb) = collect_cluster_text(&gb);
+        let terms_a = crate::sorting::drift::top_terms(&ta, &ba, 16);
+        let terms_b = crate::sorting::drift::top_terms(&tb, &bb, 16);
+        let (name_a, desc_a) = cluster_label_and_desc(&subj.name, &terms_a, &terms_b, "Focus A");
+        let (name_b, desc_b) = cluster_label_and_desc(&subj.name, &terms_b, &terms_a, "Focus B");
+        let name_b = if name_b.eq_ignore_ascii_case(&name_a) {
+            format!("{} — Focus B", subj.name)
+        } else {
+            name_b
+        };
+
+        let child_a =
+            subjects::create_or_get(pool, &name_a, &desc_a, "provisional", "model").await?;
+        let child_b =
+            subjects::create_or_get(pool, &name_b, &desc_b, "provisional", "model").await?;
+        // Prevent auto-merge from immediately collapsing split siblings back together.
+        record_rejected_pair(pool, &child_a.id, &child_b.id).await?;
 
         let mut restored_memberships = Vec::new();
         for (target_id, group) in [(&child_a.id, ga), (&child_b.id, gb)] {

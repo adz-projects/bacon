@@ -582,6 +582,9 @@ pub async fn store_vector(
     model: &str,
     vector: &[f32],
 ) -> Result<(), String> {
+    if vector.is_empty() {
+        return Err("Cannot store empty subject vector".to_string());
+    }
     let blob: Vec<u8> = vector.iter().flat_map(|f| f.to_le_bytes()).collect();
     sqlx::query(
         "INSERT INTO subject_vectors (subject_id, model, dims, vector) VALUES (?, ?, ?, ?)

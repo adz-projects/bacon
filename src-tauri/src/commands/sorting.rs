@@ -1,8 +1,9 @@
 //! Tauri commands and background triggers for 4-step Genre & Subject sorting,
 //! re-sorting, unified sorting log undo, and sorting health metrics.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::Ordering, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -32,9 +33,7 @@ impl InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if let Some(map) = IN_FLIGHT.get() {
-            if let Ok(mut guard) = map.lock() {
-                guard.remove(&self.0);
-            }
+            map.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
         }
     }
 }
@@ -186,7 +185,7 @@ pub async fn resort_items(app: AppHandle, items: Vec<ResortTarget>) -> Result<us
     let pool = pool(&app)?;
     let batch_id = new_id("batch");
     let mut sorted = 0usize;
-    for target in items {
+    for (idx, target) in items.iter().enumerate() {
         let key = format!("{}:{}", target.item_kind, target.item_id);
         let Some(_guard) = InFlightGuard::acquire(&key) else {
             continue;
@@ -204,9 +203,22 @@ pub async fn resort_items(app: AppHandle, items: Vec<ResortTarget>) -> Result<us
         {
             Ok(SortOutcome::Sorted { .. }) => sorted += 1,
             Ok(_) => {}
-            Err(SortError::Offline(e)) => return Err(e),
+            Err(SortError::Offline(_)) => {
+                // Queue this item and all remaining items for when the engine returns.
+                for rem in &items[idx..] {
+                    let rem_key = format!("{}:{}", rem.item_kind, rem.item_id);
+                    let _ = pending::queue(&pool, pending::SORT, &rem_key, "").await;
+                }
+                if sorted > 0 {
+                    let _ = app.emit("db://changed", ());
+                }
+                return Ok(sorted);
+            }
             Err(SortError::Failed(e)) => tracing::warn!("re-sort {key}: {e}"),
         }
+    }
+    if sorted > 0 {
+        let _ = app.emit("db://changed", ());
     }
     Ok(sorted)
 }
@@ -297,6 +309,11 @@ pub async fn run_subject_upkeep(
 
 static TOOL_SWEEP_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static SKIPPED_SHORT_TOOL_NOTES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static FAILED_TOOL_SORTS: OnceLock<Mutex<HashMap<String, (u32, Instant)>>> = OnceLock::new();
+
+const MAX_TOOL_SORT_ATTEMPTS: u32 = 3;
+const TOOL_SORT_BACKOFF: Duration = Duration::from_secs(300);
 
 /// Sort notes created by external processes (`bacon-mcp`, `created_by = 'tool'`)
 /// outside the Vault that do not yet have a full classification.
@@ -316,23 +333,75 @@ async fn sweep_tool_notes(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let pool = pool(app)?;
-    let ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM notes
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(
+        "SELECT id, updated_at, title, body_md FROM notes
          WHERE created_by = 'tool'
            AND folder_id <> ?
            AND id NOT IN (
                SELECT item_id FROM item_classifications
                WHERE item_kind = 'note' AND sorted_fingerprint <> ''
            )
-         ORDER BY created_at LIMIT 20",
+         ORDER BY updated_at DESC LIMIT 50",
     )
     .bind(VAULT)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    for id in ids {
-        let _ = maybe_sort_note(app.clone(), id).await;
+    let skipped_map = SKIPPED_SHORT_TOOL_NOTES.get_or_init(|| Mutex::new(HashMap::new()));
+    let failed_map = FAILED_TOOL_SORTS.get_or_init(|| Mutex::new(HashMap::new()));
+
+    for (id, updated_at, title, body_md) in rows {
+        // Skip short notes until their content actually changes.
+        if skipped_map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .is_some_and(|ts| ts == &updated_at)
+        {
+            continue;
+        }
+        let wc = crate::sorting::count_words(&format!("{title} {body_md}"));
+        if wc < 50 {
+            skipped_map
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, updated_at);
+            continue;
+        }
+
+        // Respect per-note failure attempt cap and backoff so failing sorts
+        // never spin-loop creating engine sessions.
+        if let Some((attempts, last_at)) = failed_map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .copied()
+        {
+            if attempts >= MAX_TOOL_SORT_ATTEMPTS || last_at.elapsed() < TOOL_SORT_BACKOFF {
+                continue;
+            }
+        }
+
+        match maybe_sort_note(app.clone(), id.clone()).await {
+            Ok(ref s) if s == "sorted" || s == "queued" => {
+                failed_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                skipped_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let mut guard = failed_map.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = guard.entry(id).or_insert((0, Instant::now()));
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = Instant::now();
+            }
+        }
     }
     Ok(())
 }

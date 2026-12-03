@@ -184,6 +184,12 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM pending_tasks WHERE target_id IN (?, ?)")
+        .bind(id)
+        .bind(format!("source:{id}"))
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM sources WHERE id = ?")
         .bind(id)
         .execute(pool)

@@ -24,7 +24,7 @@ use crate::bigtiny::chat;
 use crate::db::sorting_log::{
     ClassificationSnapshot, ItemUndoPayload, SubjectAssignmentSnapshot, UndoPayload,
 };
-use crate::db::{notes, sorting_log, sources, subjects, taxonomy};
+use crate::db::{notes, sorting_log, sources, taxonomy};
 use crate::state::AppState;
 
 pub const MIN_AUTO_SORT_WORDS: i64 = 50;
@@ -262,87 +262,207 @@ async fn run_steps_with_session(
         }
     }
 
-    // Commit DB updates atomically/cleanly now that all AI steps succeeded.
-    if let Some(ref g) = genre_decision {
-        taxonomy::set_genre(
-            pool,
-            &item.item_kind,
-            &item.item_id,
-            &g.genre_id,
-            Some(&g.schema_type),
-            g.main_entity_type.as_deref(),
-            &g.set_by,
-            g.confidence,
-            &g.reason,
-            g.unsure,
-            Some(item.word_count),
-            Some(fingerprint),
-        )
-        .await
-        .map_err(SortError::Failed)?;
-    } else if let Some(ref existing) = prev_cls {
-        // User locked the genre: update word count + fingerprint without changing set_by or genre.
-        taxonomy::set_genre(
-            pool,
-            &item.item_kind,
-            &item.item_id,
-            &existing.genre_id,
-            Some(&existing.schema_type),
-            existing.main_entity_type.as_deref(),
-            "user",
-            existing.confidence,
-            &existing.reason,
-            false,
-            Some(item.word_count),
-            Some(fingerprint),
-        )
-        .await
-        .map_err(SortError::Failed)?;
-    }
+    // Commit all DB updates atomically in one transaction so a failure can
+    // never leave removed subjects without writing their replacements.
+    {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| SortError::Failed(e.to_string()))?;
+        let stamp = crate::db::now();
 
-    // Remove previous non-user subjects and write the fresh set.
-    for old in &prev_subjs {
-        if old.set_by != "user" {
-            let _ = taxonomy::remove_subject(pool, &item.item_kind, &item.item_id, &old.subject_id)
-                .await;
+        let (cls_genre_id, cls_schema, cls_entity, cls_set_by, cls_conf, cls_reason, cls_unsure, cls_confirmed) =
+            if let Some(ref g) = genre_decision {
+                let (genre, schema, entity) = bacon_taxonomy::normalize_classification(
+                    &g.genre_id,
+                    Some(&g.schema_type),
+                    g.main_entity_type.as_deref(),
+                );
+                let confirmed = if g.set_by == "user" {
+                    Some(stamp.clone())
+                } else if prev_cls.as_ref().is_some_and(|e| e.genre_id == genre.id) {
+                    prev_cls.as_ref().and_then(|e| e.confirmed_at.clone())
+                } else {
+                    None
+                };
+                (
+                    genre.id.to_string(),
+                    schema.to_string(),
+                    entity.map(str::to_string),
+                    g.set_by.clone(),
+                    g.confidence,
+                    g.reason.trim().to_string(),
+                    g.unsure,
+                    confirmed,
+                )
+            } else if let Some(ref existing) = prev_cls {
+                (
+                    existing.genre_id.clone(),
+                    existing.schema_type.clone(),
+                    existing.main_entity_type.clone(),
+                    "user".to_string(),
+                    existing.confidence,
+                    existing.reason.clone(),
+                    false,
+                    existing.confirmed_at.clone().or_else(|| Some(stamp.clone())),
+                )
+            } else {
+                (
+                    bacon_taxonomy::FALLBACK_GENRE_ID.to_string(),
+                    "Article".to_string(),
+                    None,
+                    format!("model:{model_label}"),
+                    0.5,
+                    String::new(),
+                    true,
+                    None,
+                )
+            };
+
+        // Remove previous non-user subjects.
+        sqlx::query(
+            "DELETE FROM item_subjects
+             WHERE item_kind = ? AND item_id = ? AND set_by <> 'user'",
+        )
+        .bind(&item.item_kind)
+        .bind(&item.item_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SortError::Failed(e.to_string()))?;
+
+        // Insert new subjects (preserving user-locked subjects and enforcing the 4-subject cap).
+        let user_has_primary = user_subjects.iter().any(|s| s.is_primary);
+        let set_by_model = format!("model:{model_label}");
+        for (idx, (sid, conf, reason, _)) in additions.iter().enumerate() {
+            let make_primary = !user_has_primary && idx == 0;
+            if make_primary {
+                sqlx::query(
+                    "UPDATE item_subjects SET is_primary = 0 WHERE item_kind = ? AND item_id = ?",
+                )
+                .bind(&item.item_kind)
+                .bind(&item.item_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| SortError::Failed(e.to_string()))?;
+            }
+            sqlx::query(
+                "INSERT INTO item_subjects
+                 (item_kind, item_id, subject_id, is_primary, set_by, confidence, reason, confirmed_at, assigned_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                 ON CONFLICT(item_kind, item_id, subject_id) DO UPDATE SET
+                   is_primary = CASE WHEN excluded.is_primary = 1 THEN 1 ELSE item_subjects.is_primary END",
+            )
+            .bind(&item.item_kind)
+            .bind(&item.item_id)
+            .bind(sid)
+            .bind(i64::from(make_primary))
+            .bind(&set_by_model)
+            .bind(*conf as f64)
+            .bind(reason.trim())
+            .bind(&stamp)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| SortError::Failed(e.to_string()))?;
+
+            // Promote provisional subject if it now reaches threshold (2 items).
+            sqlx::query(
+                "UPDATE subjects SET status = 'established', updated_at = ?
+                 WHERE id = ? AND status = 'provisional'
+                   AND (SELECT COUNT(*) FROM item_subjects WHERE subject_id = ?) >= ?",
+            )
+            .bind(&stamp)
+            .bind(sid)
+            .bind(sid)
+            .bind(2i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| SortError::Failed(e.to_string()))?;
         }
-    }
 
-    let user_has_primary = user_subjects.iter().any(|s| s.is_primary);
-    let set_by_model = format!("model:{model_label}");
-    for (idx, (sid, conf, reason, _)) in additions.iter().enumerate() {
-        let make_primary = !user_has_primary && idx == 0;
-        let _ = taxonomy::add_subject(
-            pool,
-            &item.item_kind,
-            &item.item_id,
-            sid,
-            make_primary,
-            &set_by_model,
-            *conf,
-            reason,
+        // Guarantee one primary subject when any exist.
+        let subjs_now = sqlx::query_as::<_, (String, i64)>(
+            "SELECT subject_id, is_primary FROM item_subjects
+             WHERE item_kind = ? AND item_id = ?
+             ORDER BY is_primary DESC, assigned_at ASC",
         )
-        .await;
-        let _ = subjects::maybe_promote(pool, sid).await;
+        .bind(&item.item_kind)
+        .bind(&item.item_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| SortError::Failed(e.to_string()))?;
+        if !subjs_now.is_empty() && !subjs_now.iter().any(|(_, pri)| *pri != 0) {
+            sqlx::query(
+                "UPDATE item_subjects SET is_primary = 1
+                 WHERE item_kind = ? AND item_id = ? AND subject_id = ?",
+            )
+            .bind(&item.item_kind)
+            .bind(&item.item_id)
+            .bind(&subjs_now[0].0)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| SortError::Failed(e.to_string()))?;
+        }
+
+        // Compute `needs_look` and upsert `item_classifications`.
+        let eligible = item.word_count >= 50;
+        let unsure_flag = cls_set_by != "user" && cls_unsure;
+        let no_subjects = subjs_now.is_empty();
+        let (needs_look_flag, needs_look_reason): (bool, Option<&str>) = if !eligible {
+            (false, None)
+        } else {
+            match (unsure_flag, no_subjects) {
+                (true, true) => (true, Some("both")),
+                (true, false) => (true, Some("unsure_genre")),
+                (false, true) => (true, Some("no_subject")),
+                (false, false) => (false, None),
+            }
+        };
+
+        sqlx::query(
+            "INSERT INTO item_classifications
+             (item_kind, item_id, genre_id, schema_type, main_entity_type, set_by, confidence, reason,
+              confirmed_at, needs_look, needs_look_reason, sorted_word_count, sorted_fingerprint, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(item_kind, item_id) DO UPDATE SET
+               genre_id = excluded.genre_id,
+               schema_type = excluded.schema_type,
+               main_entity_type = excluded.main_entity_type,
+               set_by = excluded.set_by,
+               confidence = excluded.confidence,
+               reason = excluded.reason,
+               confirmed_at = excluded.confirmed_at,
+               needs_look = excluded.needs_look,
+               needs_look_reason = excluded.needs_look_reason,
+               sorted_word_count = excluded.sorted_word_count,
+               sorted_fingerprint = excluded.sorted_fingerprint,
+               updated_at = excluded.updated_at",
+        )
+        .bind(&item.item_kind)
+        .bind(&item.item_id)
+        .bind(&cls_genre_id)
+        .bind(&cls_schema)
+        .bind(&cls_entity)
+        .bind(&cls_set_by)
+        .bind(cls_conf as f64)
+        .bind(&cls_reason)
+        .bind(&cls_confirmed)
+        .bind(i64::from(needs_look_flag))
+        .bind(needs_look_reason)
+        .bind(item.word_count)
+        .bind(fingerprint)
+        .bind(&stamp)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SortError::Failed(e.to_string()))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| SortError::Failed(e.to_string()))?;
     }
 
-    // Guarantee primary subject and recompute `needs_look`.
     let final_subjs = taxonomy::get_item_subjects(pool, &item.item_kind, &item.item_id)
         .await
         .map_err(SortError::Failed)?;
-    if !final_subjs.is_empty() && !final_subjs.iter().any(|s| s.is_primary) {
-        let _ = taxonomy::set_primary_subject(
-            pool,
-            &item.item_kind,
-            &item.item_id,
-            &final_subjs[0].subject_id,
-        )
-        .await;
-    }
-    taxonomy::recompute_needs_look(pool, &item.item_kind, &item.item_id)
-        .await
-        .map_err(SortError::Failed)?;
-
     let final_cls = taxonomy::get_classification(pool, &item.item_kind, &item.item_id)
         .await
         .map_err(SortError::Failed)?;
@@ -417,7 +537,10 @@ async fn run_steps_with_session(
         batch_id,
     )
     .await;
-    let _ = app.emit("db://changed", ());
+    // Emit per-item db://changed only for standalone sorts; batch runs emit once at the end.
+    if batch_id.is_none() {
+        let _ = app.emit("db://changed", ());
+    }
 
     Ok(SortOutcome::Sorted {
         genre_id,

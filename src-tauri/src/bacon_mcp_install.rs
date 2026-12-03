@@ -88,10 +88,7 @@ pub fn bacon_mcp_path() -> Option<PathBuf> {
                 .join(exe_name),
         );
     }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(clean_path)
+    candidates.into_iter().find(|p| p.is_file()).map(clean_path)
 }
 
 /// Default location of Kitty's configuration file on desktop.
@@ -161,9 +158,7 @@ pub fn inspect_kitty_config(
         return (AppMcpState::NotInstalled, cmd.map(str::to_string));
     }
     match (cmd, binary_path) {
-        (Some(c), Some(bp)) if paths_equal(c, bp) => {
-            (AppMcpState::Installed, Some(c.to_string()))
-        }
+        (Some(c), Some(bp)) if paths_equal(c, bp) => (AppMcpState::Installed, Some(c.to_string())),
         _ => (AppMcpState::Outdated, cmd.map(str::to_string)),
     }
 }
@@ -198,9 +193,7 @@ pub fn inspect_claude_config(
     };
     let cmd = entry.get("command").and_then(Value::as_str);
     match (cmd, binary_path) {
-        (Some(c), Some(bp)) if paths_equal(c, bp) => {
-            (AppMcpState::Installed, Some(c.to_string()))
-        }
+        (Some(c), Some(bp)) if paths_equal(c, bp) => (AppMcpState::Installed, Some(c.to_string())),
         _ => (AppMcpState::Outdated, cmd.map(str::to_string)),
     }
 }
@@ -228,8 +221,9 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
 fn read_or_empty_object(path: &Path, label: &str) -> Result<Value, String> {
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => Ok(json!({})),
-        Ok(text) => serde_json::from_str::<Value>(&text)
-            .map_err(|e| format!("{label} is not valid JSON ({e}). Fix it manually before installing.")),
+        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| {
+            format!("{label} is not valid JSON ({e}). Fix it manually before installing.")
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(format!("Could not read {}: {e}", path.display())),
     }
@@ -257,8 +251,8 @@ pub fn uninstall_from_kitty_config(config_path: &Path) -> Result<(), String> {
     if text.trim().is_empty() {
         return Ok(());
     }
-    let mut root: Value =
-        serde_json::from_str(&text).map_err(|e| format!("Kitty config is not valid JSON ({e})."))?;
+    let mut root: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Kitty config is not valid JSON ({e})."))?;
     let root_obj = root
         .as_object_mut()
         .ok_or_else(|| "Kitty config must be a JSON object.".to_string())?;
@@ -330,9 +324,7 @@ pub fn uninstall_from_claude_config(config_path: &Path) -> Result<(), String> {
             }
         }
         Some(_) => {
-            return Err(
-                "Claude Desktop config has a non-object \"mcpServers\" field.".to_string(),
-            );
+            return Err("Claude Desktop config has a non-object \"mcpServers\" field.".to_string());
         }
     }
     Ok(())

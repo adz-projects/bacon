@@ -8,9 +8,13 @@ import { ExportIcon, MoreIcon, TrashIcon } from './editor/icons';
 export default function NoteMoreMenu({
   onExport,
   onDelete,
+  isStyleSample,
+  onToggleStyleSample,
 }: {
   onExport: () => void;
   onDelete: () => void;
+  isStyleSample?: boolean;
+  onToggleStyleSample?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -81,6 +85,11 @@ export default function NoteMoreMenu({
           role="menu"
           ariaLabel="More actions"
         >
+          {onToggleStyleSample && (
+            <button role="menuitem" onClick={() => choose(onToggleStyleSample)}>
+              <span>{isStyleSample ? '✓ ' : ''}Use as style sample</span>
+            </button>
+          )}
           <button role="menuitem" onClick={() => choose(onExport)}>
             <ExportIcon />
             Export…

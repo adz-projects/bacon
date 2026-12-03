@@ -9,7 +9,7 @@ import SourceNotesPanel from './SourceNotesPanel';
 import { useNotesStore, VAULT } from '@/stores/notesStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import MarkdownView from './MarkdownView';
-import ItemTagsDialog from './ItemTagsDialog';
+import TaxonomyBar from './TaxonomyBar';
 
 export default function SourceViewer() {
   const source = useNotesStore((s) => s.currentSource)!;
@@ -22,8 +22,6 @@ export default function SourceViewer() {
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [tagging, setTagging] = useState(false);
-  const tagTargets = useMemo(() => [{ kind: 'source' as const, id: source.id }], [source.id]);
   const [pageCap, setPageCap] = useState(10);
   const [visionBusy, setVisionBusy] = useState(false);
   const [vision, setVision] = useState<VisionResult | null>(null);
@@ -233,13 +231,6 @@ export default function SourceViewer() {
         </select>
         <button
           className="icon-btn"
-          onClick={() => setTagging(true)}
-          title="Tag this source without converting it"
-        >
-          Tags
-        </button>
-        <button
-          className="icon-btn"
           onClick={() => setNotesOpen((o) => !o)}
           aria-expanded={notesOpen}
           title="Your notes on this source"
@@ -263,6 +254,7 @@ export default function SourceViewer() {
           ✕
         </button>
       </div>
+      <TaxonomyBar kind="source" id={source.id} />
       <div className="card-sub" style={{ padding: '0.4rem 1rem' }}>
         {source.origin} · imported {new Date(source.imported_at).toLocaleString()}
       </div>
@@ -341,7 +333,6 @@ export default function SourceViewer() {
           onClose={() => setEditing(false)}
         />
       )}
-      {tagging && <ItemTagsDialog items={tagTargets} onClose={() => setTagging(false)} />}
       {deleting && (
         <ConfirmDialog
           title="Delete this source?"

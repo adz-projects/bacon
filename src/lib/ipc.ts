@@ -59,6 +59,15 @@ import type {
   VaultStatus,
   VisionResult,
   SourceNote,
+  GenreInfo,
+  Subject,
+  SubjectSummary,
+  ItemClassification,
+  ItemTaxonomy,
+  SidebarTaxonomy,
+  ItemFilter,
+  FilteredItems,
+  SmartView,
 } from './types';
 
 export const ipc = {
@@ -354,6 +363,54 @@ export const ipc = {
   readSourceVision: (sourceId: string, pageCap: number) =>
     invoke<VisionResult>('read_source_vision', { sourceId, pageCap }),
   draftAltText: (src: string) => invoke<AltDraft>('draft_alt_text', { src }),
+
+  listGenres: () => invoke<GenreInfo[]>('list_genres'),
+  sidebarTaxonomy: () => invoke<SidebarTaxonomy>('sidebar_taxonomy'),
+  listSubjects: () => invoke<SubjectSummary[]>('list_subjects'),
+  createSubject: (name: string, description: string | null = null) =>
+    invoke<Subject>('create_subject', { name, description }),
+  updateSubjectDescription: (id: string, description: string) =>
+    invoke<Subject>('update_subject_description', { id, description }),
+  renameSubject: (id: string, name: string) => invoke<Subject>('rename_subject', { id, name }),
+  deleteSubject: (id: string) => invoke<void>('delete_subject', { id }),
+  mergeSubjects: (sourceId: string, targetId: string) =>
+    invoke<void>('merge_subjects', { sourceId, targetId }),
+  getItemTaxonomy: (kind: 'note' | 'source', id: string) =>
+    invoke<ItemTaxonomy>('get_item_taxonomy', { kind, id }),
+  setItemGenre: (
+    kind: 'note' | 'source',
+    id: string,
+    genreId: string,
+    schemaType: string | null = null,
+    mainEntityType: string | null = null
+  ) =>
+    invoke<ItemClassification>('set_item_genre', {
+      kind,
+      id,
+      genreId,
+      schemaType,
+      mainEntityType,
+    }),
+  addItemSubject: (
+    kind: 'note' | 'source',
+    id: string,
+    subjectId: string,
+    isPrimary: boolean | null = null
+  ) => invoke<void>('add_item_subject', { kind, id, subjectId, isPrimary }),
+  removeItemSubject: (kind: 'note' | 'source', id: string, subjectId: string) =>
+    invoke<void>('remove_item_subject', { kind, id, subjectId }),
+  setPrimarySubject: (kind: 'note' | 'source', id: string, subjectId: string) =>
+    invoke<void>('set_primary_subject', { kind, id, subjectId }),
+  confirmItemTaxonomy: (kind: 'note' | 'source', id: string, subjectId: string | null = null) =>
+    invoke<void>('confirm_item_taxonomy', { kind, id, subjectId }),
+  listFilteredItems: (filter: ItemFilter) =>
+    invoke<FilteredItems>('list_filtered_items', { filter }),
+  setNoteStyleSample: (id: string, isSample: boolean) =>
+    invoke<Note>('set_note_style_sample', { id, isSample }),
+  listSmartViews: () => invoke<SmartView[]>('list_smart_views'),
+  createSmartView: (name: string, filter: ItemFilter) =>
+    invoke<SmartView>('create_smart_view', { name, filter }),
+  deleteSmartView: (id: string) => invoke<void>('delete_smart_view', { id }),
 };
 
 export const onConfigChanged = (cb: () => void): Promise<UnlistenFn> =>

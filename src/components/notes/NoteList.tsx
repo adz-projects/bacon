@@ -11,6 +11,7 @@ import { beginPointerDrag, moveItemsTo, type DragItem } from '@/lib/dnd';
 import type { MenuEntry } from '@/lib/contextMenu';
 import { useContextMenu } from '@/components/shared/ContextMenu';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import Dialog from '@/components/shared/Dialog';
 import { useToastStore } from '@/stores/toastStore';
 import {
   clickSelect,
@@ -19,7 +20,7 @@ import {
   type ListSelection,
 } from '@/lib/listSelection';
 import LockIcon from '@/components/shared/LockIcon';
-import { useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { useNotesStore, GENERAL, VAULT } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { isLocked, useVaultStore } from '@/stores/vaultStore';
 import VaultUnlock from './VaultUnlock';
@@ -28,8 +29,8 @@ import ChatIcon from '@/components/shared/ChatIcon';
 import ExportFolderDialog from './ExportFolderDialog';
 import ExportNoteDialog from './ExportNoteDialog';
 import MoveToFolderDialog from './MoveToFolderDialog';
-import ItemTagsDialog from './ItemTagsDialog';
-import type { TagTarget } from '@/lib/types';
+import GenrePickerDialog from './GenrePickerDialog';
+import SubjectPickerDialog from './SubjectPickerDialog';
 
 function relativeTime(iso: string): string {
   const then = new Date(iso).getTime();
@@ -45,36 +46,65 @@ function relativeTime(iso: string): string {
 }
 
 export default function NoteList() {
-  const notes = useNotesStore((s) => s.notes);
-  const sources = useNotesStore((s) => s.sources);
+  const notes = useNotesStore((s) => s.filteredNotes);
+  const sources = useNotesStore((s) => s.filteredSources);
   const folders = useNotesStore((s) => s.folders);
-  const tags = useNotesStore((s) => s.tags);
+  const genres = useNotesStore((s) => s.genres);
+  const subjects = useNotesStore((s) => s.subjects);
+  const filter = useNotesStore((s) => s.filter);
+  const setFilter = useNotesStore((s) => s.setFilter);
+  const clearFilter = useNotesStore((s) => s.clearFilter);
+  const createSmartView = useNotesStore((s) => s.createSmartView);
   const selectedFolderId = useNotesStore((s) => s.selectedFolderId);
-  const selectedTagId = useNotesStore((s) => s.selectedTagId);
   const openNote = useNotesStore((s) => s.openNote);
   const openSource = useNotesStore((s) => s.openSource);
   const createNote = useNotesStore((s) => s.createNote);
+  const setItemGenre = useNotesStore((s) => s.setItemGenre);
+  const addItemSubject = useNotesStore((s) => s.addItemSubject);
   const openChat = useRouteStore((s) => s.openChat);
+
   const [importing, setImporting] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [savingView, setSavingView] = useState(false);
+  const [viewName, setViewName] = useState('');
 
+  const activeGenreName = filter.genre_id
+    ? (genres.find((g) => g.id === filter.genre_id)?.name ?? filter.genre_id)
+    : null;
+  const activeSubjectNames = filter.subject_ids.map((id) => ({
+    id,
+    name: subjects.find((s) => s.id === id)?.name ?? id,
+  }));
   const folderName =
     selectedFolderId === null
       ? 'All notes'
       : (folders.find((f) => f.id === selectedFolderId)?.name ?? 'Notes');
-  const tagName = selectedTagId ? tags.find((t) => t.id === selectedTagId)?.name : null;
-  const title = tagName ? `Tag: ${tagName}` : folderName;
+
+  const hasCombinedFilter =
+    Boolean(filter.genre_id) ||
+    Boolean(filter.schema_type) ||
+    filter.subject_ids.length > 0 ||
+    filter.needs_look;
+
+  const title = filter.needs_look
+    ? 'Needs a look'
+    : activeGenreName && activeSubjectNames.length > 0
+      ? `${activeGenreName} · ${activeSubjectNames.map((s) => s.name).join(', ')}`
+      : activeGenreName
+        ? activeGenreName
+        : activeSubjectNames.length > 0
+          ? activeSubjectNames.map((s) => s.name).join(', ')
+          : folderName;
 
   const newNoteFolder =
-    selectedFolderId === null || selectedFolderId === TO_BE_FILED ? null : selectedFolderId;
-  const importFolder = selectedFolderId ?? TO_BE_FILED;
+    selectedFolderId === null || selectedFolderId === GENERAL ? null : selectedFolderId;
+  const importFolder = selectedFolderId ?? GENERAL;
   const inVault = selectedFolderId === VAULT;
   const vault = useVaultStore((s) => s.status);
   const lockVault = useVaultStore((s) => s.lock);
   const vaultLocked = inVault && isLocked(vault);
 
-  // One list of rows (notes, then sources) for selection, opening and dragging.
   interface Row {
     key: string;
     kind: 'note' | 'source';
@@ -83,6 +113,9 @@ export default function NoteList() {
     folderId: string;
     time: string;
     badge?: string;
+    genreName?: string | null;
+    primarySubject?: string | null;
+    needsLook: boolean;
   }
   const rows: Row[] = useMemo(
     () => [
@@ -93,6 +126,9 @@ export default function NoteList() {
         title: n.title,
         folderId: n.folder_id,
         time: n.updated_at,
+        genreName: n.genre_name,
+        primarySubject: n.primary_subject,
+        needsLook: n.needs_look,
       })),
       ...sources.map((src) => ({
         key: `source:${src.id}`,
@@ -102,6 +138,9 @@ export default function NoteList() {
         folderId: src.folder_id,
         time: src.imported_at,
         badge: src.kind,
+        genreName: src.genre_name,
+        primarySubject: src.primary_subject,
+        needsLook: src.needs_look,
       })),
     ],
     [notes, sources]
@@ -115,17 +154,17 @@ export default function NoteList() {
     else void openSource(row.id);
   };
 
-  // Right-click on rows: the menu acts on the selection, as in a file
-  // manager — a row outside it becomes the selection first.
   const listRef = useRef<HTMLUListElement>(null);
   const [moving, setMoving] = useState<Row[] | null>(null);
   const [deletingRows, setDeletingRows] = useState<Row[] | null>(null);
   const [exportingNote, setExportingNote] = useState<Row | null>(null);
   const [converting, setConverting] = useState<Row[] | null>(null);
-  const [tagging, setTagging] = useState<TagTarget[] | null>(null);
+  const [genreForRows, setGenreForRows] = useState<Row[] | null>(null);
+  const [subjectForRows, setSubjectForRows] = useState<Row[] | null>(null);
   const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
   const asItems = (list: Row[]): DragItem[] =>
     list.map((r) => ({ kind: r.kind, id: r.id, label: r.title, fromId: r.folderId }));
+
   useContextMenu(listRef, (ctx) => {
     const key = ctx.target.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey;
     const row = key ? rows.find((r) => r.key === key) : undefined;
@@ -163,7 +202,10 @@ export default function NoteList() {
         : []),
     ]);
     if (!inVault) {
-      groups.push([item(single ? 'Tags…' : `Tag ${picked.length} items…`, () => tagRows(picked))]);
+      groups.push([
+        item('Set genre…', () => setGenreForRows(picked)),
+        item('Add subject…', () => setSubjectForRows(picked)),
+      ]);
     }
     if (single && row.kind === 'note') {
       groups.push([item('Export to Word…', () => setExportingNote(row))]);
@@ -184,7 +226,6 @@ export default function NoteList() {
     return { groups, clipboard: false, selectAll: false };
   });
 
-  const tagRows = (list: Row[]) => setTagging(list.map((r) => ({ kind: r.kind, id: r.id })));
   const convertLabel = (n: number) =>
     n === 1 ? 'Convert to note…' : `Convert ${n} sources to notes…`;
   const selectedRows = rows.filter((r) => selection.selected.has(r.key));
@@ -211,8 +252,6 @@ export default function NoteList() {
     }
   };
 
-  // Keyboard: arrows move between rows (Shift extends the selection), Enter
-  // opens the focused row, Ctrl+A selects everything.
   const onListKey = (e: ReactKeyboardEvent<HTMLUListElement>) => {
     const focused = (document.activeElement as HTMLElement | null)?.dataset.rowKey;
     const at = focused ? order.indexOf(focused) : -1;
@@ -220,7 +259,6 @@ export default function NoteList() {
       e.preventDefault();
       openRow(rows[at]);
     } else if (e.key === ' ' && at >= 0) {
-      // Space ticks or unticks the focused row, like its box.
       e.preventDefault();
       const key = order[at];
       setSelection((cur) => clickSelect(order, cur, key, { shift: false, toggle: true }));
@@ -253,7 +291,6 @@ export default function NoteList() {
     }
   };
 
-  // Locked: nothing of the vault is listed, only the way in.
   if (vaultLocked) {
     return (
       <>
@@ -271,7 +308,6 @@ export default function NoteList() {
         <h2>
           {inVault && <LockIcon closed={!!vault?.encrypted} size={16} />} {title}
         </h2>
-        {/* The assistant never sees the vault, so it has no chat. */}
         {selectedFolderId && !inVault && (
           <button
             className="ghost-btn icon-only"
@@ -292,7 +328,7 @@ export default function NoteList() {
             Export list
           </button>
         )}
-        {!selectedTagId && !inVault && (
+        {!inVault && (
           <button className="ghost-btn" onClick={() => setImporting(true)}>
             Import
           </button>
@@ -306,9 +342,107 @@ export default function NoteList() {
           New note
         </button>
       </div>
+
+      {/* Combined filter bar: genre + subject + folder + needs a look */}
+      {!inVault && (hasCombinedFilter || selectedFolderId !== null) && (
+        <div className="filter-bar" aria-label="Active filters">
+          {filter.needs_look && (
+            <button
+              type="button"
+              className="filter-pill"
+              onClick={() => void setFilter({ needs_look: false })}
+            >
+              Needs a look ✕
+            </button>
+          )}
+          {activeGenreName && (
+            <button
+              type="button"
+              className="filter-pill"
+              onClick={() => void setFilter({ genre_id: null })}
+            >
+              Genre: {activeGenreName} ✕
+            </button>
+          )}
+          {activeSubjectNames.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className="filter-pill"
+              onClick={() =>
+                void setFilter({ subject_ids: filter.subject_ids.filter((id) => id !== s.id) })
+              }
+            >
+              Subject: {s.name} ✕
+            </button>
+          ))}
+          {selectedFolderId && (
+            <button
+              type="button"
+              className="filter-pill"
+              onClick={() => void setFilter({ folder_id: null })}
+            >
+              Folder: {folderName} ✕
+            </button>
+          )}
+          {genres.length > 0 && (
+            <select
+              className="filter-select"
+              value={filter.genre_id ?? ''}
+              aria-label="Filter by genre"
+              onChange={(e) => void setFilter({ genre_id: e.target.value || null })}
+            >
+              <option value="">+ Genre</option>
+              {genres.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {subjects.length > 0 && (
+            <select
+              className="filter-select"
+              value=""
+              aria-label="Add subject filter"
+              onChange={(e) => {
+                const id = e.target.value;
+                if (id && !filter.subject_ids.includes(id)) {
+                  void setFilter({ subject_ids: [...filter.subject_ids, id] });
+                }
+              }}
+            >
+              <option value="">+ Subject</option>
+              {subjects
+                .filter((s) => !filter.subject_ids.includes(s.id))
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+            </select>
+          )}
+          {hasCombinedFilter && (
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setViewName(title);
+                setSavingView(true);
+              }}
+            >
+              Save view…
+            </button>
+          )}
+          <button type="button" className="ghost-btn" onClick={() => void clearFilter()}>
+            Clear
+          </button>
+        </div>
+      )}
+
       {inVault && (
         <p className="vault-note">
-          Notes here are never read by the assistant: not searched, not retrieved, not filed, not
+          Notes here are never read by the assistant: not searched, not retrieved, not sorted, not
           commented on.
           {vault?.encrypted ? ' They are stored encrypted.' : ' They are not encrypted yet.'}
         </p>
@@ -322,8 +456,8 @@ export default function NoteList() {
         <div className="empty-state">
           <p>No notes here yet.</p>
           <p>
-            {selectedFolderId === TO_BE_FILED
-              ? 'New notes land here until they are filed.'
+            {filter.needs_look
+              ? 'Nothing needs a look right now.'
               : inVault
                 ? 'Move a note here, or make a new one, to keep it private.'
                 : 'Create a note or import a source to get started.'}
@@ -331,8 +465,6 @@ export default function NoteList() {
         </div>
       ) : (
         <>
-          {/* The rows never move when the selection changes: the bar floats over
-              the list's foot, and only for two or more (one row has its menu). */}
           <div className={`note-list-wrap${selectedRows.length > 1 ? ' with-bar' : ''}`}>
             <ul
               ref={listRef}
@@ -360,7 +492,6 @@ export default function NoteList() {
                         )
                       }
                       onDoubleClick={(e) => {
-                        // Two quick clicks on the box are two toggles, not an open.
                         if (!(e.target as HTMLElement).closest('.row-check')) openRow(row);
                       }}
                       onPointerDown={(e) => {
@@ -371,7 +502,6 @@ export default function NoteList() {
                           label: row.title,
                           fromId: row.folderId,
                         };
-                        // Dragging a selected row takes the whole selection along.
                         const group =
                           isSelected && selection.selected.size > 1
                             ? rows
@@ -405,6 +535,14 @@ export default function NoteList() {
                             <span className="badge">{row.badge}</span>
                           </>
                         )}
+                        {(row.genreName || row.primarySubject) && (
+                          <span className="note-row-meta">
+                            {row.genreName && <span className="meta-pill">{row.genreName}</span>}
+                            {row.primarySubject && (
+                              <span className="meta-subject">{row.primarySubject}</span>
+                            )}
+                          </span>
+                        )}
                       </span>
                       <span className="note-time">{relativeTime(row.time)}</span>
                     </button>
@@ -416,9 +554,14 @@ export default function NoteList() {
               <div className="list-selection-bar" role="toolbar" aria-label="Selected items">
                 <span className="list-selection-count">{selectedRows.length} selected</span>
                 {!inVault && (
-                  <button className="ghost-btn" onClick={() => tagRows(selectedRows)}>
-                    Tag…
-                  </button>
+                  <>
+                    <button className="ghost-btn" onClick={() => setGenreForRows(selectedRows)}>
+                      Genre…
+                    </button>
+                    <button className="ghost-btn" onClick={() => setSubjectForRows(selectedRows)}>
+                      Subject…
+                    </button>
+                  </>
                 )}
                 {selectedSources.length > 0 && (
                   <button className="ghost-btn" onClick={() => setConverting(selectedSources)}>
@@ -453,6 +596,68 @@ export default function NoteList() {
           onClose={() => setMoving(null)}
         />
       )}
+      {genreForRows && (
+        <GenrePickerDialog
+          title={
+            genreForRows.length === 1
+              ? `Genre for “${genreForRows[0].title || 'Untitled'}”`
+              : `Set genre for ${genreForRows.length} items`
+          }
+          onPick={async (genreId) => {
+            for (const r of genreForRows) await setItemGenre(r.kind, r.id, genreId);
+          }}
+          onClose={() => setGenreForRows(null)}
+        />
+      )}
+      {subjectForRows && (
+        <SubjectPickerDialog
+          title={
+            subjectForRows.length === 1
+              ? `Add subject to “${subjectForRows[0].title || 'Untitled'}”`
+              : `Add subject to ${subjectForRows.length} items`
+          }
+          assignedIds={[]}
+          onAdd={async (subjectId) => {
+            for (const r of subjectForRows) await addItemSubject(r.kind, r.id, subjectId);
+          }}
+          onClose={() => setSubjectForRows(null)}
+        />
+      )}
+      {savingView && (
+        <Dialog title="Save smart view" onClose={() => setSavingView(false)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createSmartView(viewName, filter)
+                .then(() => setSavingView(false))
+                .catch(warn);
+            }}
+          >
+            <div className="field">
+              <label htmlFor="view-name">View name</label>
+              <input
+                id="view-name"
+                data-autofocus
+                value={viewName}
+                onChange={(e) => setViewName(e.target.value)}
+              />
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="primary-btn">
+                Save
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-close
+                onClick={() => setSavingView(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
       {deletingRows && (
         <ConfirmDialog
           title={
@@ -480,8 +685,8 @@ export default function NoteList() {
           }
           message={
             converting.length === 1
-              ? 'The source becomes an editable note in its place, with your source notes added under “My notes” and its tags kept.'
-              : 'Each source becomes an editable note in its place, with its source notes added under “My notes” and its tags kept.'
+              ? 'The source becomes an editable note in its place, with your source notes added under “My notes” and its genre and subjects kept.'
+              : 'Each source becomes an editable note in its place, with its source notes added under “My notes” and its genre and subjects kept.'
           }
           confirmLabel="Convert"
           onConfirm={() =>
@@ -494,7 +699,6 @@ export default function NoteList() {
           onClose={() => setConverting(null)}
         />
       )}
-      {tagging && <ItemTagsDialog items={tagging} onClose={() => setTagging(null)} />}
       {exportingNote && (
         <ExportNoteDialog
           note={{ id: exportingNote.id, title: exportingNote.title }}

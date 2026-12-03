@@ -1,12 +1,11 @@
-//! Author context: notes the user tagged (`author_context_tag`, default
-//! `author-context`) to calibrate Partner, Critique, and Comments.
+//! Author context: notes marked as writing samples (`notes.is_style_sample`)
+//! to calibrate Partner, Critique, and Comments.
 //!
-//! Tagged notes may be explicit reflections on priorities/commitments as an
+//! Marked notes may be explicit reflections on priorities/commitments as an
 //! author, or writing samples. Writing samples are read strictly for prose
 //! style and patterns of ideological or intellectual orientation (e.g.
 //! anti-corporate, pedagogy-first), never for specific topic content or
-//! phrasing. Notes in the vault, model-added tags, and the note currently being
-//! edited are excluded.
+//! phrasing. Notes in the vault and the note currently being edited are excluded.
 
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager};
@@ -44,7 +43,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// Load formatted author-context notes for prompts. Returns `Ok(None)` when
-/// the tag is disabled or no eligible user-tagged note exists.
+/// no eligible style-sample note exists.
 #[cfg(test)]
 pub async fn load(
     pool: &SqlitePool,
@@ -54,32 +53,52 @@ pub async fn load(
     load_with(pool, tag_name, &[exclude_note_id], PROMPT_BUDGET).await
 }
 
+/// One-time migration helper: copy any user-added `author_context_tag` rows on
+/// non-vault notes onto `notes.is_style_sample = 1`.
+pub async fn migrate_style_samples_from_tag(
+    pool: &SqlitePool,
+    tag_name: Option<&str>,
+) -> Result<u64, String> {
+    let Some(tag_name) = tag_name.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(0);
+    };
+    let res = sqlx::query(
+        "UPDATE notes SET is_style_sample = 1
+         WHERE folder_id <> ?1
+           AND is_style_sample = 0
+           AND id IN (
+               SELECT nt.note_id FROM note_tags nt
+               JOIN tags t ON t.id = nt.tag_id
+               WHERE t.name = ?2 COLLATE NOCASE AND nt.added_by = 'user'
+           )",
+    )
+    .bind(VAULT)
+    .bind(tag_name)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected())
+}
+
 /// `load` with its own budget, leaving out every note in `exclude` (the
 /// note being edited, the style sheet).
 pub async fn load_with(
     pool: &SqlitePool,
-    tag_name: Option<&str>,
+    _tag_name: Option<&str>,
     exclude: &[Option<&str>],
     budget: Budget,
 ) -> Result<Option<String>, String> {
-    let Some(tag_name) = tag_name.map(str::trim).filter(|t| !t.is_empty()) else {
-        return Ok(None);
-    };
     let rows = sqlx::query_as::<_, (String, String, String)>(
         "SELECT n.id, n.title, n.body_md
          FROM notes n
-         JOIN note_tags nt ON nt.note_id = n.id
-         JOIN tags t ON t.id = nt.tag_id
-         WHERE t.name = ?1 COLLATE NOCASE
-           AND nt.added_by = 'user'
-           AND n.folder_id <> ?2
+         WHERE n.is_style_sample = 1
+           AND n.folder_id <> ?1
+           AND n.id <> COALESCE(?2, '')
            AND n.id <> COALESCE(?3, '')
-           AND n.id <> COALESCE(?4, '')
            AND trim(n.body_md) <> ''
          ORDER BY n.updated_at DESC
-         LIMIT ?5",
+         LIMIT ?4",
     )
-    .bind(tag_name)
     .bind(VAULT)
     .bind(exclude.first().copied().flatten())
     .bind(exclude.get(1).copied().flatten())
@@ -319,29 +338,17 @@ pub fn for_critique(raw: Option<&str>) -> Option<String> {
     ))
 }
 
-/// Notes currently marked with `author_context_tag` (for Settings → Style Calibration).
+/// Notes currently marked as style samples (for Settings → Style Calibration).
 #[tauri::command]
 pub async fn list_author_context_notes(app: AppHandle) -> Result<Vec<NoteSummary>, String> {
-    let tag_name = {
-        let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
-        cfg.effective_author_tag().map(str::to_string)
-    };
-    let Some(tag_name) = tag_name else {
-        return Ok(Vec::new());
-    };
     let pool = crate::commands::pool(&app)?;
     let rows = sqlx::query_as::<_, (String, String, String, String, String, String)>(
         "SELECT n.id, n.folder_id, n.title, n.updated_at, n.placed_by, n.created_by
          FROM notes n
-         JOIN note_tags nt ON nt.note_id = n.id
-         JOIN tags t ON t.id = nt.tag_id
-         WHERE t.name = ?1 COLLATE NOCASE
-           AND nt.added_by = 'user'
-           AND n.folder_id <> ?2
+         WHERE n.is_style_sample = 1
+           AND n.folder_id <> ?1
          ORDER BY n.updated_at DESC",
     )
-    .bind(&tag_name)
     .bind(VAULT)
     .fetch_all(&pool)
     .await
@@ -367,15 +374,14 @@ mod tests {
     use crate::db::{notes, tags, test_pool};
 
     #[tokio::test]
-    async fn load_includes_user_tagged_notes_and_excludes_vault_model_tags_and_current() {
+    async fn load_includes_style_sample_notes_and_excludes_vault_and_current() {
         let pool = test_pool().await;
-        let tag = tags::create_tag(&pool, "author-context").await.unwrap();
 
         let sample = notes::create_note(&pool, None, "My Essay").await.unwrap();
         notes::update(&pool, &sample.id, None, Some("Short, direct sentences."))
             .await
             .unwrap();
-        tags::add_note_tags(&pool, &sample.id, std::slice::from_ref(&tag.id), "user")
+        notes::set_style_sample(&pool, &sample.id, true)
             .await
             .unwrap();
 
@@ -383,30 +389,22 @@ mod tests {
         notes::update(&pool, &current.id, None, Some("Drafting now"))
             .await
             .unwrap();
-        tags::add_note_tags(&pool, &current.id, std::slice::from_ref(&tag.id), "user")
+        notes::set_style_sample(&pool, &current.id, true)
             .await
             .unwrap();
 
-        let model_tagged = notes::create_note(&pool, None, "Model Tagged")
+        let ordinary = notes::create_note(&pool, None, "Ordinary")
             .await
             .unwrap();
-        notes::update(&pool, &model_tagged.id, None, Some("Ignore me"))
+        notes::update(&pool, &ordinary.id, None, Some("Ignore me"))
             .await
             .unwrap();
-        tags::add_note_tags(
-            &pool,
-            &model_tagged.id,
-            std::slice::from_ref(&tag.id),
-            "model",
-        )
-        .await
-        .unwrap();
 
         let vaulted = notes::create_note(&pool, None, "Secret").await.unwrap();
         notes::update(&pool, &vaulted.id, None, Some("Top secret"))
             .await
             .unwrap();
-        tags::add_note_tags(&pool, &vaulted.id, std::slice::from_ref(&tag.id), "user")
+        notes::set_style_sample(&pool, &vaulted.id, true)
             .await
             .unwrap();
         notes::move_note(&pool, &vaulted.id, VAULT).await.unwrap();
@@ -420,8 +418,16 @@ mod tests {
         assert!(!loaded.contains("Ignore me"));
         assert!(!loaded.contains("Top secret"));
 
-        assert_eq!(load(&pool, None, None).await.unwrap(), None);
-        assert_eq!(load(&pool, Some("   "), None).await.unwrap(), None);
+        // Migrating from legacy author_context_tag marks user-tagged notes.
+        let tag = tags::create_tag(&pool, "author-context").await.unwrap();
+        tags::add_note_tags(&pool, &ordinary.id, std::slice::from_ref(&tag.id), "user")
+            .await
+            .unwrap();
+        let migrated = migrate_style_samples_from_tag(&pool, Some("author-context"))
+            .await
+            .unwrap();
+        assert_eq!(migrated, 1);
+        assert!(notes::get(&pool, &ordinary.id).await.unwrap().is_style_sample);
     }
 
     #[test]
@@ -452,12 +458,11 @@ mod tests {
     #[tokio::test]
     async fn the_style_sheet_is_read_but_never_also_a_sample_and_never_from_the_vault() {
         let pool = test_pool().await;
-        let tag = tags::create_tag(&pool, "author-context").await.unwrap();
         let sample = notes::create_note(&pool, None, "Essay").await.unwrap();
         notes::update(&pool, &sample.id, None, Some("Short, direct sentences."))
             .await
             .unwrap();
-        tags::add_note_tags(&pool, &sample.id, std::slice::from_ref(&tag.id), "user")
+        notes::set_style_sample(&pool, &sample.id, true)
             .await
             .unwrap();
         let sheet = notes::create_note(&pool, None, "Style sheet")
@@ -466,8 +471,8 @@ mod tests {
         notes::update(&pool, &sheet.id, None, Some("## Voice\n- Dry."))
             .await
             .unwrap();
-        // Even if the user tagged the sheet too, it is not a sample.
-        tags::add_note_tags(&pool, &sheet.id, std::slice::from_ref(&tag.id), "user")
+        // Even if the user marked the sheet too, it is not a sample.
+        notes::set_style_sample(&pool, &sheet.id, true)
             .await
             .unwrap();
 

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use crate::db::{filing, folders, notes, tags, TO_BE_FILED, VAULT};
+use crate::db::{filing, folders, notes, tags, GENERAL, VAULT};
 use crate::decider::{self, Decider};
 
 pub const SOURCE_DECISION_MODEL: &str = "decision_model";
@@ -112,9 +112,9 @@ pub enum FilingOutcome {
     Skipped,
 }
 
-/// Rule 1: the note must be default-placed and sitting in To Be Filed.
+/// Rule 1: the note must be default-placed and sitting in General.
 pub fn can_file(note: &notes::Note) -> bool {
-    note.placed_by == "default" && note.folder_id == TO_BE_FILED
+    note.placed_by == "default" && note.folder_id == GENERAL
 }
 
 /// Rule 6: never while editing (the trigger is close/idle by construction;
@@ -261,7 +261,7 @@ pub async fn apply_decision(
     let all_folders = folders::list(pool).await?;
     let mut target = all_folders
         .iter()
-        .find(|f| f.id == decision.folder_id && f.id != TO_BE_FILED && f.id != VAULT)
+        .find(|f| f.id == decision.folder_id && f.id != GENERAL && f.id != VAULT)
         .cloned();
     // ...or, when none fitted, the new folder the provider proposed — made
     // only for a confident decision.
@@ -307,11 +307,11 @@ async fn make_folder(
     let parent = proposed
         .parent_id
         .as_deref()
-        .filter(|p| *p != TO_BE_FILED && *p != VAULT)
+        .filter(|p| *p != GENERAL && *p != VAULT)
         .filter(|p| all.iter().any(|f| f.id == *p));
     if let Some(existing) = all.iter().find(|f| {
         f.parent_id.as_deref() == parent
-            && f.id != TO_BE_FILED
+            && f.id != GENERAL
             && f.id != VAULT
             && f.name.eq_ignore_ascii_case(&proposed.name)
     }) {
@@ -372,7 +372,7 @@ async fn file_note(
     )
     .bind(folder_id)
     .bind(&note.id)
-    .bind(TO_BE_FILED)
+    .bind(GENERAL)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -380,7 +380,7 @@ async fn file_note(
         return Ok(None);
     }
     tags::add_note_tags(pool, &note.id, tag_ids, "model").await?;
-    let entry = filing::log_move(pool, &note.id, TO_BE_FILED, folder_id, tag_ids).await?;
+    let entry = filing::log_move(pool, &note.id, GENERAL, folder_id, tag_ids).await?;
     Ok(Some(entry.id))
 }
 
@@ -613,7 +613,7 @@ pub async fn folder_profiles(pool: &SqlitePool) -> Result<Vec<FolderProfile>, St
     }
     Ok(all
         .iter()
-        .filter(|f| f.id != TO_BE_FILED && !f.is_system)
+        .filter(|f| f.id != GENERAL && !f.is_system)
         .map(|folder| FolderProfile {
             id: folder.id.clone(),
             path: folder_path(&all, folder),
@@ -798,7 +798,7 @@ mod tests {
         let pool = test_pool().await;
         let note = tbf_note(&pool).await;
         let before = folders::list(&pool).await.unwrap().len();
-        for target in ["no-such-folder", TO_BE_FILED, ""] {
+        for target in ["no-such-folder", GENERAL, ""] {
             let outcome = apply_decision(&pool, &note, &decision(target, 0.99, &[]), 0.7, 3, None)
                 .await
                 .unwrap();
@@ -806,7 +806,7 @@ mod tests {
         }
         assert_eq!(folders::list(&pool).await.unwrap().len(), before);
         let unchanged = notes::get(&pool, &note.id).await.unwrap();
-        assert_eq!(unchanged.folder_id, TO_BE_FILED);
+        assert_eq!(unchanged.folder_id, GENERAL);
         assert_eq!(unchanged.placed_by, "default");
     }
 
@@ -837,8 +837,8 @@ mod tests {
         assert!(matches!(outcome, FilingOutcome::Stayed { .. }));
         assert_eq!(folders::list(&pool).await.unwrap().len(), before);
 
-        // Confident: made at the top level (an inbox parent is ignored).
-        let outcome = apply_decision(&pool, &note, &proposal(Some(TO_BE_FILED)), 0.7, 3, None)
+        // Confident: made at the top level (General parent is ignored).
+        let outcome = apply_decision(&pool, &note, &proposal(Some(GENERAL)), 0.7, 3, None)
             .await
             .unwrap();
         let FilingOutcome::Filed { folder_name, .. } = outcome else {
@@ -899,7 +899,7 @@ mod tests {
             panic!("expected Stayed");
         };
         let unchanged = notes::get(&pool, &note.id).await.unwrap();
-        assert_eq!(unchanged.folder_id, TO_BE_FILED);
+        assert_eq!(unchanged.folder_id, GENERAL);
         assert_eq!(unchanged.placed_by, "default");
 
         let recorded = list_decisions(&pool, 10).await.unwrap();
@@ -963,7 +963,7 @@ mod tests {
 
         filing::undo(&pool, &entry_id).await.unwrap();
         let restored = notes::get(&pool, &note.id).await.unwrap();
-        assert_eq!(restored.folder_id, TO_BE_FILED);
+        assert_eq!(restored.folder_id, GENERAL);
         assert_eq!(restored.placed_by, "default");
         assert!(tags::for_note(&pool, &note.id).await.unwrap().is_empty());
         // Once undone there is nothing left to undo.
@@ -978,7 +978,7 @@ mod tests {
     fn rule6_never_while_editing() {
         let note = notes::Note {
             id: "n".into(),
-            folder_id: TO_BE_FILED.into(),
+            folder_id: GENERAL.into(),
             title: String::new(),
             body_md: String::new(),
             created_at: String::new(),
@@ -986,6 +986,7 @@ mod tests {
             placed_by: "default".into(),
             created_by: "user".into(),
             encrypted: false,
+            is_style_sample: false,
         };
         assert!(should_run(&note, false));
         assert!(!should_run(&note, true));
@@ -1186,13 +1187,13 @@ mod tests {
             .await
             .unwrap();
         let profiles = folder_profiles(&pool).await.unwrap();
-        assert!(profiles.iter().all(|p| p.id != TO_BE_FILED));
+        assert!(profiles.iter().all(|p| p.id != GENERAL));
         let paper = profiles.iter().find(|p| p.id == papers.id).unwrap();
         assert_eq!(paper.path, "Research / Papers");
         assert_eq!(paper.titles, ["Attention"]);
         let state = note_state(&notes::Note {
             id: "n".into(),
-            folder_id: TO_BE_FILED.into(),
+            folder_id: GENERAL.into(),
             title: "T".into(),
             body_md: "body".into(),
             created_at: String::new(),
@@ -1200,6 +1201,7 @@ mod tests {
             placed_by: "default".into(),
             created_by: "user".into(),
             encrypted: false,
+            is_style_sample: false,
         });
         assert_eq!(state, "Title: T\n\nbody");
     }

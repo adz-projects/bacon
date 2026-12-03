@@ -419,7 +419,7 @@ pub async fn undo_changes(app: AppHandle, batch_id: String) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{test_pool, TO_BE_FILED};
+    use crate::db::{test_pool, GENERAL};
 
     #[test]
     fn steps_are_read_from_the_fenced_block() {
@@ -461,15 +461,15 @@ mod tests {
         let batch = apply(&pool, &steps).await;
         assert!(batch.lines.iter().all(|l| l.applied), "{:?}", batch.lines);
         let moved = notes::get(&pool, &note.id).await.unwrap();
+        assert_ne!(moved.folder_id, GENERAL);
         assert_eq!(moved.title, "Weeknight pasta");
-        assert_ne!(moved.folder_id, TO_BE_FILED);
 
         undo(&pool, batch.batch_id.as_deref().unwrap())
             .await
             .unwrap();
         let back = notes::get(&pool, &note.id).await.unwrap();
         assert_eq!(back.title, "Pasta");
-        assert_eq!(back.folder_id, TO_BE_FILED);
+        assert_eq!(back.folder_id, GENERAL);
         assert!(!folders::list(&pool)
             .await
             .unwrap()
@@ -494,7 +494,7 @@ mod tests {
         assert!(batch.batch_id.is_none());
         assert_eq!(
             notes::get(&pool, &note.id).await.unwrap().folder_id,
-            TO_BE_FILED
+            GENERAL
         );
     }
 }

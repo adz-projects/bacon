@@ -1,4 +1,5 @@
-// In-app drag and drop (notes, sources and folders), built on pointer events.
+// In-app drag and drop (notes, sources, and folders onto folders, genres, or
+// subjects), built on pointer events.
 //
 // Why not HTML5 `draggable`: Tauri's native file-drop handler is enabled on
 // the window (it is what hands us real file paths for OS drops), and on
@@ -7,17 +8,19 @@
 // unaffected, so internal moves use them and OS file drops keep using
 // `onDragDropEvent`.
 //
-// Drop targets are plain elements carrying `data-drop-folder="<folder id>"`;
-// the top-level drop zone carries `data-drop-folder="__root__"`.
+// Drop targets carry `data-drop-folder="<id>"`, `data-drop-genre="<id>"`,
+// or `data-drop-subject="<id>"`.
 
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { create } from 'zustand';
 import type { Folder } from '@/lib/types';
-import { TO_BE_FILED, useNotesStore, VAULT } from '@/stores/notesStore';
+import { useNotesStore, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
 export const ROOT_DROP = '__root__';
 export const DROP_ATTR = 'data-drop-folder';
+export const GENRE_DROP_ATTR = 'data-drop-genre';
+export const SUBJECT_DROP_ATTR = 'data-drop-subject';
 
 export type DragKind = 'note' | 'source' | 'folder';
 
@@ -31,21 +34,23 @@ export interface DragItem {
   group?: DragItem[];
 }
 
+export type DropTarget =
+  { kind: 'folder'; id: string } | { kind: 'genre'; id: string } | { kind: 'subject'; id: string };
+
 /** Everything a drag carries: the group, or the one item. */
 export function dragMembers(item: DragItem): DragItem[] {
   return item.group && item.group.length > 0 ? item.group : [item];
 }
 
 interface DndState {
-  /** The item being dragged, once the pointer has moved past the threshold. */
   item: DragItem | null;
   x: number;
   y: number;
-  /** The valid drop target under the pointer (folder id or ROOT_DROP). */
+  /** The valid folder drop target under the pointer (folder id or ROOT_DROP). */
   overId: string | null;
-  /** An OS file drag is over the window; `folderId` is the folder row under it, if any. */
+  /** Any valid drop target (folder, genre, or subject) under the pointer. */
+  overTarget: DropTarget | null;
   fileHover: { folderId: string | null } | null;
-  /** A folder the tree should reveal (expand to) after a drop. */
   revealFolderId: string | null;
 }
 
@@ -54,11 +59,11 @@ export const useDndStore = create<DndState>(() => ({
   x: 0,
   y: 0,
   overId: null,
+  overTarget: null,
   fileHover: null,
   revealFolderId: null,
 }));
 
-/** Whether `candidate` sits at or below `ancestor` in the folder tree. */
 export function isInside(folders: Folder[], candidate: string, ancestor: string): boolean {
   const byId = new Map(folders.map((f) => [f.id, f]));
   const seen = new Set<string>();
@@ -71,11 +76,9 @@ export function isInside(folders: Folder[], candidate: string, ancestor: string)
   return false;
 }
 
-/** The rules for what may be dropped where. The backend re-checks them. */
+/** Whether `item` may drop onto a folder `targetId`. */
 export function canDrop(item: DragItem, targetId: string, folders: Folder[]): boolean {
   if (item.group && item.group.length > 1) {
-    // A group lands only where every member may go, and somewhere at least
-    // one of them is not already.
     const members = item.group.map((m) => ({ ...m, group: undefined }));
     return (
       members.every(
@@ -85,16 +88,16 @@ export function canDrop(item: DragItem, targetId: string, folders: Folder[]): bo
   }
   if (targetId === ROOT_DROP) return item.kind === 'folder' && item.fromId !== null;
   if (!folders.some((f) => f.id === targetId)) return false;
-  // The vault holds notes and nothing else.
   if (targetId === VAULT && item.kind !== 'note') return false;
   if (item.kind === 'folder') {
-    return (
-      targetId !== TO_BE_FILED && // the inbox has no subfolders
-      targetId !== item.fromId && // already its parent
-      !isInside(folders, targetId, item.id) // not into itself or its own subtree
-    );
+    return targetId !== item.fromId && !isInside(folders, targetId, item.id);
   }
   return targetId !== item.fromId;
+}
+
+/** Whether `item` may drop onto a genre or subject target (non-vault notes/sources only). */
+export function canDropTaxonomy(item: DragItem): boolean {
+  return dragMembers(item).every((m) => m.kind !== 'folder' && m.fromId !== VAULT);
 }
 
 /** Folders a folder may be moved under (the keyboard-operable path). */
@@ -108,14 +111,28 @@ export function validParents(folder: Folder, folders: Folder[]): Folder[] {
   return folders.filter((f) => canDrop(item, f.id, folders));
 }
 
-function dropTargetAt(x: number, y: number): HTMLElement | null {
+function dropElementAt(x: number, y: number): { target: DropTarget } | null {
   const el = document.elementFromPoint(x, y);
-  return (el?.closest(`[${DROP_ATTR}]`) as HTMLElement | null) ?? null;
+  if (!el) return null;
+  const genreEl = el.closest(`[${GENRE_DROP_ATTR}]`) as HTMLElement | null;
+  if (genreEl) {
+    const id = genreEl.getAttribute(GENRE_DROP_ATTR);
+    if (id) return { target: { kind: 'genre', id } };
+  }
+  const subjectEl = el.closest(`[${SUBJECT_DROP_ATTR}]`) as HTMLElement | null;
+  if (subjectEl) {
+    const id = subjectEl.getAttribute(SUBJECT_DROP_ATTR);
+    if (id) return { target: { kind: 'subject', id } };
+  }
+  const folderEl = el.closest(`[${DROP_ATTR}]`) as HTMLElement | null;
+  const id = folderEl?.getAttribute(DROP_ATTR) ?? null;
+  return id ? { target: { kind: 'folder', id } } : null;
 }
 
 /** The folder row under a point in CSS pixels, ignoring the top-level zone. */
 export function folderIdAtPoint(x: number, y: number): string | null {
-  const id = dropTargetAt(x, y)?.getAttribute(DROP_ATTR) ?? null;
+  const el = document.elementFromPoint(x, y);
+  const id = (el?.closest(`[${DROP_ATTR}]`) as HTMLElement | null)?.getAttribute(DROP_ATTR) ?? null;
   return id && id !== ROOT_DROP ? id : null;
 }
 
@@ -125,21 +142,41 @@ export function folderIdAtPhysicalPoint(x: number, y: number): string | null {
   return folderIdAtPoint(x / ratio, y / ratio);
 }
 
-/** Move list rows to a folder exactly as dropping them there would (the
-    vault asks first, once; a move that changes nothing is skipped). */
 export async function moveItemsTo(items: DragItem[], targetId: string): Promise<void> {
   if (items.length === 0) return;
-  await performDrop(items.length > 1 ? { ...items[0], group: items } : items[0], targetId);
+  await performDrop(items.length > 1 ? { ...items[0], group: items } : items[0], {
+    kind: 'folder',
+    id: targetId,
+  });
 }
 
-async function performDrop(item: DragItem, targetId: string): Promise<void> {
+async function performDrop(item: DragItem, target: DropTarget): Promise<void> {
   const store = useNotesStore.getState();
+
+  if (target.kind === 'genre' || target.kind === 'subject') {
+    if (!canDropTaxonomy(item)) return;
+    const members = dragMembers(item);
+    try {
+      for (const m of members) {
+        if (m.kind === 'folder') continue;
+        if (target.kind === 'genre') {
+          await store.setItemGenre(m.kind, m.id, target.id);
+        } else {
+          await store.addItemSubject(m.kind, m.id, target.id);
+        }
+      }
+    } catch (e) {
+      useToastStore.getState().show(String(e), 'warn');
+    }
+    return;
+  }
+
+  const targetId = target.id;
   if (item.group && item.group.length > 1) {
     try {
       const moving = item.group.filter((m) => m.fromId !== targetId);
       const notes = moving.filter((m) => m.kind === 'note');
       if (targetId === VAULT) {
-        // One question for the whole group (only notes can go there).
         useNotesStore.setState({
           pendingVaultMove: {
             ids: notes.map((n) => n.id),
@@ -173,7 +210,6 @@ const DRAG_THRESHOLD_PX = 5;
 const EDGE_ZONE_PX = 32;
 const EDGE_SCROLL_PX = 12;
 
-/** Scroll the folder tree when the pointer hovers near its top or bottom edge. */
 function autoScroll(x: number, y: number) {
   const el = document.querySelector<HTMLElement>('.folders-pane .tree');
   if (!el) return;
@@ -184,12 +220,6 @@ function autoScroll(x: number, y: number) {
     el.scrollTop += EDGE_SCROLL_PX;
 }
 
-/**
- * Start tracking a possible drag from a pointer-down. Nothing happens until
- * the pointer travels past a small threshold, so plain clicks are untouched;
- * after a real drag the trailing click is swallowed so it cannot open the row.
- * Escape, losing focus or a cancelled pointer abandons the drag.
- */
 export function beginPointerDrag(e: ReactPointerEvent<HTMLElement>, item: DragItem): void {
   if (e.button !== 0 || e.pointerType === 'touch') return;
   const startX = e.clientX;
@@ -200,14 +230,23 @@ export function beginPointerDrag(e: ReactPointerEvent<HTMLElement>, item: DragIt
   let raf = 0;
 
   const refresh = () => {
-    const targetId = dropTargetAt(x, y)?.getAttribute(DROP_ATTR) ?? null;
+    const found = dropElementAt(x, y);
     const folders = useNotesStore.getState().folders;
-    const overId = targetId && canDrop(item, targetId, folders) ? targetId : null;
-    useDndStore.setState({ x, y, overId });
+    let overTarget: DropTarget | null = null;
+    let overId: string | null = null;
+    if (found) {
+      if (found.target.kind === 'folder') {
+        if (canDrop(item, found.target.id, folders)) {
+          overTarget = found.target;
+          overId = found.target.id;
+        }
+      } else if (canDropTaxonomy(item)) {
+        overTarget = found.target;
+      }
+    }
+    useDndStore.setState({ x, y, overId, overTarget });
   };
 
-  // Hit-testing every frame (not just on pointer moves) keeps the highlight
-  // right while the tree auto-scrolls under a stationary pointer.
   const tick = () => {
     autoScroll(x, y);
     refresh();
@@ -222,7 +261,7 @@ export function beginPointerDrag(e: ReactPointerEvent<HTMLElement>, item: DragIt
       active = true;
       document.documentElement.classList.add('is-dragging');
       window.getSelection()?.removeAllRanges();
-      useDndStore.setState({ item, x, y, overId: null });
+      useDndStore.setState({ item, x, y, overId: null, overTarget: null });
       raf = requestAnimationFrame(tick);
     }
   };
@@ -235,17 +274,16 @@ export function beginPointerDrag(e: ReactPointerEvent<HTMLElement>, item: DragIt
     window.removeEventListener('blur', onCancel);
     cancelAnimationFrame(raf);
     if (!active) return;
-    const { overId } = useDndStore.getState();
+    const { overTarget } = useDndStore.getState();
     document.documentElement.classList.remove('is-dragging');
-    useDndStore.setState({ item: null, overId: null });
-    // The click that follows this pointer-up must not activate the row.
+    useDndStore.setState({ item: null, overId: null, overTarget: null });
     const swallow = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
     };
     window.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener('click', swallow, true), 100);
-    if (commit && overId) void performDrop(item, overId);
+    if (commit && overTarget) void performDrop(item, overTarget);
   };
 
   const onUp = () => end(true);

@@ -22,6 +22,7 @@ anyhow = "1"
 rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
+bacon-taxonomy = { path = "../bacon-taxonomy" }
 # Same resolved version the engine and Bacon pin (one libsqlite3-sys).
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "chrono"] }
 # Vector search reuses the engine's embedder: discover the shared daemon and

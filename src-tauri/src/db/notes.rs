@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 
 use crate::vault;
 
-use super::{new_id, now, TO_BE_FILED, VAULT};
+use super::{new_id, now, GENERAL, VAULT};
 
 /// What a locked note's title reads as in a list.
 const LOCKED_TITLE: &str = "Locked note";
@@ -25,6 +25,8 @@ pub struct Note {
     /// Stored sealed (a note in an encrypted vault); `title` and `body_md`
     /// here are the opened text.
     pub encrypted: bool,
+    /// Marked by the user as a writing sample for Style Calibration.
+    pub is_style_sample: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +51,7 @@ type NoteRow = (
     String,
     String,
     i64,
+    i64,
 );
 
 /// A row as stored; sealed text is opened with the vault key, so a locked
@@ -70,10 +73,11 @@ fn from_row(row: NoteRow) -> Result<Note, String> {
         placed_by: row.6,
         created_by: row.7,
         encrypted,
+        is_style_sample: row.9 != 0,
     })
 }
 
-const SELECT: &str = "SELECT id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted FROM notes";
+const SELECT: &str = "SELECT id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted, is_style_sample FROM notes";
 
 pub async fn list(
     pool: &SqlitePool,
@@ -146,7 +150,7 @@ pub async fn list_full(pool: &SqlitePool, folder_id: &str) -> Result<Vec<Note>, 
     rows.into_iter().map(from_row).collect()
 }
 
-/// A new note lands in `To Be Filed` with `placed_by = 'default'` unless the
+/// A new note lands in `General` with `placed_by = 'default'` unless the
 /// user creates it inside a specific folder.
 pub async fn create_note(
     pool: &SqlitePool,
@@ -165,7 +169,7 @@ pub async fn create_note(
             }
             (id.to_string(), "user")
         }
-        None => (TO_BE_FILED.to_string(), "default"),
+        None => (GENERAL.to_string(), "default"),
     };
     let stamp = now();
     // A note made in an encrypted vault is stored sealed from the start.
@@ -180,6 +184,7 @@ pub async fn create_note(
         placed_by: placed_by.to_string(),
         created_by: "user".to_string(),
         encrypted: sealed,
+        is_style_sample: false,
     };
     let (stored_title, stored_body) = if sealed {
         vault::with_key(|key| Ok((vault::seal(key, &note.title)?, vault::seal(key, "")?)))?
@@ -187,8 +192,8 @@ pub async fn create_note(
         (note.title.clone(), note.body_md.clone())
     };
     sqlx::query(
-        "INSERT INTO notes (id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO notes (id, folder_id, title, body_md, created_at, updated_at, placed_by, created_by, encrypted, is_style_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
     )
     .bind(&note.id)
     .bind(&note.folder_id)
@@ -318,8 +323,12 @@ pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<N
             let mut purge = vec![
                 "DELETE FROM chunks WHERE note_id = ?",
                 "DELETE FROM filing_decisions WHERE note_id = ?",
-                // Tag names show in the sidebar for everyone looking at the screen.
+                // Tag names and subjects show in the sidebar for everyone looking at the screen.
                 "DELETE FROM note_tags WHERE note_id = ?",
+                "DELETE FROM item_classifications WHERE item_kind = 'note' AND item_id = ?",
+                "DELETE FROM item_subjects WHERE item_kind = 'note' AND item_id = ?",
+                "DELETE FROM pending_tasks WHERE target_id = ?",
+                "UPDATE notes SET is_style_sample = 0 WHERE id = ?",
             ];
             if seal_it {
                 purge.push("DELETE FROM note_versions WHERE note_id = ?");
@@ -347,7 +356,39 @@ pub async fn move_note(pool: &SqlitePool, id: &str, folder_id: &str) -> Result<N
     get(pool, id).await
 }
 
+/// Mark or unmark a note as a writing sample for Style Calibration. Vault
+/// notes can never be style samples.
+pub async fn set_style_sample(
+    pool: &SqlitePool,
+    id: &str,
+    is_sample: bool,
+) -> Result<Note, String> {
+    if is_sample && in_vault(pool, id).await? {
+        return Err("Vault notes cannot be used for style calibration".to_string());
+    }
+    let res = sqlx::query("UPDATE notes SET is_style_sample = ? WHERE id = ?")
+        .bind(i64::from(is_sample))
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Err("That note does not exist".to_string());
+    }
+    get(pool, id).await
+}
+
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM item_classifications WHERE item_kind = 'note' AND item_id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM item_subjects WHERE item_kind = 'note' AND item_id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM notes WHERE id = ?")
         .bind(id)
         .execute(pool)
@@ -454,10 +495,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_note_defaults_to_to_be_filed() {
+    async fn a_new_note_defaults_to_general() {
         let pool = test_pool().await;
         let note = create_note(&pool, None, "Untitled").await.unwrap();
-        assert_eq!(note.folder_id, TO_BE_FILED);
+        assert_eq!(note.folder_id, GENERAL);
         assert_eq!(note.placed_by, "default");
         assert_eq!(note.created_by, "user");
     }

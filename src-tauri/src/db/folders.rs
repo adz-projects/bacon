@@ -1,10 +1,10 @@
-//! Folders: a Zotero-style tree. A note lives in exactly one folder. The
-//! system folder `To Be Filed` cannot be renamed, moved or deleted.
+//! Folders: a Zotero-style tree. A note lives in one folder. `General` and
+//! `Vault` cannot be renamed or deleted.
 
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::{new_id, GENERAL, TO_BE_FILED, VAULT};
+use super::{new_id, GENERAL, VAULT};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
@@ -42,7 +42,6 @@ pub async fn create_folder(
         return Err("A folder needs a name".to_string());
     }
     super::refuse_vault(parent_id)?;
-    super::refuse_inbox_parent(parent_id)?;
     if let Some(parent) = parent_id {
         let exists: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = ?")
             .bind(parent)
@@ -74,7 +73,7 @@ pub async fn rename(pool: &SqlitePool, id: &str, name: &str) -> Result<(), Strin
     if name.is_empty() {
         return Err("A folder needs a name".to_string());
     }
-    if id == TO_BE_FILED || id == VAULT {
+    if id == VAULT {
         return Err("The system folder cannot be renamed".to_string());
     }
     if id == GENERAL {
@@ -94,11 +93,10 @@ pub async fn move_folder(
     id: &str,
     new_parent: Option<&str>,
 ) -> Result<(), String> {
-    if id == TO_BE_FILED || id == VAULT {
+    if id == VAULT {
         return Err("The system folder cannot be moved".to_string());
     }
     super::refuse_vault(new_parent)?;
-    super::refuse_inbox_parent(new_parent)?;
     // Check and move in one IMMEDIATE transaction: two moves at once (A under
     // B, B under A) must not both pass the check and make a cycle.
     let mut tx = pool
@@ -146,10 +144,10 @@ async fn is_descendant(
     Ok(false)
 }
 
-/// Delete a folder: its subfolders move up to its parent, its notes move to
-/// `To Be Filed` (nothing is ever deleted with a folder).
+/// Delete a folder: its subfolders move up to its parent, its notes and
+/// sources move to `General` (nothing is ever deleted with a folder).
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
-    if id == TO_BE_FILED || id == VAULT {
+    if id == VAULT {
         return Err("The system folder cannot be deleted".to_string());
     }
     if id == GENERAL {
@@ -170,7 +168,18 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     sqlx::query("UPDATE notes SET folder_id = ?, placed_by = 'default' WHERE folder_id = ?")
-        .bind(TO_BE_FILED)
+        .bind(GENERAL)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE sources SET folder_id = ? WHERE folder_id = ?")
+        .bind(GENERAL)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE conversations SET scope_folder_id = NULL WHERE scope_folder_id = ?")
         .bind(id)
         .execute(&mut *tx)
         .await
@@ -188,14 +197,6 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::db::{notes, test_pool};
-
-    #[tokio::test]
-    async fn the_system_folder_is_protected() {
-        let pool = test_pool().await;
-        assert!(rename(&pool, TO_BE_FILED, "x").await.is_err());
-        assert!(move_folder(&pool, TO_BE_FILED, None).await.is_err());
-        assert!(delete(&pool, TO_BE_FILED).await.is_err());
-    }
 
     #[tokio::test]
     async fn the_vault_is_a_protected_folder_that_holds_notes_only() {
@@ -246,7 +247,7 @@ mod tests {
         let child = folders.iter().find(|f| f.id == child.id).unwrap();
         assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
         let moved = notes::get(&pool, &note.id).await.unwrap();
-        assert_eq!(moved.folder_id, TO_BE_FILED);
+        assert_eq!(moved.folder_id, GENERAL);
         assert_eq!(moved.placed_by, "default");
     }
 
@@ -267,14 +268,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(subtree.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn to_be_filed_takes_no_subfolders() {
-        let pool = test_pool().await;
-        assert!(create_folder(&pool, "x", Some(TO_BE_FILED)).await.is_err());
-        let f = create_folder(&pool, "f", None).await.unwrap();
-        assert!(move_folder(&pool, &f.id, Some(TO_BE_FILED)).await.is_err());
     }
 
     #[tokio::test]

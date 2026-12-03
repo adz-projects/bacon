@@ -3,7 +3,7 @@ import { ipc, onApprovalDecided, onFilingFiled, onProviderSwitched } from '@/lib
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
-import { TO_BE_FILED, useNotesStore } from '@/stores/notesStore';
+import { GENERAL, useNotesStore } from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useStackStore } from '@/stores/stackStore';
@@ -157,7 +157,7 @@ export default function App() {
         }
       }
       // A new note from anywhere: in the open note's (or source's) folder,
-      // else the folder being browsed (To Be Filed when there is none).
+      // else the folder being browsed (General when there is none).
       const newNote = parseShortcut(bindings.newNote);
       if (!e.defaultPrevented && newNote && matchesShortcut(e, newNote)) {
         e.preventDefault();
@@ -168,7 +168,7 @@ export default function App() {
           notes.currentNote?.folder_id ?? notes.currentSource?.folder_id ?? notes.selectedFolderId;
         route.goto('notes');
         void notes
-          .createNote(folder === TO_BE_FILED ? null : folder)
+          .createNote(folder === GENERAL ? null : folder)
           .catch((err) => useToastStore.getState().show(String(err), 'warn'));
         return;
       }

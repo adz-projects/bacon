@@ -19,7 +19,7 @@ import { summarizeImport } from '@/lib/importSummary';
 import type { ThreadView, Version } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
-import { setEditorFlush, useNotesStore, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { setEditorFlush, useNotesStore, GENERAL, VAULT } from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -33,7 +33,6 @@ import {
   HistoryIcon,
   NewNoteIcon,
   PartnerIcon,
-  TagIcon,
 } from './editor/icons';
 import NoteMoreMenu from './NoteMoreMenu';
 import { NO_MARKS, type CiteContext, type LinkContext, type MarkState } from './editor/formatting';
@@ -42,7 +41,7 @@ import LinkDialog from './LinkDialog';
 import SectionJump from './SectionJump';
 import HistoryView from './HistoryView';
 import DiffBar from './DiffBar';
-import TagsEditor from './TagsEditor';
+import TaxonomyBar from './TaxonomyBar';
 import ThreadPanel, { type DraftComment, type PanelTab } from './ThreadPanel';
 import FolderTree from './FolderTree';
 import NoteList from './NoteList';
@@ -82,7 +81,7 @@ export default function NotesView() {
         note?.folder_id ??
         store.currentSource?.folder_id ??
         store.selectedFolderId ??
-        TO_BE_FILED;
+        GENERAL;
       try {
         const results = await ipc.importFiles(targetFolder, paths);
         if (!hoveredFolder && note) {
@@ -179,13 +178,13 @@ export default function NotesView() {
 function NoteEditorView() {
   const note = useNotesStore((s) => s.currentNote)!;
   const folders = useNotesStore((s) => s.folders);
-  const currentTags = useNotesStore((s) => s.currentTags);
   const historyOpen = useNotesStore((s) => s.historyOpen);
   const setHistoryOpen = useNotesStore((s) => s.setHistoryOpen);
   const saveCurrent = useNotesStore((s) => s.saveCurrent);
   const snapshotIfDirty = useNotesStore((s) => s.snapshotIfDirty);
   const moveCurrent = useNotesStore((s) => s.moveCurrent);
   const deleteCurrent = useNotesStore((s) => s.deleteCurrent);
+  const setNoteStyleSample = useNotesStore((s) => s.setNoteStyleSample);
   const openSource = useNotesStore((s) => s.openSource);
   const createNote = useNotesStore((s) => s.createNote);
   const pendingInsert = useNotesStore((s) => s.pendingInsert);
@@ -205,7 +204,6 @@ function NoteEditorView() {
   const stats = useMemo(() => textStats(deferredBody), [deferredBody]);
   const [linkContext, setLinkContext] = useState<LinkContext | null>(null);
   const [citeContext, setCiteContext] = useState<CiteContext | null>(null);
-  const [tagsOpen, setTagsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<PanelTab>('comments');
@@ -590,7 +588,7 @@ function NoteEditorView() {
   // one opens in the same folder, carrying the selected text if there is any.
   const startNewNote = async () => {
     const carried = controllerRef.current?.getSelection()?.text ?? '';
-    const folder = note.folder_id === TO_BE_FILED ? null : note.folder_id;
+    const folder = note.folder_id === GENERAL ? null : note.folder_id;
     try {
       await createNote(folder, carried);
     } catch (e) {
@@ -661,30 +659,6 @@ function NoteEditorView() {
           placeholder="Untitled"
           aria-label="Note title"
         />
-        {/* One button style throughout (option B): tags and folder are icons
-            whose names show on hover; the everyday actions are icon + word;
-            Export and Delete live in the ⋯ menu. The folder icon is the folder
-            <select> itself (transparent over the icon), so moving the note
-            stays one keyboard-operable control. */}
-        {note.folder_id !== VAULT && (
-          <button
-            className={`header-btn${currentTags.length > 0 ? ' has-value' : ''}`}
-            onClick={() => setTagsOpen(true)}
-            title={
-              currentTags.length > 0
-                ? `Tags: ${currentTags.map((t) => t.name).join(', ')}`
-                : 'No tags — click to add'
-            }
-            aria-label={
-              currentTags.length > 0
-                ? `Tags: ${currentTags.map((t) => t.name).join(', ')}. Edit tags`
-                : 'Add tags'
-            }
-          >
-            <TagIcon />
-            {currentTags.length > 0 && <span className="header-count">{currentTags.length}</span>}
-          </button>
-        )}
         <span
           className="header-btn header-folder"
           title={`Folder: ${folderPath(folders, note.folder_id)}`}
@@ -770,8 +744,21 @@ function NoteEditorView() {
           <DiffIcon />
           Diff
         </button>
-        <NoteMoreMenu onExport={() => setExportOpen(true)} onDelete={() => setDeleting(true)} />
+        <NoteMoreMenu
+          onExport={() => setExportOpen(true)}
+          onDelete={() => setDeleting(true)}
+          isStyleSample={note.is_style_sample}
+          onToggleStyleSample={
+            note.folder_id !== VAULT
+              ? () =>
+                  void setNoteStyleSample(note.id, !note.is_style_sample).catch((err) =>
+                    useToastStore.getState().show(String(err), 'warn')
+                  )
+              : undefined
+          }
+        />
       </div>
+      {note.folder_id !== VAULT && <TaxonomyBar kind="note" id={note.id} />}
       {diffOpen && (
         <DiffBar
           noteId={note.id}
@@ -901,7 +888,6 @@ function NoteEditorView() {
           }}
         />
       )}
-      {tagsOpen && <TagsEditor onClose={() => setTagsOpen(false)} />}
       {exportOpen && <ExportNoteDialog onClose={() => setExportOpen(false)} />}
       {deleting && (
         <ConfirmDialog

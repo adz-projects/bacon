@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Folder } from './types';
-import { ROOT_DROP, canDrop, isInside, validParents, type DragItem } from './dnd';
+import { ROOT_DROP, canDrop, canDropTaxonomy, isInside, validParents, type DragItem } from './dnd';
 
-// To Be Filed (system), A > B > C, and an unrelated D.
+// General (ordinary, protected), A > B > C, and an unrelated D.
 const folders: Folder[] = [
-  { id: 'to-be-filed', parent_id: null, name: 'To Be Filed', is_system: true },
+  { id: 'general', parent_id: null, name: 'General', is_system: false },
   { id: 'a', parent_id: null, name: 'A', is_system: false },
   { id: 'b', parent_id: 'a', name: 'B', is_system: false },
   { id: 'c', parent_id: 'b', name: 'C', is_system: false },
@@ -60,7 +60,7 @@ describe('canDrop — folders', () => {
         folders.find((f) => f.id === 'b')!,
         folders
       ).map((f) => f.id)
-    ).toEqual(['d']); // To Be Filed takes no subfolders
+    ).toEqual(['general', 'd']);
   });
 });
 
@@ -69,7 +69,7 @@ describe('canDrop — notes and sources', () => {
 
   it('allows any other folder', () => {
     expect(canDrop(note, 'b', folders)).toBe(true);
-    expect(canDrop(note, 'to-be-filed', folders)).toBe(true);
+    expect(canDrop(note, 'general', folders)).toBe(true);
   });
 
   it('refuses its own folder and the top-level zone', () => {
@@ -81,6 +81,15 @@ describe('canDrop — notes and sources', () => {
     const source: DragItem = { kind: 'source', id: 's1', label: 'Paper', fromId: 'd' };
     expect(canDrop(source, 'a', folders)).toBe(true);
     expect(canDrop(source, 'd', folders)).toBe(false);
+  });
+
+  it('allows taxonomy drops for non-vault notes and sources, never folders or vault', () => {
+    const source: DragItem = { kind: 'source', id: 's1', label: 'Paper', fromId: 'd' };
+    const vaulted: DragItem = { kind: 'note', id: 'nv', label: 'Secret', fromId: 'vault' };
+    expect(canDropTaxonomy(note)).toBe(true);
+    expect(canDropTaxonomy(source)).toBe(true);
+    expect(canDropTaxonomy(folder('a'))).toBe(false);
+    expect(canDropTaxonomy(vaulted)).toBe(false);
   });
 });
 

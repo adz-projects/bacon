@@ -577,7 +577,7 @@ mod tests {
         );
         assert!(notes::in_vault(&pool, &note.id).await.unwrap());
         // Out again: it is a normal note, and can be indexed.
-        let out = notes::move_note(&pool, &note.id, crate::db::TO_BE_FILED)
+        let out = notes::move_note(&pool, &note.id, crate::db::GENERAL)
             .await
             .unwrap();
         assert!(!out.encrypted);
@@ -613,7 +613,7 @@ mod tests {
         );
         assert_eq!(
             notes::get(&pool, &note.id).await.unwrap().folder_id,
-            crate::db::TO_BE_FILED
+            crate::db::GENERAL
         );
 
         unlock(&pool, "long enough pw").await.unwrap();
@@ -636,7 +636,7 @@ mod tests {
         );
 
         // Out of the vault, opened again.
-        let out = notes::move_note(&pool, &note.id, crate::db::TO_BE_FILED)
+        let out = notes::move_note(&pool, &note.id, crate::db::GENERAL)
             .await
             .unwrap();
         assert_eq!(

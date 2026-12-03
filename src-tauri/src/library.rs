@@ -15,7 +15,7 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager};
 
 use crate::bigtiny::{chat::HistoryMessage, embeddings};
-use crate::db::{search, TO_BE_FILED};
+use crate::db::search;
 use crate::state::AppState;
 
 /// Passages fetched per question, and the most characters of them that go
@@ -239,13 +239,8 @@ pub async fn library_map(pool: &SqlitePool, scope: Option<&[String]>) -> Result<
         let folder_notes: Vec<&&NoteRow> = notes.iter().filter(|n| n.2 == folder.id).collect();
         let folder_sources: Vec<&&SourceRow> =
             sources.iter().filter(|s| s.3 == folder.id).collect();
-        let inbox = if folder.id == TO_BE_FILED {
-            " - inbox for notes not yet filed"
-        } else {
-            ""
-        };
         out.push_str(&format!(
-            "{pad}FOLDER \"{}\" [{}]{inbox} ({} notes, {} sources)\n",
+            "{pad}FOLDER \"{}\" [{}] ({} notes, {} sources)\n",
             folder.name,
             folder.id,
             folder_notes.len(),
@@ -863,7 +858,7 @@ mod tests {
 
         let map = library_map(&pool, None).await.unwrap();
         assert!(map.contains("Totals: 2 notes, 1 sources"));
-        assert!(map.contains("FOLDER \"To Be Filed\" [to-be-filed] - inbox"));
+        assert!(map.contains("FOLDER \"General\" [general]"));
         assert!(map.contains("note \"Loose thought\""));
         assert!(map.contains(&format!("FOLDER \"Research\" [{}]", research.id)));
         assert!(map.contains("note \"Budget ideas\""));

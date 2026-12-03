@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ipc, onFilingChanged } from '@/lib/ipc';
 import type { FilingDecision } from '@/lib/types';
 import { useConfigStore } from '@/stores/configStore';
-import { useNotesStore, TO_BE_FILED } from '@/stores/notesStore';
+import { useNotesStore, GENERAL } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
 
@@ -77,7 +77,7 @@ export default function FilingPanel() {
         </p>
       )}
       {decisions.map((d) => {
-        const moved = d.current_folder_id !== (d.corrected_to ?? d.folder_id ?? TO_BE_FILED);
+        const moved = d.current_folder_id !== (d.corrected_to ?? d.folder_id ?? GENERAL);
         const runnersUp = d.alternatives.filter((a) => a.folder_id !== d.folder_id).slice(0, 2);
         return (
           <div className="card" key={d.id}>
@@ -147,7 +147,7 @@ export default function FilingPanel() {
                   Undo
                 </button>
               )}
-              {d.current_folder_id === TO_BE_FILED && (
+              {d.current_folder_id === GENERAL && (
                 <button
                   className="ghost-btn"
                   onClick={() => void run(() => ipc.refileNote(d.note_id))}

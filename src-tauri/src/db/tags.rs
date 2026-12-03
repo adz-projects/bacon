@@ -342,7 +342,7 @@ mod tests {
     async fn sources_take_tags_and_keep_them_alive() {
         let pool = test_pool().await;
         let note = notes::create_note(&pool, None, "n").await.unwrap();
-        let src = crate::db::sources::create(&pool, crate::db::TO_BE_FILED, "md", "s", "", "fp")
+        let src = crate::db::sources::create(&pool, crate::db::GENERAL, "md", "s", "", "fp")
             .await
             .unwrap();
         let a = create_tag(&pool, "a").await.unwrap();

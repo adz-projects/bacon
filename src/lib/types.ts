@@ -188,6 +188,8 @@ export interface Note {
   created_by: 'user' | 'tool';
   /** Stored sealed (a note in an encrypted vault); the text here is opened. */
   encrypted: boolean;
+  /** Marked by the user as a writing sample for Style Calibration. */
+  is_style_sample: boolean;
 }
 
 export interface NoteSummary {
@@ -642,4 +644,164 @@ export interface BaconMcpStatus {
   claude_detected: boolean;
   claude_state: AppMcpState;
   installed_command: string | null;
+}
+
+// --- Genre & Subject Taxonomy ---
+
+export interface GenreInfo {
+  id: string;
+  name: string;
+  family: string;
+  definition: string;
+  default_schema_type: string;
+  allowed_schema_types: string[];
+  main_entity_types: string[];
+  is_local: boolean;
+}
+
+export interface Subject {
+  id: string;
+  name: string;
+  description: string;
+  status: 'provisional' | 'established';
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubjectSummary {
+  id: string;
+  name: string;
+  description: string;
+  status: 'provisional' | 'established';
+  created_by: string;
+  aliases: string[];
+  item_count: number;
+  updated_at: string;
+}
+
+export interface ItemClassification {
+  item_kind: 'note' | 'source';
+  item_id: string;
+  genre_id: string;
+  genre_name: string;
+  schema_type: string;
+  main_entity_type: string | null;
+  set_by: string;
+  confidence: number;
+  reason: string;
+  confirmed_at: string | null;
+  needs_look: boolean;
+  needs_look_reason: string | null;
+  sorted_word_count: number;
+  sorted_fingerprint: string;
+  updated_at: string;
+}
+
+export interface ItemSubjectView {
+  subject_id: string;
+  name: string;
+  description: string;
+  status: 'provisional' | 'established';
+  is_primary: boolean;
+  set_by: string;
+  confidence: number;
+  reason: string;
+  confirmed_at: string | null;
+  assigned_at: string;
+}
+
+export interface ItemTaxonomy {
+  classification: ItemClassification | null;
+  subjects: ItemSubjectView[];
+}
+
+export interface SidebarChildCount {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface SidebarGenre {
+  id: string;
+  name: string;
+  family: string;
+  count: number;
+  latest_at: string;
+  subjects: SidebarChildCount[];
+}
+
+export interface SidebarSubject {
+  id: string;
+  name: string;
+  description: string;
+  status: 'provisional' | 'established';
+  count: number;
+  latest_at: string;
+  genres: SidebarChildCount[];
+}
+
+export interface SidebarTaxonomy {
+  needs_look_count: number;
+  genres: SidebarGenre[];
+  subjects: SidebarSubject[];
+}
+
+export interface ItemFilter {
+  genre_id: string | null;
+  schema_type: string | null;
+  subject_ids: string[];
+  folder_id: string | null;
+  needs_look: boolean;
+}
+
+export interface FilteredNote extends NoteSummary {
+  genre_id: string | null;
+  genre_name: string | null;
+  primary_subject: string | null;
+  needs_look: boolean;
+}
+
+export interface FilteredSource extends Source {
+  genre_id: string | null;
+  genre_name: string | null;
+  primary_subject: string | null;
+  needs_look: boolean;
+}
+
+export interface FilteredItems {
+  notes: FilteredNote[];
+  sources: FilteredSource[];
+}
+
+export interface SmartView {
+  id: string;
+  name: string;
+  filter: ItemFilter;
+  created_at: string;
+}
+
+export interface SortingLogEntry {
+  id: string;
+  batch_id: string | null;
+  kind: string;
+  item_kind: string | null;
+  item_id: string | null;
+  summary: string;
+  created_at: string;
+  undone_at: string | null;
+  is_undoable: boolean;
+}
+
+export interface SortingMetricsSummary {
+  total_sorted: number;
+  needs_look_count: number;
+  total_subjects: number;
+  provisional_subjects: number;
+  corrections_30d: number;
+  sorts_30d: number;
+  merges_applied: number;
+  merges_undone: number;
+  splits_applied: number;
+  splits_undone: number;
 }

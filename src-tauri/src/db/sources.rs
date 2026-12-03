@@ -165,6 +165,16 @@ pub async fn move_to_folder(
 }
 
 pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
+    sqlx::query("DELETE FROM item_classifications WHERE item_kind = 'source' AND item_id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM item_subjects WHERE item_kind = 'source' AND item_id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM sources WHERE id = ?")
         .bind(id)
         .execute(pool)
@@ -173,10 +183,34 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Record imported metadata hints (JSON-LD / OpenGraph / DOI / file kind).
+pub async fn set_imported_meta(
+    pool: &SqlitePool,
+    id: &str,
+    meta_json: Option<&str>,
+) -> Result<(), String> {
+    sqlx::query("UPDATE sources SET imported_meta_json = ? WHERE id = ?")
+        .bind(meta_json)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn get_imported_meta(pool: &SqlitePool, id: &str) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT imported_meta_json FROM sources WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())
+        .map(|opt| opt.flatten())
+}
+
 /// Make an imported source an ordinary, editable note, in the same place: the
 /// same folder and title, its extracted text as the body. The source (and its
 /// chunks) go in the same transaction, so the text is never in the library
-/// twice. A source waiting in To Be Filed stays fileable as a note. Returns the
+/// twice. A source waiting in General stays default-placed as a note. Returns the
 /// new note's id; the caller indexes it and removes the kept original.
 pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, String> {
     let source = get(pool, id).await?;
@@ -189,7 +223,7 @@ pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, Stri
     }
     let note_id = super::new_id("note");
     let stamp = super::now();
-    let placed_by = if source.folder_id == super::TO_BE_FILED {
+    let placed_by = if source.folder_id == super::GENERAL {
         "default"
     } else {
         "user"
@@ -212,10 +246,28 @@ pub async fn convert_to_note(pool: &SqlitePool, id: &str) -> Result<String, Stri
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    // The source's tags stay with the text.
+    // The source's tags, classification, and subjects stay with the text.
     sqlx::query(
         "INSERT INTO note_tags (note_id, tag_id, added_by)
          SELECT ?, tag_id, added_by FROM source_tags WHERE source_id = ?",
+    )
+    .bind(&note_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE item_classifications SET item_kind = 'note', item_id = ?
+         WHERE item_kind = 'source' AND item_id = ?",
+    )
+    .bind(&note_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE item_subjects SET item_kind = 'note', item_id = ?
+         WHERE item_kind = 'source' AND item_id = ?",
     )
     .bind(&note_id)
     .bind(id)
@@ -522,11 +574,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_source_in_to_be_filed_stays_fileable_as_a_note() {
+    async fn a_source_in_general_stays_default_placed_as_a_note() {
         let pool = test_pool().await;
         let source = create(
             &pool,
-            crate::db::TO_BE_FILED,
+            crate::db::GENERAL,
             "html",
             "Page",
             "/tmp/p.html",
@@ -563,7 +615,7 @@ mod tests {
         let pool = test_pool().await;
         let source = create(
             &pool,
-            crate::db::TO_BE_FILED,
+            crate::db::GENERAL,
             "html",
             "Page",
             "/tmp/p.html",

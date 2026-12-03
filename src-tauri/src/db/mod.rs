@@ -11,10 +11,13 @@ pub mod folders;
 pub mod notes;
 pub mod partners;
 pub mod search;
+pub mod sorting_log;
 pub mod source_notes;
 pub mod sources;
 pub mod style_evidence;
+pub mod subjects;
 pub mod tags;
+pub mod taxonomy;
 pub mod vectors;
 pub mod versions;
 
@@ -25,22 +28,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 
-pub const TO_BE_FILED: &str = "to-be-filed";
-/// The starting ordinary folder: not a system folder (auto-filing and
-/// retrieval still use it), but never renamed or deleted.
+/// The starting ordinary folder: not a system folder (retrieval and sorting
+/// still use it), but never renamed or deleted. New notes land here by default.
 pub const GENERAL: &str = "general";
 /// The vault folder: notes only, never read by a model, optionally encrypted
 /// (see `crate::vault`).
 pub const VAULT: &str = "vault";
-
-/// To Be Filed is the inbox: notes and sources wait there, but it has no
-/// subfolders.
-pub fn refuse_inbox_parent(parent_id: Option<&str>) -> Result<(), String> {
-    if parent_id == Some(TO_BE_FILED) {
-        return Err("To Be Filed has no subfolders".to_string());
-    }
-    Ok(())
-}
 
 /// The vault holds notes and nothing else: no subfolders, no sources.
 pub fn refuse_vault(folder_id: Option<&str>) -> Result<(), String> {
@@ -165,14 +158,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn migrations_create_the_system_folder() {
+    async fn migrations_create_general_and_vault_folders() {
         let pool = test_pool().await;
-        let name: String = sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
-            .bind(TO_BE_FILED)
+        let general: String = sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
+            .bind(GENERAL)
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(name, "To Be Filed");
+        assert_eq!(general, "General");
+        let tbf: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = 'to-be-filed'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(tbf.is_none());
     }
 
     /// Verifies the bundled SQLite actually has FTS5 compiled in, and that

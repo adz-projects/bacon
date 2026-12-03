@@ -17,6 +17,12 @@ vi.mock('@/lib/ipc', () => ({
     listNotes: vi.fn(async () => []),
     listTags: vi.fn(async () => []),
     listSources: vi.fn(async () => []),
+    listFilteredItems: vi.fn(async () => ({ notes: [], sources: [] })),
+    listSubjects: vi.fn(async () => []),
+    sidebarTaxonomy: vi.fn(async () => ({ needs_look_count: 0, genres: [], subjects: [] })),
+    listSmartViews: vi.fn(async () => []),
+    listGenres: vi.fn(async () => []),
+    getItemTaxonomy: vi.fn(async () => ({ classification: null, subjects: [] })),
   },
   onDbChanged: vi.fn(async () => () => {}),
 }));
@@ -31,6 +37,7 @@ const note = (id: string, title = 't', body = 'b'): Note => ({
   placed_by: 'user',
   created_by: 'user',
   encrypted: false,
+  is_style_sample: false,
 });
 
 beforeEach(() => {

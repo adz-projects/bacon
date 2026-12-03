@@ -1,0 +1,271 @@
+//! Tauri commands for Genres, Subjects, Taxonomy Chips, Sidebar Trees,
+//! Combined Filtering, Smart Views, and Style Sample toggling.
+
+use tauri::{AppHandle, Emitter};
+
+use crate::db::{notes, sorting_log, subjects, taxonomy};
+
+use super::pool;
+
+#[tauri::command]
+pub fn list_genres() -> Vec<bacon_taxonomy::GenreInfo> {
+    bacon_taxonomy::GENRES.iter().map(|g| g.info()).collect()
+}
+
+#[tauri::command]
+pub async fn sidebar_taxonomy(app: AppHandle) -> Result<taxonomy::SidebarTaxonomy, String> {
+    taxonomy::sidebar_summary(&pool(&app)?).await
+}
+
+#[tauri::command]
+pub async fn list_subjects(app: AppHandle) -> Result<Vec<subjects::SubjectSummary>, String> {
+    subjects::list_summaries(&pool(&app)?).await
+}
+
+#[tauri::command]
+pub async fn create_subject(
+    app: AppHandle,
+    name: String,
+    description: Option<String>,
+) -> Result<subjects::Subject, String> {
+    let subj = subjects::create_or_get(
+        &pool(&app)?,
+        &name,
+        description.as_deref().unwrap_or(""),
+        "established",
+        "user",
+    )
+    .await?;
+    let _ = app.emit("db://changed", ());
+    Ok(subj)
+}
+
+#[tauri::command]
+pub async fn update_subject_description(
+    app: AppHandle,
+    id: String,
+    description: String,
+) -> Result<subjects::Subject, String> {
+    let subj = subjects::update_description(&pool(&app)?, &id, &description).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(subj)
+}
+
+#[tauri::command]
+pub async fn rename_subject(
+    app: AppHandle,
+    id: String,
+    name: String,
+) -> Result<subjects::Subject, String> {
+    let subj = subjects::rename(&pool(&app)?, &id, &name).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(subj)
+}
+
+#[tauri::command]
+pub async fn delete_subject(app: AppHandle, id: String) -> Result<(), String> {
+    subjects::delete(&pool(&app)?, &id).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn merge_subjects(
+    app: AppHandle,
+    source_id: String,
+    target_id: String,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    let undo = subjects::merge(&pool, &source_id, &target_id, None).await?;
+    let target = subjects::get(&pool, &target_id).await?;
+    let summary = format!("Merged “{}” into “{}”", undo.absorbed.name, target.name);
+    sorting_log::record(
+        &pool,
+        None,
+        "merge_subject",
+        None,
+        None,
+        &summary,
+        &sorting_log::UndoPayload::MergeSubject(undo),
+    )
+    .await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_item_taxonomy(
+    app: AppHandle,
+    kind: String,
+    id: String,
+) -> Result<taxonomy::ItemTaxonomy, String> {
+    taxonomy::get_item_taxonomy(&pool(&app)?, &kind, &id).await
+}
+
+#[tauri::command]
+pub async fn set_item_genre(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    genre_id: String,
+    schema_type: Option<String>,
+    main_entity_type: Option<String>,
+) -> Result<taxonomy::ItemClassification, String> {
+    let pool = pool(&app)?;
+    let prev = taxonomy::get_classification(&pool, &kind, &id).await?;
+    let wc = if kind == "note" {
+        let note = notes::get(&pool, &id).await?;
+        Some(
+            (note.title.split_whitespace().count() + note.body_md.split_whitespace().count())
+                as i64,
+        )
+    } else {
+        Some(50) // Imported sources are treated as eligible unless empty.
+    };
+    let cls = taxonomy::set_genre(
+        &pool,
+        &kind,
+        &id,
+        &genre_id,
+        schema_type.as_deref(),
+        main_entity_type.as_deref(),
+        "user",
+        1.0,
+        "Set by you",
+        false,
+        wc,
+        None,
+    )
+    .await?;
+    if prev
+        .as_ref()
+        .is_some_and(|p| p.set_by != "user" && p.genre_id != cls.genre_id)
+    {
+        let _ = sorting_log::record_metric(
+            &pool,
+            "genre_corrected",
+            Some(&id),
+            &serde_json::json!({ "from": prev.map(|p| p.genre_id), "to": cls.genre_id })
+                .to_string(),
+        )
+        .await;
+    }
+    let _ = app.emit("db://changed", ());
+    Ok(cls)
+}
+
+#[tauri::command]
+pub async fn add_item_subject(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    subject_id: String,
+    is_primary: Option<bool>,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    taxonomy::add_subject(
+        &pool,
+        &kind,
+        &id,
+        &subject_id,
+        is_primary.unwrap_or(false),
+        "user",
+        1.0,
+        "Added by you",
+    )
+    .await?;
+    let _ = sorting_log::record_metric(&pool, "subject_added_by_user", Some(&id), "{}").await;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_item_subject(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    subject_id: String,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    let before = taxonomy::get_item_subjects(&pool, &kind, &id).await?;
+    let was_model = before
+        .iter()
+        .find(|s| s.subject_id == subject_id)
+        .is_some_and(|s| s.set_by != "user");
+    taxonomy::remove_subject(&pool, &kind, &id, &subject_id).await?;
+    if was_model {
+        let _ = sorting_log::record_metric(&pool, "subject_removed", Some(&id), "{}").await;
+    }
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_primary_subject(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    subject_id: String,
+) -> Result<(), String> {
+    taxonomy::set_primary_subject(&pool(&app)?, &kind, &id, &subject_id).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn confirm_item_taxonomy(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    subject_id: Option<String>,
+) -> Result<(), String> {
+    let pool = pool(&app)?;
+    taxonomy::confirm_item(&pool, &kind, &id, subject_id.as_deref()).await?;
+    if subject_id.is_some() {
+        let _ = sorting_log::record_metric(&pool, "subject_confirmed", Some(&id), "{}").await;
+    }
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_filtered_items(
+    app: AppHandle,
+    filter: taxonomy::ItemFilter,
+) -> Result<taxonomy::FilteredItems, String> {
+    taxonomy::list_filtered_items(&pool(&app)?, &filter).await
+}
+
+#[tauri::command]
+pub async fn set_note_style_sample(
+    app: AppHandle,
+    id: String,
+    is_sample: bool,
+) -> Result<notes::Note, String> {
+    let note = notes::set_style_sample(&pool(&app)?, &id, is_sample).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(note)
+}
+
+#[tauri::command]
+pub async fn list_smart_views(app: AppHandle) -> Result<Vec<taxonomy::SmartView>, String> {
+    taxonomy::list_smart_views(&pool(&app)?).await
+}
+
+#[tauri::command]
+pub async fn create_smart_view(
+    app: AppHandle,
+    name: String,
+    filter: taxonomy::ItemFilter,
+) -> Result<taxonomy::SmartView, String> {
+    let view = taxonomy::create_smart_view(&pool(&app)?, &name, &filter).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn delete_smart_view(app: AppHandle, id: String) -> Result<(), String> {
+    taxonomy::delete_smart_view(&pool(&app)?, &id).await?;
+    let _ = app.emit("db://changed", ());
+    Ok(())
+}

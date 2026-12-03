@@ -485,6 +485,7 @@ version = "0.2.3"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "bacon-taxonomy",
  "base64 0.22.1",
  "bigtiny2-client",
  "bigtiny2-protocol",
@@ -524,6 +525,14 @@ dependencies = [
  "webview2-com",
  "windows-core 0.62.2",
  "zeroize",
+]
+
+[[package]]
+name = "bacon-taxonomy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

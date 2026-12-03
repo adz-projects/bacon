@@ -1186,7 +1186,7 @@ async fn save_as_new_note(
     body: &str,
 ) -> Result<notes::Note, String> {
     let (title, body) = split_title(body);
-    let folder = (from.folder_id != crate::db::TO_BE_FILED && from.folder_id != crate::db::VAULT)
+    let folder = (from.folder_id != crate::db::GENERAL && from.folder_id != crate::db::VAULT)
         .then_some(from.folder_id.as_str());
     let made = notes::create_note(pool, folder, &title).await?;
     notes::update(pool, &made.id, None, Some(&body)).await
@@ -1680,10 +1680,10 @@ mod tests {
             notes::get(&pool, &from.id).await.unwrap().body_md,
             "original"
         );
-        // From the inbox, the new note lands in the inbox too.
-        let inbox = notes::create_note(&pool, None, "Inbox note").await.unwrap();
+        // From General, the new note lands in General too.
+        let inbox = notes::create_note(&pool, None, "General note").await.unwrap();
         let made2 = save_as_new_note(&pool, &inbox, "text").await.unwrap();
-        assert_eq!(made2.folder_id, crate::db::TO_BE_FILED);
+        assert_eq!(made2.folder_id, crate::db::GENERAL);
     }
 
     #[test]

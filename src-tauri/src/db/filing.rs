@@ -155,7 +155,7 @@ pub async fn undo(pool: &SqlitePool, entry_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{folders, notes, tags, test_pool, TO_BE_FILED};
+    use crate::db::{folders, notes, tags, test_pool, GENERAL};
 
     #[tokio::test]
     async fn undo_restores_the_folder_and_removes_model_tags() {
@@ -175,7 +175,7 @@ mod tests {
         let entry = log_move(
             &pool,
             &note.id,
-            TO_BE_FILED,
+            GENERAL,
             &folder.id,
             std::slice::from_ref(&tag.id),
         )
@@ -185,7 +185,7 @@ mod tests {
         undo(&pool, &entry.id).await.unwrap();
 
         let restored = notes::get(&pool, &note.id).await.unwrap();
-        assert_eq!(restored.folder_id, TO_BE_FILED);
+        assert_eq!(restored.folder_id, GENERAL);
         assert_eq!(restored.placed_by, "default");
         assert!(tags::for_note(&pool, &note.id).await.unwrap().is_empty());
         let logged = list(&pool, Some(&note.id)).await.unwrap();
@@ -204,7 +204,7 @@ mod tests {
         let entry = log_move(
             &pool,
             &note.id,
-            TO_BE_FILED,
+            GENERAL,
             &folder.id,
             std::slice::from_ref(&tag.id),
         )
@@ -218,7 +218,7 @@ mod tests {
     async fn a_second_undo_is_refused() {
         let pool = test_pool().await;
         let note = notes::create_note(&pool, None, "n").await.unwrap();
-        let entry = log_move(&pool, &note.id, TO_BE_FILED, TO_BE_FILED, &[])
+        let entry = log_move(&pool, &note.id, GENERAL, GENERAL, &[])
             .await
             .unwrap();
         undo(&pool, &entry.id).await.unwrap();
@@ -237,7 +237,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let entry = log_move(&pool, &note.id, TO_BE_FILED, &filed.id, &[])
+        let entry = log_move(&pool, &note.id, GENERAL, &filed.id, &[])
             .await
             .unwrap();
         notes::move_note(&pool, &note.id, &mine.id).await.unwrap();
@@ -278,7 +278,7 @@ mod tests {
         let pool = test_pool().await;
         let filed = folders::create_folder(&pool, "Work", None).await.unwrap();
         let note = notes::create_note(&pool, None, "n").await.unwrap();
-        let entry = log_move(&pool, &note.id, TO_BE_FILED, &filed.id, &[])
+        let entry = log_move(&pool, &note.id, GENERAL, &filed.id, &[])
             .await
             .unwrap();
         notes::move_note(&pool, &note.id, crate::db::VAULT)

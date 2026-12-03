@@ -557,7 +557,7 @@ async fn sweep_tool_notes(app: &AppHandle) -> Result<(), String> {
            AND id NOT IN (SELECT note_id FROM filing_decisions)
          ORDER BY created_at LIMIT 20",
     )
-    .bind(crate::db::TO_BE_FILED)
+    .bind(crate::db::GENERAL)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;

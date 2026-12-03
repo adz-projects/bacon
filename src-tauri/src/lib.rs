@@ -109,6 +109,13 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
             let state = app.state::<AppState>();
             let _ = state.db.set(pool.clone());
+            // One-time decoupling of Style Calibration from legacy tags.
+            let style_tag = state.config.lock().unwrap().effective_author_tag().map(str::to_string);
+            if let Err(e) = tauri::async_runtime::block_on(
+                author_context::migrate_style_samples_from_tag(&pool, style_tag.as_deref()),
+            ) {
+                tracing::warn!("style sample migration: {e}");
+            }
             // Old one-model provider cards become providers, before anything
             // reads the AI model choices or the engine is attached.
             tauri::async_runtime::block_on(ai_models::migrate::run(&handle));
@@ -304,6 +311,25 @@ pub fn run() {
             commands::decision_model::test_decision_model,
             commands::vision::read_source_vision,
             commands::vision::draft_alt_text,
+            commands::taxonomy::list_genres,
+            commands::taxonomy::sidebar_taxonomy,
+            commands::taxonomy::list_subjects,
+            commands::taxonomy::create_subject,
+            commands::taxonomy::update_subject_description,
+            commands::taxonomy::rename_subject,
+            commands::taxonomy::delete_subject,
+            commands::taxonomy::merge_subjects,
+            commands::taxonomy::get_item_taxonomy,
+            commands::taxonomy::set_item_genre,
+            commands::taxonomy::add_item_subject,
+            commands::taxonomy::remove_item_subject,
+            commands::taxonomy::set_primary_subject,
+            commands::taxonomy::confirm_item_taxonomy,
+            commands::taxonomy::list_filtered_items,
+            commands::taxonomy::set_note_style_sample,
+            commands::taxonomy::list_smart_views,
+            commands::taxonomy::create_smart_view,
+            commands::taxonomy::delete_smart_view,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bacon")

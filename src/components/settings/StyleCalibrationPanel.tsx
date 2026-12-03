@@ -6,14 +6,12 @@ import { useConfigStore } from '@/stores/configStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
-import { useConfigDraft } from './useConfigDraft';
 
-/** Style calibration: the tag that marks the notes calibrating the writing
-    partner, Critique and Comments to the author (`author_context.rs`), the
-    notes it marks now, and the style sheet a model distils from them
+/** Style calibration: the notes marked as writing samples (`notes.is_style_sample`)
+    calibrating the writing partner, Critique and Comments to the author
+    (`author_context.rs`), and the style sheet a model distils from them
     (`commands/style.rs`) - a note the user owns and can edit. */
 export default function StyleCalibrationPanel() {
-  const { draft, set, save, saving, error } = useConfigDraft();
   const savedTag = useConfigStore((s) => s.config?.author_context_tag ?? '');
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -36,7 +34,7 @@ export default function StyleCalibrationPanel() {
       live = false;
     };
   }, [builtAt, sheetId, building]);
-  const canBuild = !building && savedTag.trim() !== '' && (notes.length > 0 || newEdits > 0);
+  const canBuild = !building && (notes.length > 0 || newEdits > 0);
 
   // The style sheet note, if it still exists.
   useEffect(() => {
@@ -68,8 +66,6 @@ export default function StyleCalibrationPanel() {
       live = false;
     };
   }, [savedTag]);
-
-  if (!draft) return null;
 
   const openNote = (id: string) => {
     void useNotesStore
@@ -117,61 +113,37 @@ export default function StyleCalibrationPanel() {
     <>
       <h2>Style Calibration</h2>
       <p className="hint" style={{ maxWidth: '640px' }}>
-        Notes tagged with this name calibrate the Writing partner, Critique and Comments to you.
-        Reflections on your priorities are followed directly; writing samples are read strictly for
-        style and intellectual or ideological orientation, never copied for topic content. Leave the
-        tag blank to switch calibration off.
+        Notes marked as style samples (via a note&apos;s ⋯ menu →{' '}
+        <strong>Use as style sample</strong>) calibrate the Writing partner, Critique and Comments
+        to you. Reflections on your priorities are followed directly; writing samples are read
+        strictly for style and intellectual or ideological orientation, never copied for topic
+        content.
       </p>
-      <div className="field">
-        <label htmlFor="author-context-tag">Calibration tag</label>
-        <input
-          id="author-context-tag"
-          type="text"
-          value={draft.author_context_tag}
-          placeholder="author-context"
-          onChange={(e) => set('author_context_tag', e.target.value)}
-          style={{ maxWidth: '18rem' }}
-        />
-      </div>
-      {savedTag.trim() !== '' && (
-        <div className="field" style={{ marginTop: '0.5rem' }}>
-          {notes.length === 0 ? (
-            <span className="hint">
-              No notes are tagged #{savedTag.trim()} yet. Tag a note from its header Tags button.
-            </span>
-          ) : (
-            // Folded by default: the list can be long.
-            <button
-              type="button"
-              className="disclosure-toggle"
-              aria-expanded={notesOpen}
-              aria-controls="calibration-notes"
-              onClick={() => setNotesOpen((v) => !v)}
-            >
-              {notesOpen ? '▾' : '▸'} Notes calibrating the assistant ({notes.length})
-            </button>
-          )}
-          {notes.length > 0 && notesOpen && (
-            <div className="author-context-list" id="calibration-notes">
-              {notes.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => openNote(n.id)}
-                >
-                  {n.title || 'Untitled'}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {error && <p className="form-error">{error}</p>}
-      <div className="form-actions">
-        <button className="primary-btn" onClick={() => void save()} disabled={saving}>
-          {saving ? 'Saving…' : 'Save'}
-        </button>
+      <div className="field" style={{ marginTop: '0.5rem' }}>
+        {notes.length === 0 ? (
+          <span className="hint">
+            No style sample notes yet. Open any note and choose ⋯ → Use as style sample.
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="disclosure-toggle"
+            aria-expanded={notesOpen}
+            aria-controls="calibration-notes"
+            onClick={() => setNotesOpen((v) => !v)}
+          >
+            {notesOpen ? '▾' : '▸'} Notes calibrating the assistant ({notes.length})
+          </button>
+        )}
+        {notes.length > 0 && notesOpen && (
+          <div className="author-context-list" id="calibration-notes">
+            {notes.map((n) => (
+              <button key={n.id} type="button" className="ghost-btn" onClick={() => openNote(n.id)}>
+                {n.title || 'Untitled'}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <h3>Style sheet</h3>

@@ -12,10 +12,10 @@ import { useAskStore } from '@/stores/askStore';
 import LockIcon from '@/components/shared/LockIcon';
 import ChatIcon from '@/components/shared/ChatIcon';
 import { useRouteStore } from '@/stores/routeStore';
-import { useNotesStore, GENERAL, TO_BE_FILED, VAULT } from '@/stores/notesStore';
+import { useNotesStore, GENERAL, VAULT, type SidebarMode } from '@/stores/notesStore';
 import { useVaultStore } from '@/stores/vaultStore';
 import { beginPointerDrag, ROOT_DROP, useDndStore } from '@/lib/dnd';
-import type { Folder } from '@/lib/types';
+import type { Folder, SidebarSubject, SmartView } from '@/lib/types';
 
 interface FolderDialog {
   kind: 'new' | 'rename';
@@ -23,6 +23,12 @@ interface FolderDialog {
   folderId?: string;
   initial: string;
 }
+
+type SubjectDialog =
+  | { kind: 'new' }
+  | { kind: 'rename'; subject: SidebarSubject }
+  | { kind: 'description'; subject: SidebarSubject }
+  | { kind: 'merge'; subject: SidebarSubject };
 
 const HOVER_EXPAND_MS = 600;
 
@@ -47,15 +53,25 @@ function NewSubfolderIcon() {
 
 export default function FolderTree() {
   const folders = useNotesStore((s) => s.folders);
-  const tags = useNotesStore((s) => s.tags);
+  const sidebarMode = useNotesStore((s) => s.sidebarMode);
+  const setSidebarMode = useNotesStore((s) => s.setSidebarMode);
+  const sidebarTaxonomy = useNotesStore((s) => s.sidebarTaxonomy);
+  const smartViews = useNotesStore((s) => s.smartViews);
+  const filter = useNotesStore((s) => s.filter);
+  const setFilter = useNotesStore((s) => s.setFilter);
+  const clearFilter = useNotesStore((s) => s.clearFilter);
+  const applySmartView = useNotesStore((s) => s.applySmartView);
+  const deleteSmartView = useNotesStore((s) => s.deleteSmartView);
   const selectedFolderId = useNotesStore((s) => s.selectedFolderId);
-  const selectedTagId = useNotesStore((s) => s.selectedTagId);
   const selectFolder = useNotesStore((s) => s.selectFolder);
-  const selectTag = useNotesStore((s) => s.selectTag);
   const createFolder = useNotesStore((s) => s.createFolder);
   const renameFolder = useNotesStore((s) => s.renameFolder);
   const deleteFolder = useNotesStore((s) => s.deleteFolder);
-  const deleteTag = useNotesStore((s) => s.deleteTag);
+  const createSubject = useNotesStore((s) => s.createSubject);
+  const renameSubject = useNotesStore((s) => s.renameSubject);
+  const updateSubjectDescription = useNotesStore((s) => s.updateSubjectDescription);
+  const deleteSubject = useNotesStore((s) => s.deleteSubject);
+  const mergeSubjects = useNotesStore((s) => s.mergeSubjects);
   const openAsk = useAskStore((s) => s.setOpen);
   const openChat = useRouteStore((s) => s.openChat);
   const vault = useVaultStore((s) => s.status);
@@ -68,14 +84,22 @@ export default function FolderTree() {
         : 'Vault — encrypted, locked';
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [viewsOpen, setViewsOpen] = useState(true);
   const [dialog, setDialog] = useState<FolderDialog | null>(null);
   const [dialogName, setDialogName] = useState('');
   const [deleting, setDeleting] = useState<Folder | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<Folder | null>(null);
   const [importing, setImporting] = useState<Folder | null>(null);
-  const [deletingTag, setDeletingTag] = useState<{ id: string; name: string } | null>(null);
+
+  const [subjectDialog, setSubjectDialog] = useState<SubjectDialog | null>(null);
+  const [subjectInput, setSubjectInput] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [subjectError, setSubjectError] = useState<string | null>(null);
+  const [deletingSubject, setDeletingSubject] = useState<SidebarSubject | null>(null);
+
   const dragOverId = useDndStore((s) => s.overId);
+  const overTarget = useDndStore((s) => s.overTarget);
   const fileHoverId = useDndStore((s) => s.fileHover?.folderId ?? null);
   const revealFolderId = useDndStore((s) => s.revealFolderId);
 
@@ -106,6 +130,26 @@ export default function FolderTree() {
     }
   };
 
+  const submitSubjectDialog = async () => {
+    if (!subjectDialog) return;
+    setSubjectError(null);
+    try {
+      if (subjectDialog.kind === 'new') {
+        await createSubject(subjectInput, null);
+      } else if (subjectDialog.kind === 'rename') {
+        await renameSubject(subjectDialog.subject.id, subjectInput);
+      } else if (subjectDialog.kind === 'description') {
+        await updateSubjectDescription(subjectDialog.subject.id, subjectInput);
+      } else if (subjectDialog.kind === 'merge') {
+        if (!mergeTargetId) return;
+        await mergeSubjects(subjectDialog.subject.id, mergeTargetId);
+      }
+      setSubjectDialog(null);
+    } catch (e) {
+      setSubjectError(String(e));
+    }
+  };
+
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -114,8 +158,6 @@ export default function FolderTree() {
       return next;
     });
 
-  // Dragging a folder starts from its row; the buttons inside keep their own
-  // clicks (a plain click never reaches the drag threshold).
   const onRowPointerDown = (e: PointerEvent<HTMLElement>, folder: Folder) => {
     if (folder.is_system) return;
     if ((e.target as HTMLElement).closest('.row-actions, .tree-toggle')) return;
@@ -127,7 +169,6 @@ export default function FolderTree() {
     });
   };
 
-  // While something hovers a collapsed folder, open it so nested targets are reachable.
   useEffect(() => {
     if (!dragOverId || dragOverId === ROOT_DROP || expanded.has(dragOverId)) return;
     if (!(childrenOf.get(dragOverId)?.length ?? 0)) return;
@@ -137,7 +178,6 @@ export default function FolderTree() {
     return () => clearTimeout(timer);
   }, [dragOverId, expanded, childrenOf]);
 
-  // After a drop (or an import) into a folder, open the path down to it.
   useEffect(() => {
     if (!revealFolderId) return;
     const byId = new Map(folders.map((f) => [f.id, f]));
@@ -153,9 +193,7 @@ export default function FolderTree() {
     useDndStore.setState({ revealFolderId: null });
   }, [revealFolderId, folders]);
 
-  // Right-click on a folder: what its hover icons and the list header offer,
-  // in one place. The vault offers only a new note (nothing else reaches it).
-  const foldersRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLDivElement>(null);
   const warn = (e: unknown) => useToastStore.getState().show(String(e), 'warn');
   const item = (label: string, run: () => void, danger = false): MenuEntry => ({
     kind: 'item',
@@ -170,28 +208,82 @@ export default function FolderTree() {
     });
     if (dest) await ipc.exportFolderCsv(folder.id, dest).catch(warn);
   };
-  useContextMenu(foldersRef, (ctx) => {
+
+  useContextMenu(sidebarRef, (ctx) => {
+    const viewId = ctx.target.closest<HTMLElement>('[data-smart-view-id]')?.dataset.smartViewId;
+    if (viewId) {
+      const view = smartViews.find((v) => v.id === viewId);
+      if (!view) return null;
+      return {
+        groups: [
+          [item('Open view', () => void applySmartView(view))],
+          [item('Delete view', () => void deleteSmartView(view.id).catch(warn), true)],
+        ],
+        clipboard: false,
+        selectAll: false,
+      };
+    }
+
+    const subjId = ctx.target.closest<HTMLElement>('[data-subject-id]')?.dataset.subjectId;
+    if (subjId) {
+      const subj = sidebarTaxonomy?.subjects.find((s) => s.id === subjId);
+      if (!subj) return null;
+      const others = (sidebarTaxonomy?.subjects ?? []).filter((s) => s.id !== subj.id);
+      return {
+        groups: [
+          [
+            item(
+              'Show notes',
+              () =>
+                void setFilter({
+                  genre_id: null,
+                  folder_id: null,
+                  needs_look: false,
+                  subject_ids: [subj.id],
+                })
+            ),
+          ],
+          [
+            item('Rename…', () => {
+              setSubjectInput(subj.name);
+              setSubjectError(null);
+              setSubjectDialog({ kind: 'rename', subject: subj });
+            }),
+            item('Edit description…', () => {
+              setSubjectInput(subj.description);
+              setSubjectError(null);
+              setSubjectDialog({ kind: 'description', subject: subj });
+            }),
+            ...(others.length > 0
+              ? [
+                  item('Merge into…', () => {
+                    setMergeTargetId(others[0].id);
+                    setSubjectError(null);
+                    setSubjectDialog({ kind: 'merge', subject: subj });
+                  }),
+                ]
+              : []),
+          ],
+          [item('Delete subject…', () => setDeletingSubject(subj), true)],
+        ],
+        clipboard: false,
+        selectAll: false,
+      };
+    }
+
     const id = ctx.target.closest<HTMLElement>('[data-folder-id]')?.dataset.folderId;
     const folder = id ? folders.find((f) => f.id === id) : undefined;
     if (!folder) return null;
     const newNote = item('New note here', () => {
       void selectFolder(folder.id)
-        .then(() =>
-          useNotesStore.getState().createNote(folder.id === TO_BE_FILED ? null : folder.id)
-        )
+        .then(() => useNotesStore.getState().createNote(folder.id === GENERAL ? null : folder.id))
         .catch(warn);
     });
     if (folder.id === VAULT) return { groups: [[newNote]], clipboard: false, selectAll: false };
     const groups: MenuEntry[][] = [
       [
         newNote,
-        ...(folder.id !== TO_BE_FILED
-          ? [
-              item('New subfolder…', () =>
-                openDialog({ kind: 'new', parentId: folder.id, initial: '' })
-              ),
-            ]
-          : []),
+        item('New subfolder…', () => openDialog({ kind: 'new', parentId: folder.id, initial: '' })),
       ],
       [
         item('Chat with this folder', () => {
@@ -216,31 +308,12 @@ export default function FolderTree() {
     return { groups, clipboard: false, selectAll: false };
   });
 
-  const tagsRef = useRef<HTMLDivElement>(null);
-  useContextMenu(tagsRef, (ctx) => {
-    const id = ctx.target.closest<HTMLElement>('[data-tag-id]')?.dataset.tagId;
-    const tag = id ? tags.find((t) => t.id === id) : undefined;
-    if (!tag) return null;
-    return {
-      groups: [
-        [
-          selectedTagId === tag.id
-            ? item('Stop showing this tag', () => void selectTag(null))
-            : item('Show notes with this tag', () => void selectTag(tag.id)),
-        ],
-        [item('Delete tag…', () => setDeletingTag(tag), true)],
-      ],
-      clipboard: false,
-      selectAll: false,
-    };
-  });
-
   const renderFolder = (folder: Folder, depth: number) => {
     const children = childrenOf.get(folder.id) ?? [];
     const hasChildren = children.length > 0;
     const isOpen = expanded.has(folder.id);
     const rowClass =
-      `tree-row${selectedFolderId === folder.id ? ' selected' : ''}` +
+      `tree-row${selectedFolderId === folder.id && !filter.genre_id && filter.subject_ids.length === 0 && !filter.needs_look ? ' selected' : ''}` +
       `${dragOverId === folder.id || fileHoverId === folder.id ? ' drop-target' : ''}`;
     return (
       <li key={folder.id}>
@@ -266,14 +339,12 @@ export default function FolderTree() {
             className="folder-name"
             onClick={() => void selectFolder(folder.id)}
             aria-current={selectedFolderId === folder.id}
-            // The full name on hover: a long one is cut short in the tree.
             title={folder.id === VAULT ? vaultTitle : folder.name}
           >
             {folder.id === VAULT && <LockIcon closed={!!vault?.encrypted} />}
             {folder.name}
           </button>
           <span className="row-actions">
-            {/* The assistant never sees the vault, so it has no chat. */}
             {folder.id !== VAULT && (
               <button
                 aria-label={`Chat about ${folder.name} and its subfolders`}
@@ -286,7 +357,7 @@ export default function FolderTree() {
                 <ChatIcon />
               </button>
             )}
-            {folder.id !== VAULT && folder.id !== TO_BE_FILED && (
+            {folder.id !== VAULT && (
               <button
                 aria-label={`New subfolder in ${folder.name}`}
                 title="New subfolder"
@@ -330,30 +401,72 @@ export default function FolderTree() {
   };
 
   const roots = childrenOf.get(null) ?? [];
-  const toBeFiled = roots.find((f) => f.id === TO_BE_FILED);
+  const generalFolder = roots.find((f) => f.id === GENERAL);
   const vaultFolder = roots.find((f) => f.id === VAULT);
-  const otherRoots = roots.filter((f) => f.id !== TO_BE_FILED && f.id !== VAULT);
+  const otherRoots = roots.filter((f) => f.id !== GENERAL && f.id !== VAULT);
+  const isAllNotes =
+    selectedFolderId === null &&
+    !filter.genre_id &&
+    filter.subject_ids.length === 0 &&
+    !filter.needs_look;
+  const needsLookCount = sidebarTaxonomy?.needs_look_count ?? 0;
 
   return (
     <>
-      {/* Dropping a folder anywhere in the pane that is not another row moves
-          it to the top level. */}
       <div
-        ref={foldersRef}
-        className={`folders-pane${dragOverId === ROOT_DROP ? ' drop-target' : ''}`}
-        data-drop-folder={ROOT_DROP}
+        ref={sidebarRef}
+        className={`folders-pane${sidebarMode === 'folders' && dragOverId === ROOT_DROP ? ' drop-target' : ''}`}
+        data-drop-folder={sidebarMode === 'folders' ? ROOT_DROP : undefined}
       >
-        <div className="tree-header">
-          <span>Folders</span>
-          <span style={{ display: 'flex', gap: '0.25rem' }}>
+        {/* 3-mode switcher: Genre | Subject | Folders */}
+        <div className="sidebar-mode-bar" role="tablist" aria-label="Browse by">
+          {(['genre', 'subject', 'folders'] as SidebarMode[]).map((mode) => (
             <button
-              className="icon-btn"
-              aria-label="New folder"
-              title="New folder"
-              onClick={() => openDialog({ kind: 'new', parentId: null, initial: '' })}
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={sidebarMode === mode}
+              className={`sidebar-mode-tab${sidebarMode === mode ? ' active' : ''}`}
+              onClick={() => setSidebarMode(mode)}
             >
-              +
+              {mode === 'genre' ? 'Genre' : mode === 'subject' ? 'Subject' : 'Folders'}
             </button>
+          ))}
+        </div>
+
+        <div className="tree-header">
+          <span>
+            {sidebarMode === 'genre'
+              ? 'Genres'
+              : sidebarMode === 'subject'
+                ? 'Subjects'
+                : 'Folders'}
+          </span>
+          <span style={{ display: 'flex', gap: '0.25rem' }}>
+            {sidebarMode === 'folders' && (
+              <button
+                className="icon-btn"
+                aria-label="New folder"
+                title="New folder"
+                onClick={() => openDialog({ kind: 'new', parentId: null, initial: '' })}
+              >
+                +
+              </button>
+            )}
+            {sidebarMode === 'subject' && (
+              <button
+                className="icon-btn"
+                aria-label="New subject"
+                title="New subject"
+                onClick={() => {
+                  setSubjectInput('');
+                  setSubjectError(null);
+                  setSubjectDialog({ kind: 'new' });
+                }}
+              >
+                +
+              </button>
+            )}
             <button
               className="icon-btn"
               aria-label="Ask everything"
@@ -364,44 +477,252 @@ export default function FolderTree() {
             </button>
           </span>
         </div>
+
         <ul className="tree">
+          {/* Pinned at the top of every view: Needs a look + All notes */}
           <li>
-            <div className={`tree-row${selectedFolderId === null ? ' selected' : ''}`}>
+            <div className={`tree-row needs-look-row${filter.needs_look ? ' selected' : ''}`}>
               <span className="tree-toggle" aria-hidden="true" />
-              <button className="folder-name" onClick={() => void selectFolder(null)}>
+              <button
+                className="folder-name"
+                onClick={() =>
+                  void setFilter({
+                    genre_id: null,
+                    schema_type: null,
+                    subject_ids: [],
+                    folder_id: null,
+                    needs_look: true,
+                  })
+                }
+              >
+                <span>Needs a look</span>
+                {needsLookCount > 0 && <span className="tree-count">{needsLookCount}</span>}
+              </button>
+            </div>
+          </li>
+          <li>
+            <div className={`tree-row${isAllNotes ? ' selected' : ''}`}>
+              <span className="tree-toggle" aria-hidden="true" />
+              <button className="folder-name" onClick={() => void clearFilter()}>
                 All notes
               </button>
             </div>
           </li>
-          {toBeFiled && renderFolder(toBeFiled, 0)}
-          {otherRoots.map((f) => renderFolder(f, 0))}
+
+          {sidebarMode === 'genre' && (
+            <>
+              {(sidebarTaxonomy?.genres ?? []).length === 0 && (
+                <li className="sidebar-empty-hint">
+                  Genres with notes appear here automatically or as you set them.
+                </li>
+              )}
+              {(sidebarTaxonomy?.genres ?? []).map((g) => {
+                const key = `g:${g.id}`;
+                const isOpen = expanded.has(key);
+                const isDrop = overTarget?.kind === 'genre' && overTarget.id === g.id;
+                const isSelected = filter.genre_id === g.id && filter.subject_ids.length === 0;
+                return (
+                  <li key={g.id}>
+                    <div
+                      className={`tree-row${isSelected ? ' selected' : ''}${isDrop ? ' drop-target' : ''}`}
+                      data-drop-genre={g.id}
+                    >
+                      {g.subjects.length > 0 ? (
+                        <button
+                          className="tree-toggle"
+                          aria-label={isOpen ? `Collapse ${g.name}` : `Expand ${g.name}`}
+                          onClick={() => toggleExpand(key)}
+                        >
+                          {isOpen ? '−' : '+'}
+                        </button>
+                      ) : (
+                        <span className="tree-toggle" aria-hidden="true" />
+                      )}
+                      <button
+                        className="folder-name"
+                        onClick={() =>
+                          void setFilter({
+                            genre_id: g.id,
+                            schema_type: null,
+                            subject_ids: [],
+                            folder_id: null,
+                            needs_look: false,
+                          })
+                        }
+                      >
+                        <span>{g.name}</span>
+                        <span className="tree-count">{g.count}</span>
+                      </button>
+                    </div>
+                    {isOpen && g.subjects.length > 0 && (
+                      <ul className="tree">
+                        {g.subjects.map((sub) => {
+                          const subDrop =
+                            overTarget?.kind === 'subject' && overTarget.id === sub.id;
+                          const subSel =
+                            filter.genre_id === g.id && filter.subject_ids.includes(sub.id);
+                          return (
+                            <li key={sub.id}>
+                              <div
+                                className={`tree-row${subSel ? ' selected' : ''}${subDrop ? ' drop-target' : ''}`}
+                                style={{ paddingLeft: '1.3rem' }}
+                                data-drop-subject={sub.id}
+                              >
+                                <span className="tree-toggle" aria-hidden="true" />
+                                <button
+                                  className="folder-name"
+                                  onClick={() =>
+                                    void setFilter({
+                                      genre_id: g.id,
+                                      schema_type: null,
+                                      subject_ids: [sub.id],
+                                      folder_id: null,
+                                      needs_look: false,
+                                    })
+                                  }
+                                >
+                                  <span>{sub.name}</span>
+                                  <span className="tree-count">{sub.count}</span>
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </>
+          )}
+
+          {sidebarMode === 'subject' && (
+            <>
+              {(sidebarTaxonomy?.subjects ?? []).length === 0 && (
+                <li className="sidebar-empty-hint">
+                  Subjects appear here as notes are sorted or as you add them.
+                </li>
+              )}
+              {(sidebarTaxonomy?.subjects ?? []).map((s) => {
+                const key = `s:${s.id}`;
+                const isOpen = expanded.has(key);
+                const isDrop = overTarget?.kind === 'subject' && overTarget.id === s.id;
+                const isSelected =
+                  !filter.genre_id &&
+                  filter.subject_ids.length === 1 &&
+                  filter.subject_ids[0] === s.id;
+                return (
+                  <li key={s.id}>
+                    <div
+                      className={`tree-row${isSelected ? ' selected' : ''}${isDrop ? ' drop-target' : ''}`}
+                      data-drop-subject={s.id}
+                      data-subject-id={s.id}
+                    >
+                      {s.genres.length > 0 ? (
+                        <button
+                          className="tree-toggle"
+                          aria-label={isOpen ? `Collapse ${s.name}` : `Expand ${s.name}`}
+                          onClick={() => toggleExpand(key)}
+                        >
+                          {isOpen ? '−' : '+'}
+                        </button>
+                      ) : (
+                        <span className="tree-toggle" aria-hidden="true" />
+                      )}
+                      <button
+                        className="folder-name"
+                        title={s.description || s.name}
+                        onClick={() =>
+                          void setFilter({
+                            genre_id: null,
+                            schema_type: null,
+                            subject_ids: [s.id],
+                            folder_id: null,
+                            needs_look: false,
+                          })
+                        }
+                      >
+                        <span>{s.name}</span>
+                        <span className="tree-count">{s.count}</span>
+                      </button>
+                    </div>
+                    {isOpen && s.genres.length > 0 && (
+                      <ul className="tree">
+                        {s.genres.map((g) => {
+                          const gSel =
+                            filter.genre_id === g.id && filter.subject_ids.includes(s.id);
+                          return (
+                            <li key={g.id}>
+                              <div
+                                className={`tree-row${gSel ? ' selected' : ''}`}
+                                style={{ paddingLeft: '1.3rem' }}
+                              >
+                                <span className="tree-toggle" aria-hidden="true" />
+                                <button
+                                  className="folder-name"
+                                  onClick={() =>
+                                    void setFilter({
+                                      genre_id: g.id,
+                                      schema_type: null,
+                                      subject_ids: [s.id],
+                                      folder_id: null,
+                                      needs_look: false,
+                                    })
+                                  }
+                                >
+                                  <span>{g.name}</span>
+                                  <span className="tree-count">{g.count}</span>
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+            </>
+          )}
+
+          {sidebarMode === 'folders' && (
+            <>
+              {generalFolder && renderFolder(generalFolder, 0)}
+              {otherRoots.map((f) => renderFolder(f, 0))}
+            </>
+          )}
+
           {vaultFolder && <li className="tree-divider" aria-hidden="true" />}
           {vaultFolder && renderFolder(vaultFolder, 0)}
         </ul>
-      </div>
-      <div className="tags-pane" ref={tagsRef}>
-        <div className="tree-header">
-          <span>Tags</span>
-        </div>
-        <div className="tag-chips">
-          {tags.length === 0 && (
-            <span className="tags-empty">Tags you add to notes appear here.</span>
-          )}
-          {tags.map((tag) => (
-            <span
-              key={tag.id}
-              data-tag-id={tag.id}
-              className={`tag-chip${selectedTagId === tag.id ? ' selected' : ''}`}
+
+        {smartViews.length > 0 && (
+          <div className="smart-views-pane">
+            <button
+              type="button"
+              className="tree-header smart-views-toggle"
+              aria-expanded={viewsOpen}
+              onClick={() => setViewsOpen((v) => !v)}
             >
-              <button onClick={() => void selectTag(selectedTagId === tag.id ? null : tag.id)}>
-                {tag.name}
-              </button>
-              <button aria-label={`Delete tag ${tag.name}`} onClick={() => void deleteTag(tag.id)}>
-                ✕
-              </button>
-            </span>
-          ))}
-        </div>
+              <span>Saved views</span>
+              <span>{viewsOpen ? '−' : '+'}</span>
+            </button>
+            {viewsOpen && (
+              <ul className="tree">
+                {smartViews.map((v: SmartView) => (
+                  <li key={v.id}>
+                    <div className="tree-row" data-smart-view-id={v.id}>
+                      <span className="tree-toggle" aria-hidden="true" />
+                      <button className="folder-name" onClick={() => void applySmartView(v)}>
+                        {v.name}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       {exporting && (
@@ -412,15 +733,87 @@ export default function FolderTree() {
         />
       )}
       {importing && <ImportDialog folderId={importing.id} onClose={() => setImporting(null)} />}
-      {deletingTag && (
+      {deletingSubject && (
         <ConfirmDialog
-          title={`Delete the tag “${deletingTag.name}”?`}
-          message="It is taken off every note that has it. The notes themselves stay."
-          confirmLabel="Delete tag"
+          title={`Delete subject “${deletingSubject.name}”?`}
+          message="It is taken off every note and source that carries it. The notes themselves stay."
+          confirmLabel="Delete subject"
           danger
-          onConfirm={() => void deleteTag(deletingTag.id).catch(warn)}
-          onClose={() => setDeletingTag(null)}
+          onConfirm={() => void deleteSubject(deletingSubject.id).catch(warn)}
+          onClose={() => setDeletingSubject(null)}
         />
+      )}
+      {subjectDialog && (
+        <Dialog
+          title={
+            subjectDialog.kind === 'new'
+              ? 'New subject'
+              : subjectDialog.kind === 'rename'
+                ? 'Rename subject'
+                : subjectDialog.kind === 'description'
+                  ? 'Subject description'
+                  : `Merge “${subjectDialog.subject.name}” into…`
+          }
+          onClose={() => setSubjectDialog(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitSubjectDialog();
+            }}
+          >
+            {subjectDialog.kind === 'merge' ? (
+              <div className="field">
+                <label htmlFor="merge-target">
+                  Target subject (keeps “{subjectDialog.subject.name}” as an alias)
+                </label>
+                <select
+                  id="merge-target"
+                  value={mergeTargetId}
+                  onChange={(e) => setMergeTargetId(e.target.value)}
+                >
+                  {(sidebarTaxonomy?.subjects ?? [])
+                    .filter((s) => s.id !== subjectDialog.subject.id)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.count})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="subject-input">
+                  {subjectDialog.kind === 'description' ? 'One-line description' : 'Name'}
+                </label>
+                <input
+                  id="subject-input"
+                  data-autofocus
+                  value={subjectInput}
+                  onChange={(e) => setSubjectInput(e.target.value)}
+                />
+              </div>
+            )}
+            {subjectError && <span className="form-error">{subjectError}</span>}
+            <div className="form-actions">
+              <button type="submit" className="primary-btn">
+                {subjectDialog.kind === 'merge'
+                  ? 'Merge'
+                  : subjectDialog.kind === 'new'
+                    ? 'Create'
+                    : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                data-close
+                onClick={() => setSubjectDialog(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
       )}
       {dialog && (
         <Dialog
@@ -437,6 +830,7 @@ export default function FolderTree() {
               <label htmlFor="folder-name">Name</label>
               <input
                 id="folder-name"
+                data-autofocus
                 value={dialogName}
                 onChange={(e) => setDialogName(e.target.value)}
               />
@@ -462,7 +856,7 @@ export default function FolderTree() {
       {deleting && (
         <ConfirmDialog
           title={`Delete ${deleting.name}?`}
-          message="Its notes move to To Be Filed and its subfolders move up one level. Nothing is deleted."
+          message="Its notes move to General and its subfolders move up one level. Nothing is deleted."
           confirmLabel="Delete folder"
           danger
           onConfirm={() => void deleteFolder(deleting.id)}
@@ -472,5 +866,3 @@ export default function FolderTree() {
     </>
   );
 }
-
-export { TO_BE_FILED };

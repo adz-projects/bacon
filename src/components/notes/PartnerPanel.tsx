@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import { resolveVisibleStatus } from '@/lib/chatStatus';
+import { nextStickyState } from '@/lib/stickyScroll';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { splitDrafts, streamingPartnerFenceStatus, streamingProse } from '@/lib/draft';
@@ -127,6 +128,8 @@ export default function PartnerPanel({
   const partnerDefault = useConfigStore((s) => s.config?.ai_defaults?.partner.model ?? null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickyBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const noteRef = useRef(noteId);
   noteRef.current = noteId;
@@ -166,6 +169,8 @@ export default function PartnerPanel({
   useEffect(() => {
     setMessages([]);
     setProtectedOpen(false);
+    stickyBottomRef.current = true;
+    lastScrollTopRef.current = 0;
     void loadHistory(noteId, true);
   }, [noteId, loadHistory]);
 
@@ -271,17 +276,39 @@ export default function PartnerPanel({
     'Reading note…'
   );
 
-  // The transcript scrolls inside the sticky margin column, never the note itself.
-  useEffect(() => {
+  const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, busy, statusLine]);
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  const handleTranscriptScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickyBottomRef.current = nextStickyState(
+      stickyBottomRef.current,
+      lastScrollTopRef.current,
+      el
+    );
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  // The transcript scrolls inside the sticky margin column, never the note itself.
+  // Follow incoming output only while the reader is at the bottom so scrolling
+  // back up during generation stays where they put it.
+  useEffect(() => {
+    if (stickyBottomRef.current) {
+      scrollToBottom();
+    }
+  }, [messages, streaming, busy, statusLine, scrollToBottom]);
 
   const send = async () => {
     const target = noteId;
     const message = input.trim();
     if (!message || busy || degraded) return;
     setError(target, null);
+    stickyBottomRef.current = true;
     setBusy(target, 'chat', 'Reading note…');
     setInput(target, '');
     const optimistic: HistoryMessage = { role: 'user', text: message, citations: [] };
@@ -308,6 +335,7 @@ export default function PartnerPanel({
     if (busy || degraded) return;
     const message = input.trim();
     setError(target, null);
+    stickyBottomRef.current = true;
     setBusy(target, 'write', 'Reading note…');
     setInput(target, '');
     const shown =
@@ -341,6 +369,7 @@ export default function PartnerPanel({
     const run = settings.critique_brief;
     const message = (composed ?? input).trim();
     setError(target, null);
+    stickyBottomRef.current = true;
     setBusy(target, 'critique', 'Reading note…');
     setInput(target, '');
     const shown = message || (run ? 'Run the critique.' : 'Critique this note.');
@@ -659,6 +688,7 @@ export default function PartnerPanel({
       <div
         className="partner-messages"
         ref={scrollRef}
+        onScroll={handleTranscriptScroll}
         role="log"
         aria-live="polite"
         aria-label="Partner conversation"

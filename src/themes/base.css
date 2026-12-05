@@ -2359,15 +2359,17 @@ button.tree-toggle:hover {
 }
 
 /* The popup over a selection: bold, italic, strikethrough, link, comment.
-   CodeMirror puts its own `cm-tooltip` class on this element and styles it
-   light grey (`.ͼ2 .cm-tooltip`, two classes); every CodeMirror tooltip takes
-   the app's colours instead, with selectors that out-rank CodeMirror's. */
-.cm-editor .cm-tooltip {
+   CodeMirror injects its own `.ͼ2 .cm-tooltip` light-grey rules (specificity
+   0,2,0) into <head> AFTER base.css mounts; `.editor-host .cm-editor .cm-tooltip`
+   (0,3,0) guarantees every CodeMirror tooltip inherits the active theme's tokens. */
+.editor-host .cm-editor .cm-tooltip {
   font-family: var(--font-family);
   font-variant-numeric: normal;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--overlay-shadow);
 }
 
 .cm-editor .cm-tooltip.cm-selection-bubble {
@@ -2417,67 +2419,135 @@ button.tree-toggle:hover {
   margin: 0 0.2rem;
 }
 
-/* The card over a hovered link: its target, and Open / Edit / Remove. Sizes
-   are fixed (not rem/em) so the note's zoom and the editor's type size never
-   reach it; it sits flush on the link so the pointer can move onto it. */
-.cm-editor .cm-tooltip.cm-link-card {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 4px 3px 10px;
+/* The card over a hovered link: its target, and Open / Edit / Remove.
+   CodeMirror's `hoverTooltip` wraps the returned `.cm-link-card` inside a
+   `.cm-tooltip.cm-tooltip-hover` host, so the host carries the themed card
+   chrome (specificity 0,3,0 to out-rank CodeMirror's runtime baseTheme) and
+   the inner `.cm-link-card` lays out the icon, address, divider and actions.
+   Sizes are fixed in px so note zoom and editor serif sizing never reach it. */
+.cm-editor .cm-tooltip.cm-tooltip-hover {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--overlay-shadow);
   font-family: var(--font-family);
   font-size: 12px;
   line-height: 16px;
   font-weight: 400;
-  max-width: 420px;
+  font-style: normal;
+  font-variant-numeric: normal;
+  padding: 0;
+  margin-bottom: 4px;
 }
 
-/* An invisible bridge under the card, so a pointer moving up from the link
-   never crosses a gap. */
-.cm-editor .cm-tooltip.cm-link-card::after {
+.cm-editor .cm-tooltip.cm-tooltip-hover.cm-tooltip-below {
+  margin-bottom: 0;
+  margin-top: 4px;
+}
+
+/* Invisible hover bridges so moving the pointer between the link and the card
+   never hits a gap (whether CodeMirror opens the card above or below). */
+.cm-editor .cm-tooltip.cm-tooltip-hover.cm-tooltip-above::after {
   content: '';
   position: absolute;
   left: 0;
   right: 0;
   top: 100%;
-  height: 6px;
+  height: 8px;
+}
+
+.cm-editor .cm-tooltip.cm-tooltip-hover.cm-tooltip-below::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 8px;
+}
+
+.cm-editor .cm-tooltip-hover .cm-link-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  max-width: 440px;
+  font-family: var(--font-family);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+
+.cm-link-card-icon {
+  flex: none;
+  color: var(--text-muted);
+  opacity: 0.8;
 }
 
 .cm-link-card-href {
   color: var(--text-muted);
-  max-width: 260px;
+  max-width: 230px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-right: 4px;
+  user-select: text;
 }
 
 .cm-link-card-sep {
-  align-self: stretch;
+  flex: none;
   width: 1px;
-  margin: 2px 4px 2px 0;
+  height: 14px;
+  margin: 0 2px;
   background: var(--border);
 }
 
-.cm-editor .cm-link-card button {
+.cm-link-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.cm-editor .cm-link-card .cm-link-card-btn {
   border: 0;
   background: transparent;
-  color: var(--accent);
-  border-radius: calc(var(--radius) - 2px);
+  color: var(--text);
+  border-radius: max(0px, calc(var(--radius) - 1px));
   padding: 3px 8px;
   font-family: inherit;
   font-size: 12px;
   line-height: 16px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
-.cm-editor .cm-link-card button:hover,
-.cm-editor .cm-link-card button:focus-visible {
+.cm-editor .cm-link-card .cm-link-card-btn.is-open {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.cm-editor .cm-link-card .cm-link-card-btn.is-remove {
+  color: var(--text-muted);
+}
+
+.cm-editor .cm-link-card .cm-link-card-btn:hover,
+.cm-editor .cm-link-card .cm-link-card-btn:focus-visible {
   background: var(--surface-2);
+}
+
+.cm-editor .cm-link-card .cm-link-card-btn.is-remove:hover,
+.cm-editor .cm-link-card .cm-link-card-btn.is-remove:focus-visible {
+  color: var(--danger-text);
+  background: var(--danger-bg);
+}
+
+.cm-editor .cm-link-card .cm-link-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 /* Section jump: faint lines down the page edge, one per heading. */
@@ -4449,6 +4519,13 @@ kbd {
   font-weight: 600;
 }
 
+.taxonomy-chip.folder-chip svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  opacity: 0.85;
+}
+
 .taxonomy-chip:hover,
 .taxonomy-add-btn:hover {
   border-color: var(--accent);
@@ -4506,7 +4583,8 @@ kbd {
 }
 
 .genre-picker-list,
-.subject-picker-list {
+.subject-picker-list,
+.folder-picker-list {
   max-height: 52vh;
   overflow-y: auto;
   display: flex;
@@ -4525,7 +4603,8 @@ kbd {
 }
 
 .genre-option,
-.subject-option {
+.subject-option,
+.folder-option {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
@@ -4537,13 +4616,15 @@ kbd {
 }
 
 .genre-option:hover,
-.subject-option:hover {
+.subject-option:hover,
+.folder-option:hover {
   background: var(--surface-2);
   border-color: var(--accent);
 }
 
 .genre-option.selected,
-.subject-option.selected {
+.subject-option.selected,
+.folder-option.selected {
   background: var(--surface-2);
   border-color: var(--accent);
 }

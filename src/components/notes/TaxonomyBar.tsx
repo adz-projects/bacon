@@ -1,12 +1,28 @@
 import { useRef, useState, type RefObject } from 'react';
-import { useNotesStore } from '@/stores/notesStore';
+import { folderPath } from '@/lib/folders';
+import { GENERAL, useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
+import { FolderIcon } from './editor/icons';
+import FolderPickerDialog from './FolderPickerDialog';
 import GenrePickerDialog from './GenrePickerDialog';
 import SubjectPickerDialog from './SubjectPickerDialog';
 import WhyPopover from './WhyPopover';
 
-export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id: string }) {
+export default function TaxonomyBar({
+  kind,
+  id,
+  folderId,
+  allowVault = true,
+  onMoveFolder,
+}: {
+  kind: 'note' | 'source';
+  id: string;
+  folderId?: string;
+  allowVault?: boolean;
+  onMoveFolder?: (folderId: string) => Promise<void>;
+}) {
   const taxonomy = useNotesStore((s) => s.currentTaxonomy);
+  const folders = useNotesStore((s) => s.folders);
   const setItemGenre = useNotesStore((s) => s.setItemGenre);
   const addItemSubject = useNotesStore((s) => s.addItemSubject);
   const removeItemSubject = useNotesStore((s) => s.removeItemSubject);
@@ -17,6 +33,7 @@ export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id:
   const [resorting, setResorting] = useState(false);
   const [genrePickerOpen, setGenrePickerOpen] = useState(false);
   const [subjectPickerOpen, setSubjectPickerOpen] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [openWhy, setOpenWhy] = useState<
     { kind: 'genre' } | { kind: 'subject'; subjectId: string } | null
   >(null);
@@ -93,6 +110,29 @@ export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id:
         </button>
       )}
 
+      {folderId !== undefined &&
+        onMoveFolder &&
+        (folderId === GENERAL ? (
+          <button
+            type="button"
+            className="taxonomy-add-btn"
+            onClick={() => setFolderPickerOpen(true)}
+            title="Move to a folder"
+          >
+            + Folder
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="taxonomy-chip folder-chip"
+            onClick={() => setFolderPickerOpen(true)}
+            title={`Folder: ${folderPath(folders, folderId)} — click to move to another folder`}
+          >
+            <FolderIcon />
+            <span>{folderPath(folders, folderId)}</span>
+          </button>
+        ))}
+
       <button
         type="button"
         className="taxonomy-add-btn"
@@ -149,6 +189,15 @@ export default function TaxonomyBar({ kind, id }: { kind: 'note' | 'source'; id:
           onAdd={(subjectId) => addItemSubject(kind, id, subjectId)}
           onRemove={(subjectId) => removeItemSubject(kind, id, subjectId)}
           onClose={() => setSubjectPickerOpen(false)}
+        />
+      )}
+
+      {folderPickerOpen && folderId !== undefined && onMoveFolder && (
+        <FolderPickerDialog
+          currentFolderId={folderId}
+          allowVault={allowVault}
+          onPick={(targetId) => onMoveFolder(targetId)}
+          onClose={() => setFolderPickerOpen(false)}
         />
       )}
     </div>

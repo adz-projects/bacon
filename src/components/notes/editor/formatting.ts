@@ -883,6 +883,27 @@ export function linkHoverCard(
           dom.className = 'cm-link-card';
           dom.setAttribute('role', 'toolbar');
           dom.setAttribute('aria-label', 'Link');
+          const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          icon.setAttribute('viewBox', '0 0 16 16');
+          icon.setAttribute('width', '13');
+          icon.setAttribute('height', '13');
+          icon.setAttribute('fill', 'none');
+          icon.setAttribute('stroke', 'currentColor');
+          icon.setAttribute('stroke-width', '1.5');
+          icon.setAttribute('stroke-linecap', 'round');
+          icon.setAttribute('stroke-linejoin', 'round');
+          icon.setAttribute('aria-hidden', 'true');
+          icon.setAttribute('class', 'cm-link-card-icon');
+          const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          p1.setAttribute('d', 'M6.8 9.2a3.2 3.2 0 0 0 4.5 0l1.8-1.8a3.2 3.2 0 0 0-4.5-4.5L7.5 4');
+          const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          p2.setAttribute(
+            'd',
+            'M9.2 6.8a3.2 3.2 0 0 0-4.5 0L2.9 8.6a3.2 3.2 0 0 0 4.5 4.5l1.1-1.1'
+          );
+          icon.appendChild(p1);
+          icon.appendChild(p2);
+          dom.appendChild(icon);
           const href = document.createElement('span');
           href.className = 'cm-link-card-href';
           href.textContent = card.href.replace(/^mailto:/i, '');
@@ -892,19 +913,22 @@ export function linkHoverCard(
           sep.className = 'cm-link-card-sep';
           sep.setAttribute('aria-hidden', 'true');
           dom.appendChild(sep);
-          const button = (label: string, title: string, run: () => void) => {
+          const actions = document.createElement('div');
+          actions.className = 'cm-link-card-actions';
+          const button = (label: string, title: string, variant: string, run: () => void) => {
             const b = document.createElement('button');
             b.type = 'button';
+            b.className = variant ? `cm-link-card-btn ${variant}` : 'cm-link-card-btn';
             b.textContent = label;
             b.title = title;
             b.setAttribute('aria-label', title);
             // Keep the editor's focus and selection.
             b.addEventListener('mousedown', (e) => e.preventDefault());
             b.addEventListener('click', run);
-            dom.appendChild(b);
+            actions.appendChild(b);
           };
           if (openable) {
-            button('Open', 'Open this link', () => {
+            button('Open', 'Open this link', 'is-open', () => {
               if (card.href.startsWith('bacon-source:')) {
                 onOpenSource?.(card.href.slice('bacon-source:'.length));
               } else {
@@ -912,14 +936,17 @@ export function linkHoverCard(
               }
             });
           }
-          button('Edit', 'Edit this link', () => {
+          button('Edit', 'Edit this link', '', () => {
             view.dispatch({ selection: { anchor: card.caret } });
             onRequestLink?.();
           });
           if (card.remove) {
             const ctx = card.remove;
-            button('Remove', 'Remove the link, keep its text', () => removeLink(view, ctx));
+            button('Remove', 'Remove the link, keep its text', 'is-remove', () =>
+              removeLink(view, ctx)
+            );
           }
+          dom.appendChild(actions);
           return { dom };
         },
       };

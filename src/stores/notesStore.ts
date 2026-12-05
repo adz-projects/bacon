@@ -25,6 +25,7 @@ let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 export type SidebarMode = 'genre' | 'subject' | 'folders';
 
 const SIDEBAR_MODE_KEY = 'bacon:sidebar-mode';
+const TAXONOMY_BAR_KEY = 'bacon:taxonomy-bar-open';
 
 function readSavedSidebarMode(): SidebarMode {
   try {
@@ -41,6 +42,22 @@ function readSavedSidebarMode(): SidebarMode {
 function saveSidebarMode(mode: SidebarMode): void {
   try {
     window.localStorage.setItem(SIDEBAR_MODE_KEY, mode);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function readSavedTaxonomyBarOpen(): boolean {
+  try {
+    return window.localStorage.getItem(TAXONOMY_BAR_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveTaxonomyBarOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(TAXONOMY_BAR_KEY, open ? 'true' : 'false');
   } catch {
     // Ignore storage errors.
   }
@@ -88,6 +105,7 @@ interface NotesState {
   saveState: SaveState;
   saveError: string | null;
   treeOpen: boolean;
+  taxonomyBarOpen: boolean;
   historyOpen: boolean;
   pendingReveal: { noteId: string; text: string } | null;
   pendingInsert: { noteId: string; text: string } | null;
@@ -103,6 +121,7 @@ interface NotesState {
   selectFolder: (id: string | null) => Promise<void>;
   selectTag: (id: string | null) => Promise<void>;
   toggleTree: () => void;
+  toggleTaxonomyBar: () => void;
   setHistoryOpen: (open: boolean) => void;
 
   openNote: (id: string) => Promise<void>;
@@ -207,6 +226,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   saveState: 'idle',
   saveError: null,
   treeOpen: true,
+  taxonomyBarOpen: readSavedTaxonomyBarOpen(),
   historyOpen: false,
   pendingReveal: null,
   pendingInsert: null,
@@ -341,6 +361,12 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   toggleTree: () => set((s) => ({ treeOpen: !s.treeOpen })),
+  toggleTaxonomyBar: () =>
+    set((s) => {
+      const next = !s.taxonomyBarOpen;
+      saveTaxonomyBarOpen(next);
+      return { taxonomyBarOpen: next };
+    }),
   setHistoryOpen: (open) => set({ historyOpen: open }),
 
   openNote: async (id) => {

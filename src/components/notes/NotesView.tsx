@@ -180,6 +180,8 @@ function NoteEditorView() {
   const folders = useNotesStore((s) => s.folders);
   const historyOpen = useNotesStore((s) => s.historyOpen);
   const setHistoryOpen = useNotesStore((s) => s.setHistoryOpen);
+  const taxonomyBarOpen = useNotesStore((s) => s.taxonomyBarOpen);
+  const toggleTaxonomyBar = useNotesStore((s) => s.toggleTaxonomyBar);
   const saveCurrent = useNotesStore((s) => s.saveCurrent);
   const snapshotIfDirty = useNotesStore((s) => s.snapshotIfDirty);
   const moveCurrent = useNotesStore((s) => s.moveCurrent);
@@ -661,36 +663,50 @@ function NoteEditorView() {
           placeholder="Untitled"
           aria-label="Note title"
         />
-        <span
-          className="header-btn header-folder"
-          title={
-            isStyleSheet
-              ? 'Folder: General — the style sheet stays in General'
-              : `Folder: ${folderPath(folders, note.folder_id)}`
-          }
-        >
-          <FolderIcon />
-          <select
-            value={note.folder_id}
-            disabled={isStyleSheet}
-            onChange={(e) =>
-              void moveCurrent(e.target.value).catch((err) =>
-                useToastStore.getState().show(String(err), 'warn')
-              )
-            }
-            aria-label={
-              isStyleSheet
-                ? 'Folder: General (style sheet is locked in General)'
-                : `Folder: ${folderPath(folders, note.folder_id)}. Move note to folder`
-            }
+        {note.folder_id === VAULT ? (
+          <span
+            className="header-btn header-folder"
+            title={`Folder: ${folderPath(folders, note.folder_id)}`}
           >
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-        </span>
+            <FolderIcon />
+            <select
+              value={note.folder_id}
+              onChange={(e) =>
+                void moveCurrent(e.target.value).catch((err) =>
+                  useToastStore.getState().show(String(err), 'warn')
+                )
+              }
+              aria-label={`Folder: ${folderPath(folders, note.folder_id)}. Move note to folder`}
+            >
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </span>
+        ) : isStyleSheet ? (
+          <button
+            type="button"
+            className="header-btn"
+            disabled
+            title="Folder: General — the style sheet stays in General"
+            aria-label="Folder: General (style sheet is locked in General)"
+          >
+            <FolderIcon />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`header-btn${taxonomyBarOpen ? ' active' : ''}`}
+            onClick={toggleTaxonomyBar}
+            aria-expanded={taxonomyBarOpen}
+            aria-label={taxonomyBarOpen ? 'Hide filing bar' : 'Show filing bar'}
+            title={`Filing (Genre, Subjects, Folder: ${folderPath(folders, note.folder_id)})`}
+          >
+            <FolderIcon />
+          </button>
+        )}
         <span className="header-sep" aria-hidden="true" />
         <button
           className="header-btn"
@@ -769,7 +785,15 @@ function NoteEditorView() {
           }
         />
       </div>
-      {note.folder_id !== VAULT && !isStyleSheet && <TaxonomyBar kind="note" id={note.id} />}
+      {note.folder_id !== VAULT && !isStyleSheet && taxonomyBarOpen && (
+        <TaxonomyBar
+          kind="note"
+          id={note.id}
+          folderId={note.folder_id}
+          allowVault
+          onMoveFolder={(targetId) => moveCurrent(targetId)}
+        />
+      )}
       {diffOpen && (
         <DiffBar
           noteId={note.id}

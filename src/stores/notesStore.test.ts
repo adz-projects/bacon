@@ -180,4 +180,12 @@ describe('save state', () => {
     expect(s.saveState).toBe('idle');
     expect(s.saveError).toBeNull();
   });
+
+  it('toggles and persists the note taxonomy bar visibility', () => {
+    useNotesStore.setState({ taxonomyBarOpen: false });
+    useNotesStore.getState().toggleTaxonomyBar();
+    expect(useNotesStore.getState().taxonomyBarOpen).toBe(true);
+    useNotesStore.getState().toggleTaxonomyBar();
+    expect(useNotesStore.getState().taxonomyBarOpen).toBe(false);
+  });
 });

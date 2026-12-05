@@ -258,6 +258,7 @@ pub fn describe_tool(
             None => "Inspecting folder…".to_string(),
         },
         "lean_scratchpad_get" | "lean_scratchpad_list" => "Checking notes cache…".to_string(),
+        "request_more_steps" => "Continuing work…".to_string(),
         other => {
             if let Some(prefix) = other.split(['_', '-']).next().filter(|p| !p.is_empty()) {
                 let lower = prefix.to_ascii_lowercase();
@@ -481,6 +482,12 @@ impl<'a> StreamProgress<'a> {
                 );
             }
             SSEEventType::ToolFinish => {
+                if matches!(
+                    event.tool_name.as_deref(),
+                    Some("__budget__" | "__context_budget__" | "__reasoning_budget__")
+                ) {
+                    return;
+                }
                 if let Some(ref call_id) = event.tool_call_id {
                     if let Some(idx) = self
                         .active_tools

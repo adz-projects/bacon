@@ -65,12 +65,18 @@ pub const WEB_TOOLS: &[&str] = &[
     "lean_web_scrape",
 ];
 
+/// The engine's synthetic step-budget extension tool: lets long partner and
+/// comment turns request another batch of steps instead of stopping at the
+/// 20-step checkpoint.
+pub const BUDGET_TOOL: &str = "request_more_steps";
+
 /// Names a user's server may not contribute: everything kitty-tools and
-/// kitty-web offer (`lean_*`), and the engine's own delegation tool. A server
-/// advertising one of these is not given it — the read-only rules for the
-/// library tools must not be bypassed by a same-named tool elsewhere.
+/// kitty-web offer (`lean_*`), the engine's delegation tool, and the engine's
+/// step-budget tool. A server advertising one of these is not given it — the
+/// read-only rules for the library tools must not be bypassed by a same-named
+/// tool elsewhere.
 pub fn is_reserved(tool_name: &str) -> bool {
-    tool_name.starts_with("lean_") || tool_name == "call_specialist"
+    tool_name.starts_with("lean_") || tool_name == "call_specialist" || tool_name == BUDGET_TOOL
 }
 
 /// Which tools a session may use. Every model turn names its scope.
@@ -91,6 +97,7 @@ pub fn tool_allow(scope: ToolScope, extra: &[String]) -> Vec<String> {
     let mut tools: Vec<String> = READ_TOOLS.iter().map(|t| t.to_string()).collect();
     if scope == ToolScope::LibraryAndWeb {
         tools.extend(WEB_TOOLS.iter().map(|t| t.to_string()));
+        tools.push(BUDGET_TOOL.to_string());
         for name in extra {
             if !is_reserved(name) && !tools.contains(name) {
                 tools.push(name.clone());
@@ -127,6 +134,15 @@ pub fn decide_in(
     granted: &[PathBuf],
     extra: &[String],
 ) -> Decision {
+    if tool_name == BUDGET_TOOL {
+        return if scope == ToolScope::LibraryAndWeb {
+            Decision::Allow
+        } else {
+            Decision::Deny(format!(
+                "{tool_name} is only available in comments and the writing partner"
+            ))
+        };
+    }
     if WEB_TOOLS.contains(&tool_name) {
         return if scope == ToolScope::LibraryAndWeb {
             Decision::Allow
@@ -563,6 +579,30 @@ mod tests {
         let args = json!({ "paths": [inside, outside] });
         assert!(matches!(
             decide("lean_file_read", &args, &dir),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn request_more_steps_is_allowed_in_comment_and_partner_sessions_only() {
+        let library = tool_allow(ToolScope::Library, &[]);
+        let web = tool_allow(ToolScope::LibraryAndWeb, &[]);
+        assert!(!library.iter().any(|t| t == BUDGET_TOOL));
+        assert!(web.iter().any(|t| t == BUDGET_TOOL));
+        assert!(is_reserved(BUDGET_TOOL));
+        assert_eq!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                BUDGET_TOOL,
+                &json!({}),
+                &root(),
+                &[],
+                &[]
+            ),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide(BUDGET_TOOL, &json!({}), &root()),
             Decision::Deny(_)
         ));
     }

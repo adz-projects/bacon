@@ -17,7 +17,13 @@ import { EditorView, hoverTooltip, keymap, showTooltip, type Tooltip } from '@co
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { ipc } from '@/lib/ipc';
-import { INLINE_MARKERS, blockAutoformat, toggleInline, type InlineMark } from '@/lib/markdown';
+import {
+  INLINE_MARKERS,
+  blockAutoformat,
+  headingNeedsSpace,
+  toggleInline,
+  type InlineMark,
+} from '@/lib/markdown';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
 import type { HotkeyId } from '@/lib/hotkeys';
@@ -436,6 +442,22 @@ export const wordProcessorTyping: Extension = [
         return true;
       }
     }
+    if (headingNeedsSpace(before, text) && isPlainText(state, line.from)) {
+      // `##` then a letter: the space goes in so the line is a heading. As
+      // typed first, then the space as its own undo step (Ctrl+Z leaves `##T`).
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+        userEvent: 'input.type',
+      });
+      view.dispatch({
+        changes: { from, insert: ' ' },
+        selection: EditorSelection.cursor(from + 1 + text.length),
+        userEvent: 'input.autoformat',
+        annotations: isolateHistory.of('full'),
+      });
+      return true;
+    }
     // The while-you-type typography toggles (Settings → Appearance); unset
     // config means the defaults, all on.
     const cfg = useConfigStore.getState().config;
@@ -591,6 +613,23 @@ function markNodeHolding(
 function unformatSelection(view: EditorView, mark: InlineMark): boolean {
   const state = view.state;
   const { from, to } = state.selection.main;
+  return unformatRange(view, from, to, mark, null);
+}
+
+/** Takes `mark` off `from..to` (inside one run of it). The run is closed
+    before the range and reopened after it; a closing marker never follows a
+    space and an opening one never precedes one (`**one **` would not close,
+    and its asterisks would show), so the split moves past the spaces, and a
+    side left with only spaces loses its markers. `cursor`, when given, is
+    where the caret goes (else the range is selected). */
+function unformatRange(
+  view: EditorView,
+  from: number,
+  to: number,
+  mark: InlineMark,
+  cursor: number | null
+): boolean {
+  const state = view.state;
   const node = markNodeHolding(state, from, to, mark);
   if (!node) return false;
   const m = INLINE_MARKERS[mark];
@@ -598,13 +637,74 @@ function unformatSelection(view: EditorView, mark: InlineMark): boolean {
   const end = node.to - m.length;
   const a = Math.max(from, start);
   const b = Math.min(to, end);
+  const space = (pos: number) => /\s/.test(state.sliceDoc(pos, pos + 1));
+  let close = a;
+  while (close > start && space(close - 1)) close -= 1;
+  let open = b;
+  while (open < end && space(open)) open += 1;
   const changes = state.changes([
-    a <= start ? { from: node.from, to: start, insert: '' } : { from: a, insert: m },
-    b >= end ? { from: end, to: node.to, insert: '' } : { from: b, insert: m },
+    close <= start ? { from: node.from, to: start, insert: '' } : { from: close, insert: m },
+    open >= end ? { from: end, to: node.to, insert: '' } : { from: open, insert: m },
   ]);
   view.dispatch({
     changes,
-    selection: EditorSelection.range(changes.mapPos(a, 1), changes.mapPos(b, -1)),
+    selection:
+      cursor === null
+        ? EditorSelection.range(changes.mapPos(a, 1), changes.mapPos(b, -1))
+        : EditorSelection.cursor(changes.mapPos(cursor, 1)),
+    scrollIntoView: true,
+    userEvent: 'input.format',
+  });
+  return true;
+}
+
+/** Formats a one-line selection that overlaps runs of `mark` without lying
+    inside one: the selection and those runs become one run, the way a word
+    processor bolds a half-bold selection (and never `**a **b****`). False
+    when no run overlaps, or the selection spans lines. */
+function mergeIntoRun(view: EditorView, mark: InlineMark): boolean {
+  if (mark === 'code') return false;
+  const state = view.state;
+  const { from, to } = state.selection.main;
+  if (from === to || state.sliceDoc(from, to).includes('\n')) return false;
+  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
+  const n = INLINE_MARKERS[mark].length;
+  const runs: { from: number; to: number }[] = [];
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter: (node) => {
+      if (node.name !== NODE_FOR_MARK[mark]) return;
+      if (node.to <= from || node.from >= to) return;
+      runs.push({ from: node.from, to: node.to });
+      return false;
+    },
+  });
+  if (runs.length === 0) return false;
+  let a = Math.min(from, ...runs.map((r) => r.from));
+  let b = Math.max(to, ...runs.map((r) => r.to));
+  const line = state.doc.lineAt(a);
+  if (b > line.to) return false;
+  while (a < b && /\s/.test(state.sliceDoc(a, a + 1))) a += 1;
+  while (b > a && /\s/.test(state.sliceDoc(b - 1, b))) b -= 1;
+  const m = INLINE_MARKERS[mark];
+  const edits: { from: number; to?: number; insert: string }[] = [];
+  for (const r of runs) {
+    edits.push(
+      { from: r.from, to: r.from + n, insert: '' },
+      { from: r.to - n, to: r.to, insert: '' }
+    );
+  }
+  const outerStart = runs.some((r) => r.from === a);
+  const outerEnd = runs.some((r) => r.to === b);
+  // A run already starting/ending the union keeps its marker there.
+  const kept = edits.filter((e) => !(outerStart && e.from === a) && !(outerEnd && e.to === b));
+  if (!outerStart) kept.push({ from: a, insert: m });
+  if (!outerEnd) kept.push({ from: b, insert: m });
+  const changes = state.changes(kept);
+  view.dispatch({
+    changes,
+    selection: EditorSelection.range(changes.mapPos(from, 1), changes.mapPos(to, -1)),
     scrollIntoView: true,
     userEvent: 'input.format',
   });
@@ -617,6 +717,17 @@ export function toggleMark(view: EditorView, mark: InlineMark): void {
     const h = sel.head;
     const inWord =
       WORD.test(view.state.sliceDoc(h - 1, h)) && WORD.test(view.state.sliceDoc(h, h + 1));
+    if (inWord && mark !== 'code') {
+      // The caret in a word of a run: just that word comes out of it.
+      let a = h;
+      let b = h;
+      while (a > 0 && WORD.test(view.state.sliceDoc(a - 1, a))) a -= 1;
+      while (b < view.state.doc.length && WORD.test(view.state.sliceDoc(b, b + 1))) b += 1;
+      if (unformatRange(view, a, b, mark, h)) {
+        view.focus();
+        return;
+      }
+    }
     if (!inWord) {
       // Nothing to format yet: the format is switched for what comes next.
       const pending = { ...(view.state.field(pendingField, false) ?? {}) };
@@ -630,6 +741,10 @@ export function toggleMark(view: EditorView, mark: InlineMark): void {
     }
   }
   if (!view.state.selection.main.empty && unformatSelection(view, mark)) {
+    view.focus();
+    return;
+  }
+  if (mergeIntoRun(view, mark)) {
     view.focus();
     return;
   }

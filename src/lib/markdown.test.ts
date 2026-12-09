@@ -6,6 +6,7 @@ import {
   toggleListPrefix,
   cursorAfterRestyle,
   blockAutoformat,
+  headingNeedsSpace,
   blockPrefixEnd,
   wordCount,
   textStats,
@@ -132,6 +133,18 @@ describe('starting a style on an empty line', () => {
     expect(blockAutoformat('a *')).toBeNull();
     expect(blockAutoformat('**')).toBeNull();
     expect(blockAutoformat('  #')).toBeNull();
+  });
+
+  it('adds the missing space after heading hashes when text is typed', () => {
+    expect(headingNeedsSpace('##', 'T')).toBe(true);
+    expect(headingNeedsSpace('#', 'a')).toBe(true);
+    expect(headingNeedsSpace('######', '1')).toBe(true);
+    expect(headingNeedsSpace('##', '#')).toBe(false);
+    expect(headingNeedsSpace('##', ' ')).toBe(false);
+    expect(headingNeedsSpace('#######', 'T')).toBe(false);
+    expect(headingNeedsSpace(' ##', 'T')).toBe(false);
+    expect(headingNeedsSpace('a ##', 'T')).toBe(false);
+    expect(headingNeedsSpace('', 'T')).toBe(false);
   });
 
   it('measures a line’s block markup', () => {

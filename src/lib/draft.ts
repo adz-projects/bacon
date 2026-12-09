@@ -251,3 +251,27 @@ export function streamingAskFenceStatus(text: string): string | null {
   }
   return null;
 }
+
+const WRITE_CLAIMS: RegExp[] = [
+  /\bI(?:'ve|’ve| have)\s+(?:now\s+|just\s+|also\s+|already\s+|gone ahead and\s+)?(?:written|added|inserted|revised|updated|edited|changed|rewritten|replaced|applied|saved|incorporated|folded|tightened|trimmed|cut|removed|deleted|moved|merged|reworked|restructured|polished|fixed|made the (?:changes?|edits?))\b/i,
+  /\bI\s+(?:just\s+)?(?:wrote|added|inserted|revised|updated|edited|changed|rewrote|replaced|applied|saved|incorporated)\b[^.\n]*\b(?:note|draft|document|section|paragraph)\b/i,
+  /\b(?:the|your|this)\s+(?:note|draft|document)\s+(?:has been|is now|now)\s+(?:updated|revised|written|saved|edited|changed|rewritten)\b/i,
+  /\b(?:changes?|edits?|revisions?)\s+(?:have been|has been|are now|is now)\s+(?:made|applied|saved|written|added)\b/i,
+  /\b(?:done|updated|revised)\s*[—–:-]\s*(?:the|your)\s+(?:note|draft)\b/i,
+];
+
+/** Whether a chat reply (one with no draft/edits/new-note block) says the
+    note was written or changed. A chat turn never writes, so the panel says
+    so beside such a reply and offers Revise. False positives are harmless:
+    the line it triggers is always true. */
+export function claimsNoteWritten(text: string): boolean {
+  const segs = splitDrafts(text);
+  if (segs.some((s) => s.kind !== 'prose')) return false;
+  const prose = segs
+    .map((s) => s.text)
+    .join('\n')
+    // quoted passages and code are not the partner's own claims
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/^>.*$/gm, '');
+  return WRITE_CLAIMS.some((re) => re.test(prose));
+}

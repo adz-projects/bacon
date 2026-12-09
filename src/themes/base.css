@@ -4819,3 +4819,33 @@ kbd {
   border-radius: var(--radius);
   background: var(--bg);
 }
+
+/* Diff mode: the ↶ beside one change takes just that change back. */
+.cm-diff-revert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 0.2rem;
+  padding: 0 0.3rem;
+  min-width: 1.3em;
+  font-family: var(--font-family);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  cursor: pointer;
+  vertical-align: middle;
+  user-select: none;
+}
+
+.cm-diff-revert:hover,
+.cm-diff-revert:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.cm-diff-del-block .cm-diff-revert {
+  float: right;
+}

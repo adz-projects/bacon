@@ -681,3 +681,59 @@ describe('unformatting and dashes', () => {
     view.destroy();
   });
 });
+
+describe('bold inside and across runs', () => {
+  const cases: [string, number, number, string][] = [
+    // One word out of the middle of a bold run: markers never sit by a space.
+    ['**one two three**', 6, 9, '**one** two **three**'],
+    ['**one two three**', 6, 10, '**one** two **three**'],
+    ['**one two three**', 5, 9, '**one** two **three**'],
+    ['- **one two three** plain', 8, 11, '- **one** two **three** plain'],
+    ['**one two three**', 2, 6, 'one **two three**'],
+    ['**one two three**', 9, 15, '**one two** three'],
+    // A selection overlapping bold runs becomes one run.
+    ['- plain **bold** more', 4, 15, '- pl**ain bold** more'],
+    ['- plain **bold** more', 10, 21, '- plain **bold more**'],
+    ['a **b** c **d** e', 0, 17, '**a b c d e**'],
+    ['a **b** c **d** e', 5, 13, 'a **b c d** e'],
+  ];
+  for (const [doc, from, to, want] of cases) {
+    it(`${doc} [${from}, ${to}] → ${want}`, () => {
+      const view = makeView(doc, from, to);
+      toggleMark(view, 'bold');
+      expect(view.state.doc.toString()).toBe(want);
+      view.destroy();
+    });
+  }
+
+  it('Bold with the caret in a word of a run unbolds just that word', () => {
+    const view = makeView('**one two three**', 7);
+    toggleMark(view, 'bold');
+    expect(view.state.doc.toString()).toBe('**one** two **three**');
+    expect(view.state.selection.main.head).toBe(9); // still between t and w
+    view.destroy();
+  });
+});
+
+describe('heading hashes', () => {
+  it('## then a letter puts the space in, and Ctrl+Z leaves it as typed', () => {
+    const view = makeView('##', 2);
+    type(view, 'T');
+    expect(view.state.doc.toString()).toBe('## T');
+    expect(view.state.selection.main.head).toBe(4);
+    undo(view);
+    expect(view.state.doc.toString()).toBe('##T');
+    view.destroy();
+  });
+
+  it('leaves hashes inside a line and in code alone', () => {
+    const view = makeView('a ##', 4);
+    type(view, 'T');
+    expect(view.state.doc.toString()).toBe('a ##T');
+    view.destroy();
+    const code = makeView('```\n##\n```', 6);
+    type(code, 'x');
+    expect(code.state.doc.toString()).toBe('```\n##x\n```');
+    code.destroy();
+  });
+});

@@ -202,6 +202,13 @@ export function blockAutoformat(
   return { literal, formatted };
 }
 
+/** Whether typing `text` right after a line's bare heading hashes (`##`)
+    should put the missing space in first, so the line becomes a heading:
+    `##` + `T` → `## T`. More hashes, a space, or nothing typed: no. */
+export function headingNeedsSpace(beforeCursor: string, text: string): boolean {
+  return /^#{1,6}$/.test(beforeCursor) && text.length > 0 && !/^[\s#]/.test(text);
+}
+
 /** The length of a line's block markup (`# `, `> `, `- `, `12. `, with any
     indentation before a list marker); 0 for a plain line. */
 export function blockPrefixEnd(line: string): number {

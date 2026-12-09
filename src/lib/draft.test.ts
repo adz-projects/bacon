@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  claimsNoteWritten,
   critiqueFindingCount,
   splitCommentEdits,
   splitDrafts,
@@ -167,5 +168,26 @@ describe('comment edit blocks', () => {
       'Organizing your library…'
     );
     expect(streamingAskFenceStatus('Done.\n```bacon-actions\n[]\n```\nAfter.')).toBeNull();
+  });
+});
+
+describe('claimsNoteWritten', () => {
+  it('catches a chat reply that says the note was changed', () => {
+    expect(claimsNoteWritten("I've updated the opening paragraph to lead with the claim.")).toBe(
+      true
+    );
+    expect(claimsNoteWritten('I have added a conclusion that ties it back.')).toBe(true);
+    expect(claimsNoteWritten('I rewrote the second section of the note.')).toBe(true);
+    expect(claimsNoteWritten('Done — the note now opens with the anecdote.')).toBe(true);
+    expect(claimsNoteWritten('The changes have been applied.')).toBe(true);
+  });
+
+  it('leaves planning talk and proposals alone', () => {
+    expect(claimsNoteWritten('Want me to update the note? Press Revise.')).toBe(false);
+    expect(claimsNoteWritten('> I have updated my will.\n\nThat line is strong.')).toBe(false);
+  });
+
+  it('ignores replies that carry a written block', () => {
+    expect(claimsNoteWritten("I've updated it.\n\n```draft\nNew text\n```")).toBe(false);
   });
 });

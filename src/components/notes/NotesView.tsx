@@ -870,6 +870,10 @@ function NoteEditorView() {
               if (versionId) setDiffVersionId(versionId);
               setDiffOpen(true);
             }}
+            diffOpen={diffOpen}
+            onHideDiff={() => {
+              if (diffOpen) toggleDiff();
+            }}
             onRevealQuote={(quote) => {
               controllerRef.current?.revealText(quote);
             }}

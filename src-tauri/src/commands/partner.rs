@@ -1269,6 +1269,11 @@ fn partner_guide() -> String {
          for only the changes, which the user reviews in the note as suggestions to accept or \
          reject. In ordinary chat, do not write the piece out; discuss and propose. \
          If asked to see a passage, show just that passage.\n\
+         - A chat turn cannot change the note: nothing you say in chat reaches it. Never say or \
+         imply that you have written, added, inserted, revised, updated, edited or saved anything \
+         in the note (or as a new note) unless this turn is a Write, Revise or Save as new note. \
+         When the user asks for a change in chat, say what you would change and tell them to press \
+         Revise (Write for an empty note, or Save as new note) to have it made.\n\
          - When asked to write, put the whole note in a single fenced code block labelled `draft`, \
          and nothing else inside it - no [chunk:] markers, no labels, no commentary. When asked to \
          revise, return only the changes, as the revise task describes. Outside the block, say \
@@ -1339,13 +1344,21 @@ fn partner_prompt_with(
          <library_passages>\n{passages}</library_passages>\n\n\
          {note}\n\n\
          {selection_block}\
+         {chat_only}\n\n\
          {message}",
         note = crate::note_context::note_block(title, body, sent),
         guide = partner_guide(),
         sourcing = partner_sourcing(),
         message = chat::wrap_user_message(message),
+        chat_only = CHAT_ONLY,
     )
 }
+
+/// The line every chat turn carries just before the user's words: this turn
+/// writes nothing, so the model must not say it did.
+const CHAT_ONLY: &str = "THIS TURN IS CHAT: the note will not change, whatever you reply. Do not \
+say you have written, revised, updated or saved the note; if a change is wanted, describe it \
+and point the user to Revise (or Write / Save as new note).";
 
 #[cfg(test)]
 fn partner_write_prompt(
@@ -1681,7 +1694,9 @@ mod tests {
             "original"
         );
         // From General, the new note lands in General too.
-        let inbox = notes::create_note(&pool, None, "General note").await.unwrap();
+        let inbox = notes::create_note(&pool, None, "General note")
+            .await
+            .unwrap();
         let made2 = save_as_new_note(&pool, &inbox, "text").await.unwrap();
         assert_eq!(made2.folder_id, crate::db::GENERAL);
     }
@@ -1974,6 +1989,8 @@ mod tests {
         assert!(prompt.contains("<protected_passages>"));
         assert!(prompt.contains("<selection>\nBODY\n</selection>"));
         assert!(prompt.contains("OPEN COMMENTS"));
+        assert!(prompt.contains(CHAT_ONLY));
+        assert!(prompt.contains("A chat turn cannot change the note"));
     }
 
     #[test]

@@ -83,6 +83,10 @@ interface ThreadPanelProps {
   editorSelection?: { from: number; to: number; text: string } | null;
   /** Open inline Diff mode on the note against a snapshot. */
   onShowDiff?: (versionId?: string | null) => void;
+  /** Whether Diff mode is open (the partner's Show diff toggles it). */
+  diffOpen?: boolean;
+  /** Close Diff mode. */
+  onHideDiff?: () => void;
   /** Reveal a passage inside the note editor. */
   onRevealQuote?: (quote: string) => void;
   /** Focus and select a `[YOUR TURN: …]` placeholder after inserting a slot. */
@@ -146,6 +150,8 @@ export default function ThreadPanel({
   onMarginHeight,
   editorSelection = null,
   onShowDiff,
+  diffOpen,
+  onHideDiff,
   onRevealQuote,
   onSlotInserted,
 }: ThreadPanelProps) {
@@ -1116,6 +1122,8 @@ export default function ThreadPanel({
             onChanged={onChanged}
             onShowComments={() => onTabChange('comments')}
             onShowDiff={onShowDiff}
+            diffOpen={diffOpen}
+            onHideDiff={onHideDiff}
             onRevealQuote={onRevealQuote}
           />
         )}

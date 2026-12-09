@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeInlineDiff, computeNoteDiff, computeTitleDiff } from './noteDiff';
+import {
+  computeInlineDiff,
+  computeNoteDiff,
+  computeTitleDiff,
+  diffHunks,
+  revertHunk,
+} from './noteDiff';
 
 describe('computeNoteDiff', () => {
   it('returns empty ops when revisions match (including CRLF normalization)', () => {
@@ -75,5 +81,38 @@ describe('computeInlineDiff', () => {
       { text: '\n' },
       { text: 'One two.\nThree four.', added: true },
     ]);
+  });
+});
+
+describe('diffHunks', () => {
+  const cases: [string, string][] = [
+    ['The quick brown fox.', 'The quick red fox.'],
+    ['One.\nTwo.\nThree.\n', 'One.\nThree.\n'],
+    ['One.\nThree.\n', 'One.\nTwo.\nThree.\n'],
+    ['Alpha beta gamma delta.', 'Alpha BETA gamma DELTA extra.'],
+    [
+      '# Title\n\nFirst para here.\nSecond line.\n\nLast para.',
+      '# Title\n\nCompletely new.\nAll rewritten text.\n\nLast para, changed.',
+    ],
+    ['', 'Brand new note.'],
+    ['Old note.', ''],
+  ];
+
+  it('undoing every hunk, last first, gives back the earlier text', () => {
+    for (const [prev, curr] of cases) {
+      const hunks = diffHunks(computeNoteDiff(prev, curr).ops);
+      let text = curr;
+      for (const h of [...hunks].reverse()) text = revertHunk(text, h);
+      expect(text).toBe(prev);
+    }
+  });
+
+  it('undoes one change and leaves the others', () => {
+    const prev = 'Alpha beta gamma delta.';
+    const curr = 'Alpha BETA gamma DELTA.';
+    const hunks = diffHunks(computeNoteDiff(prev, curr).ops);
+    expect(hunks).toHaveLength(2);
+    expect(revertHunk(curr, hunks[0])).toBe('Alpha beta gamma DELTA.');
+    expect(revertHunk(curr, hunks[1])).toBe('Alpha BETA gamma delta.');
   });
 });

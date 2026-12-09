@@ -165,3 +165,36 @@ export function computeInlineDiff(previous: string, current: string): TitleDiffP
     removed: p.removed,
   }));
 }
+
+/** One change the user can take back: replacing `from..to` of the current
+    text with `insert` restores the earlier text there. */
+export interface DiffHunk {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** Groups diff ops that touch into hunks: a deletion beside an addition is
+    one replacement, so undoing it puts the old words back in place of the
+    new ones. Positions are in the current text, in order. */
+export function diffHunks(ops: DiffOp[]): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  for (const op of ops) {
+    const last = hunks[hunks.length - 1];
+    if (op.kind === 'add') {
+      if (last && last.to === op.from) last.to = op.to;
+      else hunks.push({ from: op.from, to: op.to, insert: '' });
+    } else if (last && last.to === op.at) {
+      last.insert += op.text;
+    } else {
+      hunks.push({ from: op.at, to: op.at, insert: op.text });
+    }
+  }
+  return hunks;
+}
+
+/** Undoes one hunk in `current`, returning the text with only that change
+    taken back. */
+export function revertHunk(current: string, hunk: DiffHunk): string {
+  return current.slice(0, hunk.from) + hunk.insert + current.slice(hunk.to);
+}

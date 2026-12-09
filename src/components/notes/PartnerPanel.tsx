@@ -11,7 +11,12 @@ import { resolveVisibleStatus } from '@/lib/chatStatus';
 import { nextStickyState } from '@/lib/stickyScroll';
 import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
-import { splitDrafts, streamingPartnerFenceStatus, streamingProse } from '@/lib/draft';
+import {
+  claimsNoteWritten,
+  splitDrafts,
+  streamingPartnerFenceStatus,
+  streamingProse,
+} from '@/lib/draft';
 import { groupByProvider, modelKey, modelLabel, parseModelKey, sameModel } from '@/lib/models';
 import {
   critiqueMessage,
@@ -67,6 +72,10 @@ interface PartnerPanelProps {
   onShowComments?: () => void;
   /** Open inline Diff mode against a snapshot. */
   onShowDiff?: (versionId?: string | null) => void;
+  /** Whether Diff mode is open, so the chat's Show diff reads Hide diff. */
+  diffOpen?: boolean;
+  /** Close Diff mode. */
+  onHideDiff?: () => void;
   /** Scroll the note editor to a passage. */
   onRevealQuote?: (quote: string) => void;
 }
@@ -89,6 +98,8 @@ export default function PartnerPanel({
   onChanged,
   onShowComments,
   onShowDiff,
+  diffOpen = false,
+  onHideDiff,
   onRevealQuote,
 }: PartnerPanelProps) {
   const [context, setContext] = useState<AskContext | null>(null);
@@ -496,6 +507,14 @@ export default function PartnerPanel({
     return { parsedMessages: parsed, lastWriteIdx: last };
   }, [messages]);
 
+  // A chat reply that says it changed the note when nothing was written:
+  // only the last reply, and only while no turn is running.
+  const falseWriteIdx = useMemo(() => {
+    const i = messages.length - 1;
+    const m = messages[i];
+    return m && m.role === 'assistant' && claimsNoteWritten(m.text) ? i : -1;
+  }, [messages]);
+
   const renderAssistant = (m: HistoryMessage, i: number) => (
     <div key={i} className="thread-msg assistant">
       {(parsedMessages[i] ?? splitDrafts(m.text)).map((seg, j) => {
@@ -568,9 +587,14 @@ export default function PartnerPanel({
                   <button
                     type="button"
                     className="ghost-btn"
-                    onClick={() => onShowDiff(isLatestWrite ? lastVersionId : null)}
+                    aria-pressed={diffOpen}
+                    onClick={() =>
+                      diffOpen && onHideDiff
+                        ? onHideDiff()
+                        : onShowDiff(isLatestWrite ? lastVersionId : null)
+                    }
                   >
-                    Show diff
+                    {diffOpen && onHideDiff ? 'Hide diff' : 'Show diff'}
                   </button>
                 )}
                 {isLatestWrite && lastVersionId && (
@@ -587,6 +611,28 @@ export default function PartnerPanel({
           </div>
         );
       })}
+      {i === falseWriteIdx && !busy && (
+        <div className="partner-critique-line partner-unwritten" role="note">
+          <p className="hint partner-written">
+            Nothing was written to the note: a chat reply never changes it.
+          </p>
+          <div className="partner-critique-actions">
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={degraded}
+              onClick={() => void write(false)}
+              title={
+                hasText
+                  ? 'Have the partner make these changes as suggestions in the note'
+                  : 'Have the partner write the note'
+              }
+            >
+              {hasText ? 'Revise now' : 'Write now'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 

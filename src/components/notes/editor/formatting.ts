@@ -711,7 +711,48 @@ function mergeIntoRun(view: EditorView, mark: InlineMark): boolean {
   return true;
 }
 
+/** Widens `from..to` so that it never cuts through a link's hidden syntax:
+    a selection that takes in the whole label, or reaches into the `[` or the
+    `](url)`, takes in the whole link (`**[x](u)**`, not `**[x**](u)`, which
+    shows its markup). A selection strictly inside the label stays put. */
+export function widenOverLinks(
+  state: EditorState,
+  from: number,
+  to: number
+): { from: number; to: number } {
+  if (from === to) return { from, to };
+  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
+  let a = from;
+  let b = to;
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter: (node) => {
+      if (node.name !== 'Link' && node.name !== 'Autolink') return;
+      if (node.to <= from || node.from >= to) return false;
+      const marks = node.node.getChildren('LinkMark');
+      if (node.name === 'Link' && marks.length >= 2) {
+        const la = marks[0].to;
+        const lb = marks[1].from;
+        const inside = from >= la && to <= lb && !(from === la && to === lb);
+        if (inside) return false;
+      }
+      if (from > node.from && from < node.to) a = Math.min(a, node.from);
+      if (to > node.from && to < node.to) b = Math.max(b, node.to);
+      return false;
+    },
+  });
+  return { from: a, to: b };
+}
+
 export function toggleMark(view: EditorView, mark: InlineMark): void {
+  {
+    const { from, to } = view.state.selection.main;
+    const wide = widenOverLinks(view.state, from, to);
+    if (wide.from !== from || wide.to !== to) {
+      view.dispatch({ selection: EditorSelection.range(wide.from, wide.to) });
+    }
+  }
   const sel = view.state.selection.main;
   if (sel.empty) {
     const h = sel.head;

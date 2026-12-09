@@ -96,6 +96,23 @@ describe('toggling formats on a real view', () => {
     view.destroy();
   });
 
+  it('formats a link whole, never cutting through its hidden syntax', () => {
+    const doc = 'see [site](https://x.com) now';
+    // The label alone, the label plus a hidden bracket, and text before it.
+    for (const [from, to, want] of [
+      [5, 9, 'see **[site](https://x.com)** now'],
+      [4, 9, 'see **[site](https://x.com)** now'],
+      [5, 25, 'see **[site](https://x.com)** now'],
+      [0, 9, '**see [site](https://x.com)** now'],
+      [6, 8, 'see [s**it**e](https://x.com) now'],
+    ] as const) {
+      const view = makeView(doc, from, to);
+      toggleMark(view, 'bold');
+      expect(view.state.doc.toString()).toBe(want);
+      view.destroy();
+    }
+  });
+
   it('reports nothing for plain text', () => {
     const view = makeView('plain text', 2, 5);
     expect(activeMarks(view.state)).toEqual({

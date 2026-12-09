@@ -702,8 +702,46 @@ export function wholeMarkupDeletion(state: EditorState, deleted: Range[]): Range
   return merged;
 }
 
+/** Typing (or pasting) over a selection deletes it the way Delete would: a
+    selection running from a bold phrase's end over the rest of the line
+    takes the text, never the hidden closing `**` — the typed text goes where
+    the selection began. Only a plain replacement of the one selection. */
+function typedOverSelection(tr: Transaction): TransactionSpec | null {
+  if (!(tr.isUserEvent('input.type') || tr.isUserEvent('input.paste'))) return null;
+  const start = tr.startState;
+  if (start.selection.ranges.length !== 1) return null;
+  const sel = start.selection.main;
+  let change: { from: number; to: number; text: string } | null = null;
+  let count = 0;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    count += 1;
+    change = { from: fromA, to: toA, text: inserted.toString() };
+  });
+  const c = change as { from: number; to: number; text: string } | null;
+  if (count !== 1 || !c || c.to <= c.from || c.from !== sel.from || c.to !== sel.to) return null;
+  const fixed = wholeMarkupDeletion(start, [{ from: c.from, to: c.to }]);
+  if (fixed.length === 1 && fixed[0].from === c.from && fixed[0].to === c.to) return null;
+  const host = fixed.find((r) => r.from <= c.from && r.to >= c.from);
+  const at = host ? host.from : c.from;
+  const specs = fixed.map((r) =>
+    r === host ? { from: r.from, to: r.to, insert: c.text } : { from: r.from, to: r.to }
+  );
+  if (!host) specs.push({ from: at, to: at, insert: c.text });
+  const changes = start.changes(specs);
+  return {
+    changes,
+    selection: EditorSelection.cursor(changes.mapPos(at, 1)),
+    scrollIntoView: true,
+    userEvent: tr.annotation(Transaction.userEvent),
+  };
+}
+
 const keepMarkupWhole = EditorState.transactionFilter.of(
   (tr): TransactionSpec | readonly TransactionSpec[] => {
+    if (tr.docChanged) {
+      const typed = typedOverSelection(tr);
+      if (typed) return typed;
+    }
     if (!tr.docChanged || !(tr.isUserEvent('delete') || tr.isUserEvent('input.move'))) return tr;
     const deleted: Range[] = [];
     let pureDelete = !tr.isUserEvent('input.move');

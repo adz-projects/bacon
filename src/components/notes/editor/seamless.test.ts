@@ -128,6 +128,17 @@ describe('deleting keeps markup whole', () => {
     press(v, 'Backspace');
     expect(text(v)).toBe('a **bo**b');
   });
+
+  it('typing over a selection that takes in a hidden ** keeps the bold closed', () => {
+    // The selection from the bold phrase's end to the line's end, then `--`.
+    const v = make('A **bold phrase** and more.', 15, 27);
+    type(v, '--');
+    expect(text(v)).toBe('A **bold phrase—**');
+    const w = make('A **bold phrase** and more.', 15, 27);
+    type(w, 'x');
+    expect(text(w)).toBe('A **bold phrasex**');
+    expect(w.state.selection.main.head).toBe(16);
+  });
 });
 
 describe('document structure', () => {

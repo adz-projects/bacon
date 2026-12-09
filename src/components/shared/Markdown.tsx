@@ -32,11 +32,21 @@ interface MarkdownProps {
   /** Levels each heading moves down: 2 by default, so a note's `#` sits
       below a chat answer's own headings; 0 keeps them as written (print). */
   headingShift?: number;
+  /** Each line of a paragraph as a paragraph of its own, as the editor shows
+      them (a single Enter is a new paragraph to the writer). For the HTML put
+      on the clipboard, where a bare newline would collapse into a space. */
+  linesAsParagraphs?: boolean;
 }
 
 /** Markdown (GFM) drawn as formatted text: headings, emphasis, lists,
     quotes, code, links and tables. Raw HTML is shown as text, never run. */
-export default function Markdown({ text, renderText, className, headingShift = 2 }: MarkdownProps) {
+export default function Markdown({
+  text,
+  renderText,
+  className,
+  headingShift = 2,
+  linesAsParagraphs = false,
+}: MarkdownProps) {
   const tree = md.parse(text);
   const draw = renderText ?? ((t: string, key: string) => <Fragment key={key}>{t}</Fragment>);
   let keyN = 0;
@@ -158,8 +168,25 @@ export default function Markdown({ text, renderText, className, headingShift = 2
       return <H key={key()}>{inline(node, from)}</H>;
     }
     switch (name) {
-      case 'Paragraph':
-        return <p key={key()}>{inline(node)}</p>;
+      case 'Paragraph': {
+        if (!linesAsParagraphs) return <p key={key()}>{inline(node)}</p>;
+        // Split only at newlines between inline runs, never inside one.
+        const cuts: number[] = [];
+        let at = node.from;
+        for (const child of [...children(node), null]) {
+          const end = child ? child.from : node.to;
+          for (let i = at; i < end; i++) if (text[i] === '\n') cuts.push(i);
+          if (child) at = child.to;
+        }
+        const out: ReactNode[] = [];
+        let from = node.from;
+        for (const cut of [...cuts, node.to]) {
+          while (from < cut && (text[from] === ' ' || text[from] === '\t')) from += 1;
+          if (cut > from) out.push(<p key={key()}>{inline(node, from, cut)}</p>);
+          from = cut + 1;
+        }
+        return <Fragment key={key()}>{out}</Fragment>;
+      }
       case 'FootnoteDefinition': {
         const mark = node.getChild('FootnoteMark');
         const m = mark ? DEF_MARK.exec(text.slice(mark.from, mark.to)) : null;

@@ -58,7 +58,7 @@ function fill(event: ClipboardEvent, view: EditorView): { from: number; to: numb
   event.clipboardData.setData('text/plain', markdownToPlain(markdown));
   event.clipboardData.setData(
     'text/html',
-    renderToStaticMarkup(createElement(Markdown, { text: markdown }))
+    renderToStaticMarkup(createElement(Markdown, { text: markdown, linesAsParagraphs: true }))
   );
   event.preventDefault();
   return ranges;

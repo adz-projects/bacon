@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from './Markdown';
 
 function render(text: string): HTMLElement {
@@ -14,6 +15,16 @@ function render(text: string): HTMLElement {
 }
 
 describe('markdown as HTML (what a copy carries out)', () => {
+  it('each line of a paragraph is a paragraph of its own on the clipboard', () => {
+    const text = 'One **bold\nacross**.\nSecond line.\n\nThird.\n\n```\nc1\nc2\n```';
+    const html = renderToStaticMarkup(<Markdown text={text} linesAsParagraphs />);
+    expect(html).toContain('<p>One <strong>bold\nacross</strong>.</p><p>Second line.</p>');
+    expect(html).toContain('<p>Third.</p>');
+    expect(html).toContain('<code>c1\nc2</code>');
+    // Elsewhere a paragraph's lines stay one paragraph, as markdown reads them.
+    expect(renderToStaticMarkup(<Markdown text={'a\nb'} />)).toContain('<p>a\nb</p>');
+  });
+
   it('task items carry a box glyph and no bullet', () => {
     const host = render('- [ ] todo\n- [x] done');
     const items = Array.from(host.querySelectorAll('li'));

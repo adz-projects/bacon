@@ -257,7 +257,9 @@ export function smartDash(
     }
     return null;
   }
-  if (/^\d$/.test(typed) && /\d-$/.test(before)) {
+  // Ranges: `3-5`, and times that end in a word (`noon-3`, `midnight-2`,
+  // `9am-5`, `10 p.m.-1`).
+  if (/^\d$/.test(typed) && /(?:\d|\bnoon|\bmidnight|\d\s?[ap]\.?m\.?)-$/i.test(before)) {
     // Only the `-`; the digit typed stays.
     return { back: 1, withTyped: false, dash: '–' };
   }

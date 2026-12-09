@@ -480,6 +480,18 @@ describe('smart dashes', () => {
     view.destroy();
   });
 
+  it('a dash between a time word and a number becomes an en dash', () => {
+    const en = { back: 1, withTyped: false, dash: '–' };
+    expect(smartDash('open noon-', '3')).toEqual(en);
+    expect(smartDash('Noon-', '1')).toEqual(en);
+    expect(smartDash('midnight-', '2')).toEqual(en);
+    expect(smartDash('9am-', '5')).toEqual(en);
+    expect(smartDash('10 p.m.-', '1')).toEqual(en);
+    expect(smartDash('afternoon-', '3')).toBeNull();
+    expect(smartDash('spoon-', '3')).toBeNull();
+    expect(smartDash('room-', '4')).toBeNull();
+  });
+
   it('leaves line-start dashes, words and code alone', () => {
     expect(smartDash('-', '-')).toBeNull(); // line start: markup rules apply
     expect(smartDash('- item -', 'x')).toBeNull();

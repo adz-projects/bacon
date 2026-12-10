@@ -937,12 +937,107 @@ export function linkContext(state: EditorState): LinkContext {
   };
 }
 
+const RUN_NODES = new Set(['Emphasis', 'StrongEmphasis', 'Strikethrough', 'InlineCode']);
+
+/** A new link over `from..to` that never cuts a formatted run in half. The
+    link takes the selected words (not spaces at its edges); a run whose
+    hidden marker the selection stops at or starts after is taken in whole
+    (or left out whole); a run the link really cuts through is closed at the
+    link's edge and reopened inside it (`_ab_ [_c d_](u)`, never
+    `_ab [c d](u)_`, which shows its `_`). A run around the whole link stays.
+    Returns the changes and where the link ends. */
+export function linkOverRuns(
+  state: EditorState,
+  from: number,
+  to: number,
+  href: string
+): { changes: { from: number; to?: number; insert: string }[]; end: number } {
+  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 100);
+  const space = (pos: number) => /\s/.test(state.sliceDoc(pos, pos + 1));
+  const runs: { from: number; to: number; open: number; close: number; m: string }[] = [];
+  syntaxTree(state).iterate({
+    from: Math.max(0, from - 1),
+    to: Math.min(state.doc.length, to + 1),
+    enter: (n) => {
+      if (!RUN_NODES.has(n.name)) return;
+      const first = n.node.firstChild;
+      const last = n.node.lastChild;
+      if (!first || !last || first === last || !/Mark$/.test(first.name)) return;
+      runs.push({
+        from: n.from,
+        to: n.to,
+        open: first.to,
+        close: last.from,
+        m: state.sliceDoc(first.from, first.to),
+      });
+    },
+  });
+  let a = from;
+  let b = to;
+  while (a < b && space(a)) a += 1;
+  while (b > a && space(b - 1)) b -= 1;
+  // Edges sitting on hidden markers move to take the run in whole, or leave it.
+  for (const r of runs) {
+    if (a > r.from && a <= r.open && r.to <= b) a = r.from;
+    if (b >= r.close && b < r.to && r.from >= a) b = r.to;
+    if (a >= r.close && a < r.to) a = r.to;
+    if (b > r.from && b <= r.open) b = r.from;
+  }
+  if (b < a) b = a;
+  const crossStart = runs
+    .filter((r) => r.from < a && a < r.to && r.to <= b)
+    .sort((x, y) => y.from - x.from); // innermost first
+  const crossEnd = runs
+    .filter((r) => a <= r.from && r.from < b && b < r.to)
+    .sort((x, y) => y.from - x.from);
+  const changes: { from: number; to?: number; insert: string }[] = [];
+  // The part of a run left before the link closes before any spaces there;
+  // a part that is only spaces loses its opening marker instead.
+  for (const r of crossStart) {
+    let p = a;
+    while (p > r.open && space(p - 1)) p -= 1;
+    if (p <= r.open) changes.push({ from: r.from, to: r.open, insert: '' });
+    else changes.push({ from: p, insert: r.m });
+  }
+  const label = state.sliceDoc(a, b);
+  const openIn = [...crossStart]
+    .reverse()
+    .map((r) => r.m)
+    .join('');
+  const closeIn = crossEnd.map((r) => r.m).join('');
+  const inner = label.trim() ? openIn + label + closeIn : href;
+  const link = markdownLink(inner, href);
+  changes.push({ from: a, to: b, insert: link });
+  // The part after the link reopens past any spaces, or loses its close.
+  for (const r of [...crossEnd].reverse()) {
+    let q = b;
+    while (q < r.close && space(q)) q += 1;
+    if (q >= r.close) changes.push({ from: r.close, to: r.to, insert: '' });
+    else changes.push({ from: q, insert: r.m });
+  }
+  // Everything before the link shifts it by what the closes before it added.
+  const shift = changes
+    .slice(0, crossStart.length)
+    .reduce((n, c) => n + c.insert.length - ((c.to ?? c.from) - c.from), 0);
+  return { changes, end: a + shift + link.length };
+}
+
 export function applyLink(view: EditorView, ctx: LinkContext, url: string, text: string): void {
   const href = normalizeHref(url);
-  const insert = markdownLink(text.trim() || href, href);
+  // A selection linked with its text unchanged keeps its formatting whole.
+  const edit =
+    !ctx.existing && ctx.to > ctx.from && text === ctx.text
+      ? linkOverRuns(view.state, ctx.from, ctx.to, href)
+      : (() => {
+          const insert = markdownLink(text.trim() || href, href);
+          return {
+            changes: [{ from: ctx.from, to: ctx.to, insert }],
+            end: ctx.from + insert.length,
+          };
+        })();
   view.dispatch({
-    changes: { from: ctx.from, to: ctx.to, insert },
-    selection: EditorSelection.cursor(ctx.from + insert.length),
+    changes: edit.changes,
+    selection: EditorSelection.cursor(edit.end),
     scrollIntoView: true,
     userEvent: 'input.format',
   });

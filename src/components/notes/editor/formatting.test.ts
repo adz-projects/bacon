@@ -253,6 +253,25 @@ describe('links', () => {
     view.destroy();
   });
 
+  it('a link over partly italic text keeps the italics whole', () => {
+    const doc = 'plain _italic words_ end';
+    // [from, to, expected]: a selection ending at the hidden closing `_`,
+    // starting at the hidden opening one, and cutting through the run.
+    for (const [from, to, want] of [
+      [0, 19, '[plain _italic words_](https://x.com) end'],
+      [7, 24, 'plain [_italic words_ end](https://x.com)'],
+      [0, 13, '[plain _italic_](https://x.com) _words_ end'],
+      [13, 24, 'plain _italic_ [_words_ end](https://x.com)'],
+      [9, 12, 'plain _it[ali](https://x.com)c words_ end'],
+    ] as const) {
+      const view = makeView(doc, from, to);
+      const ctx = linkContext(view.state);
+      applyLink(view, ctx, 'https://x.com', ctx.text);
+      expect(view.state.doc.toString()).toBe(want);
+      view.destroy();
+    }
+  });
+
   it('edits and removes an existing link', () => {
     const doc = 'a [site](https://x.com) b';
     const view = makeView(doc, 5);

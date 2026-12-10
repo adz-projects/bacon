@@ -744,8 +744,16 @@ export const livePreview = ViewPlugin.fromClass(
     update(update: ViewUpdate) {
       const key = selectionKey(update.view);
       // A cursor move only changes the decorations when it changes line or
-      // enters/leaves a link; anything else would rebuild the same set.
-      if (update.docChanged || update.viewportChanged || key !== this.selectionKey) {
+      // enters/leaves a link; anything else would rebuild the same set. The
+      // parser finishing (a note just opened is parsed in the background, a
+      // slice at a time) changes what is markup, so it rebuilds too — without
+      // it the first paint's raw `**`/`_` stayed until the next edit.
+      if (
+        update.docChanged ||
+        update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        key !== this.selectionKey
+      ) {
         this.decorations = build(update.view);
       }
       this.selectionKey = key;

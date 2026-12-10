@@ -221,3 +221,32 @@ describe('live preview: spellcheck skips code and addresses', () => {
     v.destroy();
   });
 });
+
+describe('a note opened before the parser finishes', () => {
+  it('hides its markup once the background parse catches up, with no edit', () => {
+    // Long lines: the bold one is on screen, but past where the first parse
+    // stops (CodeMirror parses about 3,000 characters up front).
+    const lead = `${'word '.repeat(1000)}\n\n${'more '.repeat(1000)}\n\n`;
+    const doc = `${lead}The **end** here.\n\n${'tail '.repeat(1000)}`;
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: 0 },
+        extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+      }),
+      parent: document.body,
+    });
+    const boldHidden = () => {
+      let hidden = false;
+      view.plugin(livePreview)?.decorations.between(lead.length, lead.length + 12, (from, to) => {
+        if (doc.slice(from, to) === '**') hidden = true;
+      });
+      return hidden;
+    };
+    // The parse finishing is a transaction that changes only the tree.
+    ensureSyntaxTree(view.state, doc.length, 5000);
+    view.dispatch({});
+    expect(boldHidden()).toBe(true);
+    view.destroy();
+  });
+});

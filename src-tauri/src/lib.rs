@@ -11,6 +11,7 @@ mod commands;
 mod config;
 mod context_menu;
 mod context_window;
+mod crash_log;
 mod critique;
 mod db;
 mod decider;
@@ -48,12 +49,8 @@ use state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "bacon_lib=info,warn".into()),
-        )
-        .init();
+    // Tracing (stdout + logs/bacon.log) and the panic hook (logs/crash.log).
+    crash_log::init();
 
     // A reset asked for in Settings is carried out before anything opens the
     // files it removes.
@@ -124,9 +121,10 @@ pub fn run() {
             ) {
                 tracing::warn!("style sample migration: {e}");
             }
-            if let Err(e) = tauri::async_runtime::block_on(
-                db::notes::sync_style_sheet_note(&pool, sheet_id.as_deref()),
-            ) {
+            if let Err(e) = tauri::async_runtime::block_on(db::notes::sync_style_sheet_note(
+                &pool,
+                sheet_id.as_deref(),
+            )) {
                 tracing::warn!("style sheet sync: {e}");
             }
             // Old one-model provider cards become providers, before anything

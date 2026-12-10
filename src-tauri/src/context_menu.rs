@@ -15,6 +15,12 @@
 //! The browser's accelerator keys (Ctrl+F find, Ctrl+P print, Ctrl+R/F5
 //! reload, Ctrl+U, DevTools) are switched off too; editing keys stay.
 //! Windows only: elsewhere the frontend opens its menu from the DOM event.
+//!
+//! The same per-window hook watches WebView2's `ProcessFailed`: a page whose
+//! renderer died (out of memory, a GPU fault) left a blank or frozen window
+//! and no record. Each failure is now logged, and a page whose renderer
+//! exited is reloaded — at most `MAX_RELOADS` times in `RELOAD_WINDOW`, so a
+//! page that keeps crashing cannot spin.
 
 use serde::Serialize;
 
@@ -69,6 +75,38 @@ pub fn clean_label(label: &str) -> String {
     out
 }
 
+/// What a WebView2 process failure was, by its `COREWEBVIEW2_PROCESS_FAILED_KIND`,
+/// and whether the page should be reloaded (only when its renderer exited:
+/// the page is gone then, and a reload brings the window back; a stalled
+/// renderer may recover, and a reload would throw its work away).
+pub fn process_failure(kind: i32) -> (&'static str, bool) {
+    match kind {
+        0 => ("browser process exited", false),
+        1 => ("page renderer exited", true),
+        2 => ("page renderer stopped responding", false),
+        3 => ("frame renderer exited", false),
+        4 => ("utility process exited", false),
+        5 => ("sandbox helper exited", false),
+        6 => ("GPU process exited", false),
+        _ => ("a helper process exited", false),
+    }
+}
+
+/// Reloads allowed per window within `RELOAD_WINDOW`.
+const MAX_RELOADS: usize = 3;
+const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Whether another reload is allowed, given earlier reload times (oldest
+/// first; pruned here) and now. Pure, for tests.
+pub fn may_reload(history: &mut Vec<std::time::Instant>, now: std::time::Instant) -> bool {
+    history.retain(|t| now.duration_since(*t) < RELOAD_WINDOW);
+    if history.len() >= MAX_RELOADS {
+        return false;
+    }
+    history.push(now);
+    true
+}
+
 #[cfg(windows)]
 mod imp {
     use std::cell::RefCell;
@@ -80,8 +118,9 @@ mod imp {
         ICoreWebView2ContextMenuItem, ICoreWebView2ContextMenuRequestedEventArgs,
         ICoreWebView2Deferral, ICoreWebView2Settings3, ICoreWebView2_11,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        COREWEBVIEW2_PROCESS_FAILED_KIND,
     };
-    use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler};
+    use webview2_com::{take_pwstr, ContextMenuRequestedEventHandler, ProcessFailedEventHandler};
     use windows_core::{Interface, BOOL, PWSTR};
 
     use super::{clean_label, keep, MenuRequest, NativeItem};
@@ -121,6 +160,7 @@ mod imp {
         label: String,
     ) -> windows_core::Result<()> {
         let core = controller.CoreWebView2()?;
+        let failed_label = label.clone();
         if let Ok(settings) = core.Settings()?.cast::<ICoreWebView2Settings3>() {
             settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
         }
@@ -134,6 +174,30 @@ mod imp {
                 Ok(())
             })),
             &mut token,
+        )?;
+        let reloads = RefCell::new(Vec::new());
+        let mut failed_token = 0i64;
+        core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&mut kind)?;
+                }
+                let (what, reload) = super::process_failure(kind.0);
+                tracing::error!(window = %failed_label, "WebView2 {what} (kind {})", kind.0);
+                if reload {
+                    if super::may_reload(&mut reloads.borrow_mut(), std::time::Instant::now()) {
+                        if let Some(view) = sender {
+                            tracing::warn!(window = %failed_label, "reloading the page");
+                            view.Reload()?;
+                        }
+                    } else {
+                        tracing::error!(window = %failed_label, "page keeps failing; not reloading again");
+                    }
+                }
+                Ok(())
+            })),
+            &mut failed_token,
         )?;
         Ok(())
     }
@@ -302,6 +366,33 @@ mod tests {
         }
         assert!(!keep("inspectElement", false));
         assert!(keep("inspectElement", true));
+    }
+
+    #[test]
+    fn only_an_exited_page_renderer_reloads() {
+        assert_eq!(process_failure(1), ("page renderer exited", true));
+        for kind in [0, 2, 3, 4, 5, 6, 7, 8, 9, 42] {
+            assert!(!process_failure(kind).1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn reloads_are_capped_within_the_window() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut history = Vec::new();
+        for i in 0..MAX_RELOADS {
+            assert!(may_reload(
+                &mut history,
+                start + Duration::from_secs(i as u64)
+            ));
+        }
+        assert!(!may_reload(&mut history, start + Duration::from_secs(10)));
+        // Once the earlier ones age out, a reload is allowed again.
+        assert!(may_reload(
+            &mut history,
+            start + RELOAD_WINDOW + Duration::from_secs(5)
+        ));
     }
 
     #[test]

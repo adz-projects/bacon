@@ -742,15 +742,17 @@ pub async fn record_metric(
     item_id: Option<&str>,
     detail: &str,
 ) -> Result<(), String> {
-    sqlx::query("INSERT INTO sorting_metrics (id, event_kind, item_id, detail, at) VALUES (?, ?, ?, ?, ?)")
-        .bind(new_id("smet"))
-        .bind(event_kind)
-        .bind(item_id)
-        .bind(detail)
-        .bind(now())
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO sorting_metrics (id, event_kind, item_id, detail, at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(new_id("smet"))
+    .bind(event_kind)
+    .bind(item_id)
+    .bind(detail)
+    .bind(now())
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -937,10 +939,12 @@ mod tests {
         .unwrap();
         notes::delete(&pool, &n_del.id).await.unwrap();
         undo_entry(&pool, &del_entry).await.unwrap();
-        assert!(crate::db::taxonomy::get_classification(&pool, "note", &n_del.id)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            crate::db::taxonomy::get_classification(&pool, "note", &n_del.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         // Newer user classification must not be clobbered by undoing an older auto-sort.
         let n_user = notes::create_note(&pool, Some(GENERAL), "Locked")
@@ -1031,10 +1035,12 @@ mod tests {
         .unwrap();
 
         undo_entry(&pool, &entry).await.unwrap();
-        assert!(crate::db::taxonomy::get_item_subjects(&pool, "note", &note.id)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            crate::db::taxonomy::get_item_subjects(&pool, "note", &note.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let rej: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM rejected_merges WHERE subject_a = ? AND subject_b = ?",
         )

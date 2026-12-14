@@ -39,7 +39,11 @@ pub struct SourceImportedMeta {
 }
 
 impl SourceImportedMeta {
-    pub fn from_html(meta: html::ExtractedHtmlMeta, kind: Option<&str>, origin: Option<&str>) -> Self {
+    pub fn from_html(
+        meta: html::ExtractedHtmlMeta,
+        kind: Option<&str>,
+        origin: Option<&str>,
+    ) -> Self {
         Self {
             schema_types: meta.schema_types,
             og_type: meta.og_type,
@@ -392,8 +396,8 @@ pub fn extract_web_with_meta(
 ) -> (String, String, Option<String>) {
     let html_text = html::decode(bytes, html::header_charset(content_type).as_deref());
     let (title, md, html_meta) = html::to_markdown_with_meta(&html_text, Some(base));
-    let meta = SourceImportedMeta::from_html(html_meta, Some("web"), Some(base.as_str()))
-        .to_json_string();
+    let meta =
+        SourceImportedMeta::from_html(html_meta, Some("web"), Some(base.as_str())).to_json_string();
     (title.unwrap_or_else(|| "Web page".to_string()), md, meta)
 }
 

@@ -250,7 +250,13 @@ async fn snapshot_item_undo(
     pool: &SqlitePool,
     kind: &str,
     id: &str,
-) -> Result<(Option<ClassificationSnapshot>, Vec<SubjectAssignmentSnapshot>), String> {
+) -> Result<
+    (
+        Option<ClassificationSnapshot>,
+        Vec<SubjectAssignmentSnapshot>,
+    ),
+    String,
+> {
     let prev_cls = taxonomy::get_classification(pool, kind, id).await?;
     let prev_subjs = taxonomy::get_item_subjects(pool, kind, id).await?;
     Ok((
@@ -315,11 +321,8 @@ pub async fn run_migration(
     // 1. Convert non-style, non-genre legacy tags into subjects + item_subjects.
     if options.convert_tags {
         emit_progress("tags", 0, 1, "Converting existing tags into subjects…");
-        let merge_map: HashMap<String, String> = options
-            .approved_tag_merges
-            .iter()
-            .cloned()
-            .collect();
+        let merge_map: HashMap<String, String> =
+            options.approved_tag_merges.iter().cloned().collect();
         let preview = migration_preview(pool, author_context_tag).await?;
         let tag_by_id: HashMap<String, LegacyTagSummary> = preview
             .legacy_tags
@@ -549,9 +552,7 @@ pub async fn run_migration(
                 &format!("Sorting item {} of {total}…", idx + 1),
             );
             match sort_item(app, pool, &kind, &id, Some(&batch_id), "migration", false).await {
-                Ok(SortOutcome::Sorted {
-                    needs_look: nl, ..
-                }) => {
+                Ok(SortOutcome::Sorted { needs_look: nl, .. }) => {
                     items_sorted += 1;
                     if nl {
                         needs_look += 1;
@@ -604,7 +605,11 @@ mod tests {
         tags::set_note_tags(
             &pool,
             &pub_note.id,
-            &[style_tag.id.clone(), topic_tag.id.clone(), dup_tag.id.clone()],
+            &[
+                style_tag.id.clone(),
+                topic_tag.id.clone(),
+                dup_tag.id.clone(),
+            ],
             "user",
         )
         .await
@@ -649,9 +654,18 @@ mod tests {
         let subj = subjects::create_or_get(&pool, "Thermodynamics", "", "provisional", "migration")
             .await
             .unwrap();
-        taxonomy::add_subject(&pool, "note", &note.id, &subj.id, true, "migration", 0.9, "Migrated tag")
-            .await
-            .unwrap();
+        taxonomy::add_subject(
+            &pool,
+            "note",
+            &note.id,
+            &subj.id,
+            true,
+            "migration",
+            0.9,
+            "Migrated tag",
+        )
+        .await
+        .unwrap();
         let payload = UndoPayload::ItemSort(ItemUndoPayload {
             item_kind: "note".to_string(),
             item_id: note.id.clone(),
@@ -671,10 +685,19 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(taxonomy::get_item_subjects(&pool, "note", &note.id).await.unwrap().len(), 1);
+        assert_eq!(
+            taxonomy::get_item_subjects(&pool, "note", &note.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         let undone = sorting_log::undo_batch(&pool, &batch_id).await.unwrap();
         assert_eq!(undone, 1);
-        assert!(taxonomy::get_item_subjects(&pool, "note", &note.id).await.unwrap().is_empty());
+        assert!(taxonomy::get_item_subjects(&pool, "note", &note.id)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(subjects::get(&pool, &subj.id).await.is_err());
     }
 }

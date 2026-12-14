@@ -63,12 +63,11 @@ pub async fn migrate_style_samples_from_tag(
     pool: &SqlitePool,
     tag_name: Option<&str>,
 ) -> Result<u64, String> {
-    let already: Option<String> =
-        sqlx::query_scalar("SELECT value FROM app_state WHERE key = ?")
-            .bind(STYLE_SAMPLE_MIGRATED_KEY)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+    let already: Option<String> = sqlx::query_scalar("SELECT value FROM app_state WHERE key = ?")
+        .bind(STYLE_SAMPLE_MIGRATED_KEY)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     if already.is_some() {
         return Ok(0);
     }
@@ -433,9 +432,7 @@ mod tests {
             .await
             .unwrap();
 
-        let ordinary = notes::create_note(&pool, None, "Ordinary")
-            .await
-            .unwrap();
+        let ordinary = notes::create_note(&pool, None, "Ordinary").await.unwrap();
         notes::update(&pool, &ordinary.id, None, Some("Ignore me"))
             .await
             .unwrap();
@@ -467,7 +464,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(migrated, 1);
-        assert!(notes::get(&pool, &ordinary.id).await.unwrap().is_style_sample);
+        assert!(
+            notes::get(&pool, &ordinary.id)
+                .await
+                .unwrap()
+                .is_style_sample
+        );
     }
 
     #[test]

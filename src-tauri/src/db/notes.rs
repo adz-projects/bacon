@@ -717,22 +717,28 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::db::taxonomy::add_subject(&pool, "note", &sheet.id, &subj.id, true, "user", 1.0, "u")
-            .await
-            .unwrap();
+        crate::db::taxonomy::add_subject(
+            &pool, "note", &sheet.id, &subj.id, true, "user", 1.0, "u",
+        )
+        .await
+        .unwrap();
 
         sync_style_sheet_note(&pool, Some(&sheet.id)).await.unwrap();
 
         // Moved back to General and stripped of genre/subjects.
         assert_eq!(get(&pool, &sheet.id).await.unwrap().folder_id, GENERAL);
-        assert!(crate::db::taxonomy::get_classification(&pool, "note", &sheet.id)
-            .await
-            .unwrap()
-            .is_none());
-        assert!(crate::db::taxonomy::get_item_subjects(&pool, "note", &sheet.id)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            crate::db::taxonomy::get_classification(&pool, "note", &sheet.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            crate::db::taxonomy::get_item_subjects(&pool, "note", &sheet.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Cannot be moved out of General or assigned a genre/subject.
         assert!(move_note(&pool, &sheet.id, &other.id).await.is_err());
@@ -753,14 +759,7 @@ mod tests {
         .await
         .is_err());
         assert!(crate::db::taxonomy::add_subject(
-            &pool,
-            "note",
-            &sheet.id,
-            &subj.id,
-            true,
-            "user",
-            1.0,
-            "u",
+            &pool, "note", &sheet.id, &subj.id, true, "user", 1.0, "u",
         )
         .await
         .is_err());

@@ -507,7 +507,9 @@ pub async fn list_review_batch(
 }
 
 #[tauri::command]
-pub async fn list_folder_rules(app: AppHandle) -> Result<Vec<crate::folder_rules::FolderRule>, String> {
+pub async fn list_folder_rules(
+    app: AppHandle,
+) -> Result<Vec<crate::folder_rules::FolderRule>, String> {
     crate::folder_rules::list_rules(&pool(&app)?).await
 }
 

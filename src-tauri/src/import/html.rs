@@ -187,7 +187,10 @@ fn push_unique_type(out: &mut Vec<String>, raw: &str) {
     if trimmed.is_empty() {
         return;
     }
-    if !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+    if !out
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+    {
         out.push(trimmed.to_string());
     }
 }
@@ -371,9 +374,6 @@ mod tests {
         );
         assert_eq!(meta.og_type.as_deref(), Some("article"));
         assert_eq!(meta.citation_doi.as_deref(), Some("10.1000/xyz123"));
-        assert_eq!(
-            meta.citation_journal.as_deref(),
-            Some("Journal of Testing")
-        );
+        assert_eq!(meta.citation_journal.as_deref(), Some("Journal of Testing"));
     }
 }

@@ -166,10 +166,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(general, "General");
-        let tbf: Option<String> = sqlx::query_scalar("SELECT id FROM folders WHERE id = 'to-be-filed'")
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
+        let tbf: Option<String> =
+            sqlx::query_scalar("SELECT id FROM folders WHERE id = 'to-be-filed'")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
         assert!(tbf.is_none());
     }
 

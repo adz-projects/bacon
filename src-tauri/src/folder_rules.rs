@@ -50,7 +50,10 @@ pub async fn list_rules(pool: &SqlitePool) -> Result<Vec<FolderRule>, String> {
 }
 
 fn has_criteria(filter: &taxonomy::ItemFilter) -> bool {
-    filter.genre_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+    filter
+        .genre_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
         || filter
             .schema_type
             .as_deref()
@@ -125,7 +128,11 @@ pub async fn delete_rule(pool: &SqlitePool, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn rule_matches(tax: &taxonomy::ItemTaxonomy, current_folder: &str, filter: &taxonomy::ItemFilter) -> bool {
+fn rule_matches(
+    tax: &taxonomy::ItemTaxonomy,
+    current_folder: &str,
+    filter: &taxonomy::ItemFilter,
+) -> bool {
     if !has_criteria(filter) {
         return false;
     }
@@ -179,7 +186,8 @@ pub async fn evaluate_folder_rules(
 ) -> Result<Option<String>, String> {
     let (current_folder, current_placed_by, title) = match item_kind {
         "note" => {
-            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await? {
+            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await?
+            {
                 return Ok(None);
             }
             let n = notes::get(pool, item_id).await?;
@@ -304,9 +312,18 @@ mod tests {
         )
         .await
         .unwrap();
-        taxonomy::add_subject(&pool, "note", &pub_note.id, &subj.id, true, "user", 1.0, "user")
-            .await
-            .unwrap();
+        taxonomy::add_subject(
+            &pool,
+            "note",
+            &pub_note.id,
+            &subj.id,
+            true,
+            "user",
+            1.0,
+            "user",
+        )
+        .await
+        .unwrap();
 
         toggle_rule(&pool, &rule.id, false).await.unwrap();
         assert_eq!(

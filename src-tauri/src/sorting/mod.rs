@@ -97,7 +97,8 @@ pub async fn load_item_content(
 ) -> Result<Option<ItemContent>, String> {
     match item_kind {
         "note" => {
-            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await? {
+            if notes::in_vault(pool, item_id).await? || notes::is_style_sheet(pool, item_id).await?
+            {
                 return Ok(None);
             }
             let note = notes::get(pool, item_id).await?;
@@ -227,10 +228,8 @@ async fn run_steps_with_session(
     };
 
     // Preserve all `'user'`-locked subjects before selecting new model subjects.
-    let user_subjects: Vec<&taxonomy::ItemSubjectView> = prev_subjs
-        .iter()
-        .filter(|s| s.set_by == "user")
-        .collect();
+    let user_subjects: Vec<&taxonomy::ItemSubjectView> =
+        prev_subjs.iter().filter(|s| s.set_by == "user").collect();
     let user_ids: HashSet<String> = user_subjects.iter().map(|s| s.subject_id.clone()).collect();
     let slots_left = taxonomy::MAX_SUBJECTS_PER_ITEM.saturating_sub(user_subjects.len());
 
@@ -238,10 +237,9 @@ async fn run_steps_with_session(
     let mut additions: Vec<(String, f32, String, bool)> = Vec::new();
     let mut created_subject_ids: Vec<String> = Vec::new();
     if slots_left > 0 {
-        let candidates =
-            precedent::gather_candidates(app, client, pool, item, &user_ids)
-                .await
-                .map_err(SortError::Failed)?;
+        let candidates = precedent::gather_candidates(app, client, pool, item, &user_ids)
+            .await
+            .map_err(SortError::Failed)?;
         let matched =
             precedent::score_candidates(app, client, session_id, item, &candidates, slots_left)
                 .await?;
@@ -271,53 +269,64 @@ async fn run_steps_with_session(
             .map_err(|e| SortError::Failed(e.to_string()))?;
         let stamp = crate::db::now();
 
-        let (cls_genre_id, cls_schema, cls_entity, cls_set_by, cls_conf, cls_reason, cls_unsure, cls_confirmed) =
-            if let Some(ref g) = genre_decision {
-                let (genre, schema, entity) = bacon_taxonomy::normalize_classification(
-                    &g.genre_id,
-                    Some(&g.schema_type),
-                    g.main_entity_type.as_deref(),
-                );
-                let confirmed = if g.set_by == "user" {
-                    Some(stamp.clone())
-                } else if prev_cls.as_ref().is_some_and(|e| e.genre_id == genre.id) {
-                    prev_cls.as_ref().and_then(|e| e.confirmed_at.clone())
-                } else {
-                    None
-                };
-                (
-                    genre.id.to_string(),
-                    schema.to_string(),
-                    entity.map(str::to_string),
-                    g.set_by.clone(),
-                    g.confidence,
-                    g.reason.trim().to_string(),
-                    g.unsure,
-                    confirmed,
-                )
-            } else if let Some(ref existing) = prev_cls {
-                (
-                    existing.genre_id.clone(),
-                    existing.schema_type.clone(),
-                    existing.main_entity_type.clone(),
-                    "user".to_string(),
-                    existing.confidence,
-                    existing.reason.clone(),
-                    false,
-                    existing.confirmed_at.clone().or_else(|| Some(stamp.clone())),
-                )
+        let (
+            cls_genre_id,
+            cls_schema,
+            cls_entity,
+            cls_set_by,
+            cls_conf,
+            cls_reason,
+            cls_unsure,
+            cls_confirmed,
+        ) = if let Some(ref g) = genre_decision {
+            let (genre, schema, entity) = bacon_taxonomy::normalize_classification(
+                &g.genre_id,
+                Some(&g.schema_type),
+                g.main_entity_type.as_deref(),
+            );
+            let confirmed = if g.set_by == "user" {
+                Some(stamp.clone())
+            } else if prev_cls.as_ref().is_some_and(|e| e.genre_id == genre.id) {
+                prev_cls.as_ref().and_then(|e| e.confirmed_at.clone())
             } else {
-                (
-                    bacon_taxonomy::FALLBACK_GENRE_ID.to_string(),
-                    "Article".to_string(),
-                    None,
-                    format!("model:{model_label}"),
-                    0.5,
-                    String::new(),
-                    true,
-                    None,
-                )
+                None
             };
+            (
+                genre.id.to_string(),
+                schema.to_string(),
+                entity.map(str::to_string),
+                g.set_by.clone(),
+                g.confidence,
+                g.reason.trim().to_string(),
+                g.unsure,
+                confirmed,
+            )
+        } else if let Some(ref existing) = prev_cls {
+            (
+                existing.genre_id.clone(),
+                existing.schema_type.clone(),
+                existing.main_entity_type.clone(),
+                "user".to_string(),
+                existing.confidence,
+                existing.reason.clone(),
+                false,
+                existing
+                    .confirmed_at
+                    .clone()
+                    .or_else(|| Some(stamp.clone())),
+            )
+        } else {
+            (
+                bacon_taxonomy::FALLBACK_GENRE_ID.to_string(),
+                "Article".to_string(),
+                None,
+                format!("model:{model_label}"),
+                0.5,
+                String::new(),
+                true,
+                None,
+            )
+        };
 
         // Remove previous non-user subjects.
         sqlx::query(
@@ -530,13 +539,9 @@ async fn run_steps_with_session(
     )
     .await;
     let _ = sorting_log::record_metric(pool, "sort", Some(&item.item_id), &genre_id).await;
-    let _ = crate::folder_rules::evaluate_folder_rules(
-        pool,
-        &item.item_kind,
-        &item.item_id,
-        batch_id,
-    )
-    .await;
+    let _ =
+        crate::folder_rules::evaluate_folder_rules(pool, &item.item_kind, &item.item_id, batch_id)
+            .await;
     // Emit per-item db://changed only for standalone sorts; batch runs emit once at the end.
     if batch_id.is_none() {
         let _ = app.emit("db://changed", ());
@@ -582,13 +587,19 @@ mod tests {
             .unwrap()
             .is_none());
 
-        assert!(sources::create(&pool, VAULT, "pdf", "Secret PDF", "s.pdf", "fp")
-            .await
-            .is_err());
+        assert!(
+            sources::create(&pool, VAULT, "pdf", "Secret PDF", "s.pdf", "fp")
+                .await
+                .is_err()
+        );
 
-        let gen_note = notes::create_note(&pool, Some(folders::list(&pool).await.unwrap()[0].id.as_str()), "Public")
-            .await
-            .unwrap();
+        let gen_note = notes::create_note(
+            &pool,
+            Some(folders::list(&pool).await.unwrap()[0].id.as_str()),
+            "Public",
+        )
+        .await
+        .unwrap();
         notes::update(&pool, &gen_note.id, Some("Public"), Some(&words))
             .await
             .unwrap();

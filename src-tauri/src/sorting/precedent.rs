@@ -149,10 +149,8 @@ async fn neighbor_items(
         }
     }
 
-    let mut list: Vec<(String, String, f32)> = ranked
-        .into_iter()
-        .map(|((k, id), s)| (k, id, s))
-        .collect();
+    let mut list: Vec<(String, String, f32)> =
+        ranked.into_iter().map(|((k, id), s)| (k, id, s)).collect();
     list.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
     list.truncate(NEIGHBOR_K);
     Ok(list)
@@ -178,9 +176,14 @@ pub async fn gather_candidates(
     let mut hints: HashMap<String, String> = HashMap::new();
 
     // Embed excerpt once if an embedding model is available.
-    let excerpt: String = format!("{}\n{}", item.title, item.text.chars().take(1800).collect::<String>());
-    let query_vec =
-        if let Ok(Some(batch)) = embeddings::embed_texts(client, std::slice::from_ref(&excerpt)).await {
+    let excerpt: String = format!(
+        "{}\n{}",
+        item.title,
+        item.text.chars().take(1800).collect::<String>()
+    );
+    let query_vec = if let Ok(Some(batch)) =
+        embeddings::embed_texts(client, std::slice::from_ref(&excerpt)).await
+    {
         batch
             .embeddings
             .into_iter()
@@ -208,12 +211,11 @@ pub async fn gather_candidates(
     }
 
     // B) Lexical name + alias match (bulk-load aliases in one query)
-    let alias_rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT subject_id, alias FROM subject_aliases",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let alias_rows =
+        sqlx::query_as::<_, (String, String)>("SELECT subject_id, alias FROM subject_aliases")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
     let mut aliases_by_subject: HashMap<String, Vec<String>> = HashMap::new();
     for (sid, alias) in alias_rows {
         aliases_by_subject.entry(sid).or_default().push(alias);
@@ -363,7 +365,10 @@ pub async fn score_candidates(
         } else {
             format!(" ({})", c.description)
         };
-        list_text.push_str(&format!("- id: {} | name: {}{}\n", c.subject_id, c.name, desc));
+        list_text.push_str(&format!(
+            "- id: {} | name: {}{}\n",
+            c.subject_id, c.name, desc
+        ));
     }
     let prompt = format!(
         "Pick at most {slots_left} existing subjects from the list below that clearly describe \
@@ -394,8 +399,10 @@ pub async fn score_candidates(
     }
 
     let valid_ids: HashSet<&str> = candidates.iter().map(|c| c.subject_id.as_str()).collect();
-    let by_id: HashMap<&str, &CandidateSubject> =
-        candidates.iter().map(|c| (c.subject_id.as_str(), c)).collect();
+    let by_id: HashMap<&str, &CandidateSubject> = candidates
+        .iter()
+        .map(|c| (c.subject_id.as_str(), c))
+        .collect();
     if let Ok(parsed) = serde_json::from_str::<PickedReply>(strip_json_fence(&outcome.text)) {
         let mut matched = Vec::new();
         let mut seen = HashSet::new();

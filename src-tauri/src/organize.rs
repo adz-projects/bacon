@@ -583,12 +583,11 @@ pub async fn apply_folder_gather(
     let mut created_folder_ids = Vec::new();
     let (folder_id, folder_name) = match target_folder_id {
         Some(fid) => {
-            let name: Option<String> =
-                sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
-                    .bind(&fid)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let name: Option<String> = sqlx::query_scalar("SELECT name FROM folders WHERE id = ?")
+                .bind(&fid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             let name = name.ok_or_else(|| "That folder does not exist".to_string())?;
             (fid, name)
         }
@@ -598,12 +597,14 @@ pub async fn apply_folder_gather(
                 return Err("A folder needs a name".to_string());
             }
             let fid = crate::db::new_id("folder");
-            sqlx::query("INSERT INTO folders (id, parent_id, name, is_system) VALUES (?, NULL, ?, 0)")
-                .bind(&fid)
-                .bind(clean)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO folders (id, parent_id, name, is_system) VALUES (?, NULL, ?, 0)",
+            )
+            .bind(&fid)
+            .bind(clean)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             created_folder_ids.push(fid.clone());
             (fid, clean.to_string())
         }

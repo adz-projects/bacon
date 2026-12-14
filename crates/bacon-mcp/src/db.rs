@@ -218,8 +218,7 @@ pub async fn enrich_and_filter_hits(
              FROM item_classifications
              WHERE item_id IN ({placeholders})"
         );
-        let mut q =
-            sqlx::query_as::<_, (String, String, String, String, Option<String>)>(&cls_sql);
+        let mut q = sqlx::query_as::<_, (String, String, String, String, Option<String>)>(&cls_sql);
         for id in &item_ids {
             q = q.bind(id);
         }
@@ -799,7 +798,9 @@ mod tests {
     #[tokio::test]
     async fn append_snapshots_a_tool_version_first() {
         let pool = test_pool().await;
-        let id = create_note(&pool, "n", "original", None, &[]).await.unwrap();
+        let id = create_note(&pool, "n", "original", None, &[])
+            .await
+            .unwrap();
         append_note(&pool, &id, "appended").await.unwrap();
         let note = read_note(&pool, &id).await.unwrap();
         assert_eq!(note.body_md, "original\n\nappended");
@@ -842,9 +843,16 @@ mod tests {
         .unwrap();
         let raw = search_keyword(&pool, "fox", 10).await.unwrap();
         // Ancestor filter "Article" matches child schema type "ScholarlyArticle"
-        let hits = enrich_and_filter_hits(&pool, raw, None, Some("Article"), Some("Quantum Optics"), 10)
-            .await
-            .unwrap();
+        let hits = enrich_and_filter_hits(
+            &pool,
+            raw,
+            None,
+            Some("Article"),
+            Some("Quantum Optics"),
+            10,
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].note_id.as_deref(), Some(id.as_str()));
         assert_eq!(hits[0].genre.as_deref(), Some("Research article"));
@@ -900,8 +908,16 @@ mod tests {
             .unwrap()
             .iter()
             .all(|f| f.id != VAULT));
-        assert!(list_genres(&pool).await.unwrap().iter().all(|g| g.count == 0));
-        assert!(list_subjects(&pool).await.unwrap().iter().all(|s| s.count == 0));
+        assert!(list_genres(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|g| g.count == 0));
+        assert!(list_subjects(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|s| s.count == 0));
     }
 
     #[test]

@@ -113,11 +113,7 @@ async fn store_text(
 
 /// Save harvested source metadata and apply deterministic `"import"` genre
 /// when available (never for Vault items).
-async fn record_imported_meta(
-    pool: &sqlx::SqlitePool,
-    source_id: &str,
-    meta_json: Option<&str>,
-) {
+async fn record_imported_meta(pool: &sqlx::SqlitePool, source_id: &str, meta_json: Option<&str>) {
     let Some(raw) = meta_json else {
         return;
     };

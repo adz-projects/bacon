@@ -33,7 +33,9 @@ impl InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if let Some(map) = IN_FLIGHT.get() {
-            map.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+            map.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
         }
     }
 }
@@ -165,10 +167,22 @@ pub async fn resort_item(
     let key = format!("{item_kind}:{item_id}");
     let _guard = InFlightGuard::acquire(&key)
         .ok_or_else(|| "Sorting is already running on this item".to_string())?;
-    match sort_item(&app, &pool, &item_kind, &item_id, None, "manual_resort", true).await {
+    match sort_item(
+        &app,
+        &pool,
+        &item_kind,
+        &item_id,
+        None,
+        "manual_resort",
+        true,
+    )
+    .await
+    {
         Ok(SortOutcome::SkippedVault) => Err("Vault items cannot be sorted".to_string()),
         Ok(SortOutcome::SkippedShort) => Err("Item has no text to sort".to_string()),
-        Ok(SortOutcome::Sorted { .. }) => taxonomy::get_item_taxonomy(&pool, &item_kind, &item_id).await,
+        Ok(SortOutcome::Sorted { .. }) => {
+            taxonomy::get_item_taxonomy(&pool, &item_kind, &item_id).await
+        }
         Err(SortError::Offline(e)) | Err(SortError::Failed(e)) => Err(e),
     }
 }

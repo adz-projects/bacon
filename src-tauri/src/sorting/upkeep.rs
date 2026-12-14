@@ -39,12 +39,11 @@ fn canonical_pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
 }
 
 async fn load_rejected_set(pool: &SqlitePool) -> Result<HashSet<(String, String)>, String> {
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT subject_a, subject_b FROM rejected_merges",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows =
+        sqlx::query_as::<_, (String, String)>("SELECT subject_a, subject_b FROM rejected_merges")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().collect())
 }
 
@@ -109,10 +108,7 @@ fn cluster_label_and_desc(
         format!("Distinct {fallback_tag} sub-topic split from {parent_name}.")
     } else {
         let kws: Vec<&str> = chosen.into_iter().take(6).collect();
-        format!(
-            "Sub-topic of {parent_name} focusing on {}.",
-            kws.join(", ")
-        )
+        format!("Sub-topic of {parent_name} focusing on {}.", kws.join(", "))
     };
     (label, desc)
 }
@@ -543,7 +539,8 @@ async fn auto_split_broad_subjects(pool: &SqlitePool, batch_id: &str) -> Result<
             &payload,
         )
         .await;
-        let _ = sorting_log::record_metric(pool, "split_applied", Some(&subj.id), &child_a.id).await;
+        let _ =
+            sorting_log::record_metric(pool, "split_applied", Some(&subj.id), &child_a.id).await;
         splits += 1;
     }
 
@@ -558,8 +555,12 @@ mod tests {
     #[tokio::test]
     async fn auto_merge_absorbs_provisional_and_respects_rejected_merges_after_undo() {
         let pool = test_pool().await;
-        let n1 = notes::create_note(&pool, Some(GENERAL), "n1").await.unwrap();
-        let n2 = notes::create_note(&pool, Some(GENERAL), "n2").await.unwrap();
+        let n1 = notes::create_note(&pool, Some(GENERAL), "n1")
+            .await
+            .unwrap();
+        let n2 = notes::create_note(&pool, Some(GENERAL), "n2")
+            .await
+            .unwrap();
 
         let s_est = subjects::create_or_get(&pool, "Neural Network", "", "established", "user")
             .await
@@ -571,9 +572,18 @@ mod tests {
         taxonomy::add_subject(&pool, "note", &n1.id, &s_est.id, true, "user", 1.0, "user")
             .await
             .unwrap();
-        taxonomy::add_subject(&pool, "note", &n2.id, &s_prov.id, true, "model:test", 0.8, "auto")
-            .await
-            .unwrap();
+        taxonomy::add_subject(
+            &pool,
+            "note",
+            &n2.id,
+            &s_prov.id,
+            true,
+            "model:test",
+            0.8,
+            "auto",
+        )
+        .await
+        .unwrap();
 
         let res = run_subject_upkeep(None, &pool).await.unwrap();
         assert_eq!(res.merges_applied, 1);
@@ -583,7 +593,9 @@ mod tests {
         let undone = sorting_log::undo_batch(&pool, &res.batch_id).await.unwrap();
         assert_eq!(undone, 1);
         assert!(subjects::get(&pool, &s_prov.id).await.is_ok());
-        assert!(is_rejected_merge(&pool, &s_est.id, &s_prov.id).await.unwrap());
+        assert!(is_rejected_merge(&pool, &s_est.id, &s_prov.id)
+            .await
+            .unwrap());
 
         // Running upkeep again MUST NOT re-merge the rejected pair.
         let res2 = run_subject_upkeep(None, &pool).await.unwrap();

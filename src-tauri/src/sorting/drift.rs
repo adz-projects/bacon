@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "that", "this", "with", "from", "have", "are", "was", "were", "will",
     "been", "they", "their", "them", "what", "when", "where", "which", "who", "how", "not", "but",
-    "you", "your", "our", "out", "about", "into", "than", "then", "there", "these", "those",
-    "has", "had", "can", "could", "should", "would", "all", "any", "also", "more", "most", "some",
-    "such", "only", "other", "over", "after", "before", "between", "through", "during", "each",
+    "you", "your", "our", "out", "about", "into", "than", "then", "there", "these", "those", "has",
+    "had", "can", "could", "should", "would", "all", "any", "also", "more", "most", "some", "such",
+    "only", "other", "over", "after", "before", "between", "through", "during", "each",
 ];
 
 pub fn top_terms(title: &str, text: &str, limit: usize) -> Vec<String> {
@@ -114,12 +114,18 @@ mod tests {
     fn minor_edits_and_typos_never_trigger_drift() {
         let title = "Thermodynamics Notes";
         let body = "Entropy conservation statistical mechanics equilibrium Carnot cycle \
-                    heat engine reversible processes free energy Gibbs Helmholtz laws ".repeat(6);
+                    heat engine reversible processes free energy Gibbs Helmholtz laws "
+            .repeat(6);
         let wc = super::super::count_words(&format!("{title} {body}"));
         let fp = fingerprint(title, &body);
 
         let tweaked_body = format!("{body} Added one short sentence about pressure.");
-        assert!(!has_drifted(wc, &fp, "Thermodynamics Review Notes", &tweaked_body));
+        assert!(!has_drifted(
+            wc,
+            &fp,
+            "Thermodynamics Review Notes",
+            &tweaked_body
+        ));
     }
 
     #[test]

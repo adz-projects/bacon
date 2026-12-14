@@ -120,23 +120,21 @@ pub async fn find_by_name_or_alias(
     if trimmed.is_empty() {
         return Ok(None);
     }
-    if let Some(row) = sqlx::query_as::<_, SubjectRow>(&format!(
-        "{SELECT} WHERE name = ? COLLATE NOCASE"
-    ))
-    .bind(trimmed)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?
+    if let Some(row) =
+        sqlx::query_as::<_, SubjectRow>(&format!("{SELECT} WHERE name = ? COLLATE NOCASE"))
+            .bind(trimmed)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?
     {
         return Ok(Some(from_row(row)));
     }
-    let aliased_id: Option<String> = sqlx::query_scalar(
-        "SELECT subject_id FROM subject_aliases WHERE alias = ? COLLATE NOCASE",
-    )
-    .bind(trimmed)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let aliased_id: Option<String> =
+        sqlx::query_scalar("SELECT subject_id FROM subject_aliases WHERE alias = ? COLLATE NOCASE")
+            .bind(trimmed)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
     match aliased_id {
         Some(id) => get(pool, &id).await.map(Some),
         None => Ok(None),
@@ -246,7 +244,9 @@ pub async fn rename(pool: &SqlitePool, id: &str, new_name: &str) -> Result<Subje
     .await
     .map_err(|e| e.to_string())?;
     if alias_taken.is_some() {
-        return Err(format!("“{new_name}” is already an alias of another subject"));
+        return Err(format!(
+            "“{new_name}” is already an alias of another subject"
+        ));
     }
 
     let stamp = now();
@@ -516,10 +516,7 @@ pub async fn merge(
         .await
         .map_err(|e| e.to_string())?;
 
-    for alias in source_aliases
-        .iter()
-        .chain(std::iter::once(&source.name))
-    {
+    for alias in source_aliases.iter().chain(std::iter::once(&source.name)) {
         if !alias.eq_ignore_ascii_case(&target.name) {
             sqlx::query(
                 "INSERT INTO subject_aliases (alias, subject_id, created_at) VALUES (?, ?, ?)
@@ -679,14 +676,7 @@ mod tests {
             .await
             .unwrap();
         crate::db::taxonomy::add_subject(
-            &pool,
-            "note",
-            &note.id,
-            &a.id,
-            true,
-            "user",
-            1.0,
-            "added",
+            &pool, "note", &note.id, &a.id, true, "user", 1.0, "added",
         )
         .await
         .unwrap();

@@ -37,7 +37,9 @@ pub struct SearchFilters {
 
 impl SearchFilters {
     pub fn is_empty(&self) -> bool {
-        self.genre_id.as_deref().map_or(true, |s| s.trim().is_empty())
+        self.genre_id
+            .as_deref()
+            .map_or(true, |s| s.trim().is_empty())
             && self
                 .schema_type
                 .as_deref()

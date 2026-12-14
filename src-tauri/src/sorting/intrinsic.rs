@@ -97,8 +97,7 @@ pub async fn propose_and_resolve(
         }
     }
 
-    let Ok(parsed) = serde_json::from_str::<ProposalsReply>(strip_json_fence(&outcome.text))
-    else {
+    let Ok(parsed) = serde_json::from_str::<ProposalsReply>(strip_json_fence(&outcome.text)) else {
         return Ok(Vec::new());
     };
 
@@ -149,9 +148,7 @@ pub async fn propose_and_resolve(
                 let mut best: Option<(String, f32)> = None;
                 for (sid, evec) in existing_vecs {
                     let cos = vectors::cosine(vec, &evec);
-                    if cos >= DEDUP_VECTOR_COSINE
-                        && best.as_ref().map_or(true, |(_, b)| cos > *b)
-                    {
+                    if cos >= DEDUP_VECTOR_COSINE && best.as_ref().map_or(true, |(_, b)| cos > *b) {
                         best = Some((sid, cos));
                     }
                 }

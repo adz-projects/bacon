@@ -312,20 +312,14 @@ pub async fn set_genre(
         .unwrap_or_default();
     let confirmed_at = if set_by == "user" {
         Some(stamp.clone())
-    } else if existing
-        .as_ref()
-        .is_some_and(|e| e.genre_id == genre.id)
-    {
+    } else if existing.as_ref().is_some_and(|e| e.genre_id == genre.id) {
         existing.as_ref().and_then(|e| e.confirmed_at.clone())
     } else {
         None
     };
 
-    let (needs_look, needs_look_reason) = compute_needs_look(
-        set_by != "user" && unsure_genre,
-        subj_count == 0,
-        wc >= 50,
-    );
+    let (needs_look, needs_look_reason) =
+        compute_needs_look(set_by != "user" && unsure_genre, subj_count == 0, wc >= 50);
 
     sqlx::query(
         "INSERT INTO item_classifications
@@ -396,7 +390,8 @@ pub async fn recompute_needs_look(pool: &SqlitePool, kind: &str, id: &str) -> Re
             Some("unsure_genre") | Some("both")
         );
     let subj_count = get_item_subjects(pool, kind, id).await?.len();
-    let (nl, reason) = compute_needs_look(unsure_genre, subj_count == 0, cls.sorted_word_count >= 50);
+    let (nl, reason) =
+        compute_needs_look(unsure_genre, subj_count == 0, cls.sorted_word_count >= 50);
     sqlx::query(
         "UPDATE item_classifications SET needs_look = ?, needs_look_reason = ?
          WHERE item_kind = ? AND item_id = ?",
@@ -490,15 +485,13 @@ pub async fn remove_subject(
     subject_id: &str,
 ) -> Result<(), String> {
     ensure_not_vault(pool, kind, id).await?;
-    sqlx::query(
-        "DELETE FROM item_subjects WHERE item_kind = ? AND item_id = ? AND subject_id = ?",
-    )
-    .bind(kind)
-    .bind(id)
-    .bind(subject_id)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM item_subjects WHERE item_kind = ? AND item_id = ? AND subject_id = ?")
+        .bind(kind)
+        .bind(id)
+        .bind(subject_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // If the removed subject was primary, star the first remaining subject.
     let remaining = get_item_subjects(pool, kind, id).await?;
@@ -685,7 +678,10 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
     let mut by_genre: HashMap<String, Vec<(String, i64)>> = HashMap::new();
     let mut by_subject: HashMap<String, Vec<(String, i64)>> = HashMap::new();
     for ((gid, sid), count) in genre_subj_counts {
-        by_genre.entry(gid.clone()).or_default().push((sid.clone(), count));
+        by_genre
+            .entry(gid.clone())
+            .or_default()
+            .push((sid.clone(), count));
         by_subject.entry(sid).or_default().push((gid, count));
     }
 
@@ -708,8 +704,12 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
                 .collect();
             child_subjects.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
             SidebarGenre {
-                name: def.map(|g| g.name.to_string()).unwrap_or_else(|| gid.clone()),
-                family: def.map(|g| g.family.label().to_string()).unwrap_or_default(),
+                name: def
+                    .map(|g| g.name.to_string())
+                    .unwrap_or_else(|| gid.clone()),
+                family: def
+                    .map(|g| g.family.label().to_string())
+                    .unwrap_or_default(),
                 latest_at: genre_latest.remove(&gid).unwrap_or_default(),
                 id: gid,
                 count,
@@ -717,7 +717,11 @@ pub async fn sidebar_summary(pool: &SqlitePool) -> Result<SidebarTaxonomy, Strin
             }
         })
         .collect();
-    genres.sort_by(|a, b| b.latest_at.cmp(&a.latest_at).then_with(|| a.name.cmp(&b.name)));
+    genres.sort_by(|a, b| {
+        b.latest_at
+            .cmp(&a.latest_at)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     let mut subjects_out: Vec<SidebarSubject> = all_subjects
         .iter()
@@ -883,10 +887,7 @@ pub async fn list_filtered_items(
             let Some((_, st, _)) = cls else {
                 return false;
             };
-            if !allowed_schemas
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(st))
-            {
+            if !allowed_schemas.iter().any(|a| a.eq_ignore_ascii_case(st)) {
                 return false;
             }
         }
@@ -1025,20 +1026,32 @@ mod tests {
         )
         .await
         .unwrap();
-        add_subject(&pool, "note", &note.id, &subj.id, true, "user", 1.0, "manual")
-            .await
-            .unwrap();
+        add_subject(
+            &pool, "note", &note.id, &subj.id, true, "user", 1.0, "manual",
+        )
+        .await
+        .unwrap();
 
         notes::move_note(&pool, &note.id, VAULT).await.unwrap();
 
-        assert!(get_classification(&pool, "note", &note.id).await.unwrap().is_none());
-        assert!(get_item_subjects(&pool, "note", &note.id).await.unwrap().is_empty());
-        assert!(set_genre(&pool, "note", &note.id, "note", None, None, "user", 1.0, "", false, None, None)
+        assert!(get_classification(&pool, "note", &note.id)
             .await
-            .is_err());
-        assert!(add_subject(&pool, "note", &note.id, &subj.id, false, "user", 1.0, "")
+            .unwrap()
+            .is_none());
+        assert!(get_item_subjects(&pool, "note", &note.id)
             .await
-            .is_err());
+            .unwrap()
+            .is_empty());
+        assert!(set_genre(
+            &pool, "note", &note.id, "note", None, None, "user", 1.0, "", false, None, None
+        )
+        .await
+        .is_err());
+        assert!(
+            add_subject(&pool, "note", &note.id, &subj.id, false, "user", 1.0, "")
+                .await
+                .is_err()
+        );
 
         let side = sidebar_summary(&pool).await.unwrap();
         assert!(side.genres.is_empty());
@@ -1063,9 +1076,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert!(add_subject(&pool, "note", &note.id, &sids[4], false, "model", 0.9, "fit")
-            .await
-            .is_err());
+        assert!(
+            add_subject(&pool, "note", &note.id, &sids[4], false, "model", 0.9, "fit")
+                .await
+                .is_err()
+        );
         let held = get_item_subjects(&pool, "note", &note.id).await.unwrap();
         assert_eq!(held.len(), 4);
         assert!(held[0].is_primary);
@@ -1108,9 +1123,18 @@ mod tests {
         )
         .await
         .unwrap();
-        add_subject(&pool, "note", &op.id, &ai.id, true, "model:test", 0.9, "topic")
-            .await
-            .unwrap();
+        add_subject(
+            &pool,
+            "note",
+            &op.id,
+            &ai.id,
+            true,
+            "model:test",
+            0.9,
+            "topic",
+        )
+        .await
+        .unwrap();
         set_genre(
             &pool,
             "note",

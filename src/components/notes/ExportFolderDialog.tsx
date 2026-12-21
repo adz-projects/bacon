@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@/lib/nativeDialog';
 import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
 import { useNotesStore } from '@/stores/notesStore';

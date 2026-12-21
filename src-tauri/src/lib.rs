@@ -47,117 +47,16 @@ use tauri::{Emitter, Manager};
 
 use state::AppState;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    // Tracing (stdout + logs/bacon.log) and the panic hook (logs/crash.log).
-    crash_log::init();
-
-    // A reset asked for in Settings is carried out before anything opens the
-    // files it removes.
-    #[cfg(desktop)]
-    reset::apply_pending();
-
-    let (cfg, recovered) = config::load_with_recovery();
-
-    let builder = tauri::Builder::default();
-
-    // Single instance first: a second launch focuses the running window
-    // rather than racing it for the engine identity.
-    #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        // The first window if it is still open, else any other one.
-        let window = app
-            .get_webview_window(windows::MAIN)
-            .or_else(|| app.webview_windows().into_values().next());
-        if let Some(window) = window {
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
-    }));
-
-    #[cfg(target_os = "android")]
-    let builder = builder.plugin(android::init());
-
-    let builder = builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init());
-
-    builder
-        .manage(AppState::new(cfg, recovered))
-        .setup(|app| {
-            let handle = app.handle().clone();
-
-            {
-                let emit_handle = handle.clone();
-                config::on_saved(move || {
-                    let _ = emit_handle.emit("config://changed", ());
-                });
-            }
-
-            #[cfg(target_os = "android")]
-            {
-                if let Ok(dir) = app.path().app_data_dir() {
-                    config::init_app_dir(dir);
-                }
-                let state = app.state::<AppState>();
-                let (cfg, recovered) = config::load_with_recovery();
-                *state.config.lock().unwrap() = cfg;
-            }
-
-            let db_path = config::db_path()?;
-            let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
-            let state = app.state::<AppState>();
-            let _ = state.db.set(pool.clone());
-            // One-time decoupling of Style Calibration from legacy tags.
-            let (style_tag, sheet_id) = {
-                let cfg = state.config.lock().unwrap();
-                (
-                    cfg.effective_author_tag().map(str::to_string),
-                    cfg.style_sheet_note_id.clone(),
-                )
-            };
-            if let Err(e) = tauri::async_runtime::block_on(
-                author_context::migrate_style_samples_from_tag(&pool, style_tag.as_deref()),
-            ) {
-                tracing::warn!("style sample migration: {e}");
-            }
-            if let Err(e) = tauri::async_runtime::block_on(db::notes::sync_style_sheet_note(
-                &pool,
-                sheet_id.as_deref(),
-            )) {
-                tracing::warn!("style sheet sync: {e}");
-            }
-            // Old one-model provider cards become providers, before anything
-            // reads the AI model choices or the engine is attached.
-            tauri::async_runtime::block_on(ai_models::migrate::run(&handle));
-            db::spawn_data_version_watcher(&handle, pool.clone());
-            let maint_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                match db::versions::thin(&pool, chrono::Utc::now()).await {
-                    Ok(n) if n > 0 => tracing::info!("thinned {n} old note versions"),
-                    Err(e) => tracing::warn!("version thinning: {e}"),
-                    _ => {}
-                }
-                match commands::sources::reextract_stale_sources(&pool).await {
-                    Ok(n) if n > 0 => {
-                        tracing::info!("converted {n} imported sources again");
-                        crate::bigtiny::embeddings::spawn_index_sweep(&maint_handle);
-                    }
-                    Err(e) => tracing::warn!("source re-conversion: {e}"),
-                    _ => {}
-                }
-            });
-
-            commands::vault::spawn_autolock(&handle);
-            // Comments and filings that waited for a provider.
-            pending::spawn_retry(&handle);
-
-            windows::create_main(&handle)?;
-            lifecycle::start_stack(&handle);
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
+/// Every IPC command, wrapped by the breadcrumb in `run`.
+macro_rules! command_list {
+    () => {
+        tauri::generate_handler![
+            commands::approvals::list_pending_approvals,
+            commands::approvals::answer_approval,
+            commands::approvals::list_approval_rules,
+            commands::approvals::delete_approval_rule,
             commands::config::get_config,
+            commands::diagnostics::breadcrumb,
             context_menu::context_menu_choose,
             commands::config::patch_config,
             commands::config::get_config_recovered,
@@ -361,12 +260,151 @@ pub fn run() {
             commands::taxonomy::delete_folder_rule,
             organize::preview_folder_gather,
             organize::apply_folder_gather,
-        ])
+        ]
+    };
+}
+
+/// Pins the handler's type, so the closure from `generate_handler!` can be
+/// kept in a variable and wrapped.
+fn invoke_handler<F>(f: F) -> F
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    f
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Tracing (stdout + logs/bacon.log) and the panic hook (logs/crash.log).
+    crash_log::init();
+
+    // A reset asked for in Settings is carried out before anything opens the
+    // files it removes.
+    #[cfg(desktop)]
+    reset::apply_pending();
+
+    let (cfg, recovered) = config::load_with_recovery();
+
+    let commands = invoke_handler(command_list!());
+
+    let builder = tauri::Builder::default();
+
+    // Single instance first: a second launch focuses the running window
+    // rather than racing it for the engine identity.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        // The first window if it is still open, else any other one.
+        let window = app
+            .get_webview_window(windows::MAIN)
+            .or_else(|| app.webview_windows().into_values().next());
+        if let Some(window) = window {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
+
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+
+    let builder = builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    builder
+        .manage(AppState::new(cfg, recovered))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            // Did the last run end cleanly? (A second launch never gets here:
+            // the single-instance plugin's setup has already sent it away.)
+            let unclean_exit = crash_log::begin_session();
+
+            {
+                let emit_handle = handle.clone();
+                config::on_saved(move || {
+                    let _ = emit_handle.emit("config://changed", ());
+                });
+            }
+
+            #[cfg(target_os = "android")]
+            {
+                if let Ok(dir) = app.path().app_data_dir() {
+                    config::init_app_dir(dir);
+                }
+                let state = app.state::<AppState>();
+                let (cfg, recovered) = config::load_with_recovery();
+                *state.config.lock().unwrap() = cfg;
+            }
+
+            let db_path = config::db_path()?;
+            let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
+            let state = app.state::<AppState>();
+            let _ = state.db.set(pool.clone());
+            if unclean_exit {
+                db::spawn_quick_check(pool.clone());
+            }
+            // One-time decoupling of Style Calibration from legacy tags.
+            let (style_tag, sheet_id) = {
+                let cfg = state.config.lock().unwrap();
+                (
+                    cfg.effective_author_tag().map(str::to_string),
+                    cfg.style_sheet_note_id.clone(),
+                )
+            };
+            if let Err(e) = tauri::async_runtime::block_on(
+                author_context::migrate_style_samples_from_tag(&pool, style_tag.as_deref()),
+            ) {
+                tracing::warn!("style sample migration: {e}");
+            }
+            if let Err(e) = tauri::async_runtime::block_on(db::notes::sync_style_sheet_note(
+                &pool,
+                sheet_id.as_deref(),
+            )) {
+                tracing::warn!("style sheet sync: {e}");
+            }
+            // Old one-model provider cards become providers, before anything
+            // reads the AI model choices or the engine is attached.
+            tauri::async_runtime::block_on(ai_models::migrate::run(&handle));
+            db::spawn_data_version_watcher(&handle, pool.clone());
+            let maint_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                match db::versions::thin(&pool, chrono::Utc::now()).await {
+                    Ok(n) if n > 0 => tracing::info!("thinned {n} old note versions"),
+                    Err(e) => tracing::warn!("version thinning: {e}"),
+                    _ => {}
+                }
+                match commands::sources::reextract_stale_sources(&pool).await {
+                    Ok(n) if n > 0 => {
+                        tracing::info!("converted {n} imported sources again");
+                        crate::bigtiny::embeddings::spawn_index_sweep(&maint_handle);
+                    }
+                    Err(e) => tracing::warn!("source re-conversion: {e}"),
+                    _ => {}
+                }
+            });
+
+            commands::vault::spawn_autolock(&handle);
+            // Comments and filings that waited for a provider.
+            pending::spawn_retry(&handle);
+
+            windows::create_main(&handle)?;
+            lifecycle::start_stack(&handle);
+            Ok(())
+        })
+        .invoke_handler(move |invoke| {
+            // A breadcrumb per IPC command (repeats counted), then the command.
+            crash_log::command_started(invoke.message.command());
+            commands(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("error while building Bacon")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                lifecycle::shutdown(app);
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                crash_log::crumb!("exit requested (code {code:?})");
             }
+            tauri::RunEvent::Exit => {
+                lifecycle::shutdown(app);
+                crash_log::end_session();
+            }
+            _ => {}
         });
 }

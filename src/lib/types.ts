@@ -255,6 +255,41 @@ export interface ApprovalDecided {
   decision: 'allow' | 'reject';
   reason: string | null;
   answered: boolean;
+  auto?: boolean;
+}
+
+export interface ApprovalRuleProposal {
+  root_path: string;
+  label: string;
+  explanation: string;
+}
+
+export interface ApprovalPrompt {
+  action_id: string;
+  session_id: string;
+  tool_name: string;
+  title: string;
+  summary: string;
+  detail: string;
+  origin: string;
+  paths: string[];
+  reason: string | null;
+  escalated: boolean;
+  always_allow: ApprovalRuleProposal[];
+  allow_label: string;
+}
+
+export interface ApprovalRule {
+  id: string;
+  root_path: string;
+  label: string;
+  created_at: string;
+}
+
+export interface ApprovalResolved {
+  action_id: string;
+  session_id: string | null;
+  timed_out: boolean;
 }
 
 export interface SearchHit {
@@ -474,12 +509,24 @@ export interface AskDone {
   stopped?: boolean;
 }
 
+export interface ContextUsed {
+  sources: number;
+  style_sheet: boolean;
+  author_samples: number;
+  open_comments: number;
+  protected: number;
+  web_enabled: boolean;
+  craft_only: boolean;
+  note_mode: 'full' | 'diff' | 'unchanged' | string;
+}
+
 export interface CommentDone {
   thread_id: string;
   text: string;
   error: string | null;
   suggestion_id: string | null;
   citations: Citation[];
+  context_used?: ContextUsed | null;
 }
 
 export interface ProtectedSpan {
@@ -527,6 +574,8 @@ export interface PartnerDone {
   new_note: Note | null;
   /** Set when a critique run marked the note. */
   critique: CritiqueMarked | null;
+  /** Compact summary of what context Bacon sent on this turn. */
+  context_used?: ContextUsed | null;
   /** Version snapshot right before Write/Revise modified the note. */
   version_id: string | null;
   /** True when the note already had text before this write. */

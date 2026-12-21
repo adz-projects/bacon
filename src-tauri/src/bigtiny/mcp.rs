@@ -5,7 +5,7 @@
 //! partner mode may use: every turn pins the session's `tool_allow` to its
 //! `crate::approvals::ToolScope`, and the gate checks the scope again.
 //! The user's own servers are offered to comment threads and partner mode
-//! only, and only those switched on there (`partner_tool_names`).
+//! only, and only those switched on there (`partner_tools`).
 //! Desktop: the bundled stdio executable. Android: `in_process`, because
 //! Android 10+ will not exec() from app-writable storage.
 //!
@@ -174,14 +174,6 @@ pub async fn partner_tools(app: &AppHandle, client: &BigTinyClient) -> PartnerTo
         }
     }
     out
-}
-
-/// The tools of the user's servers switched on for comments and the writing
-/// partner (`config.partner_mcp_servers`) that are enabled now. Builtin rows
-/// never count. Anything that cannot be read is left out — the scope only
-/// ever narrows on an error.
-pub async fn partner_tool_names(app: &AppHandle, client: &BigTinyClient) -> Vec<String> {
-    partner_tools(app, client).await.names
 }
 
 pub async fn create_server(client: &BigTinyClient, spec: &Value) -> Result<String, String> {

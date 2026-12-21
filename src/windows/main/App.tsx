@@ -1,5 +1,13 @@
 import { useEffect, useRef } from 'react';
-import { ipc, onApprovalDecided, onFilingFiled, onProviderSwitched } from '@/lib/ipc';
+import {
+  ipc,
+  onApprovalDecided,
+  onApprovalRequested,
+  onApprovalResolved,
+  onFilingFiled,
+  onProviderSwitched,
+} from '@/lib/ipc';
+import { useApprovalStore } from '@/stores/approvalStore';
 import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
@@ -12,6 +20,7 @@ import { useVaultStore } from '@/stores/vaultStore';
 import TitleBar from '@/components/shared/TitleBar';
 import Banners from '@/components/shared/Banners';
 import Toast from '@/components/shared/Toast';
+import ApprovalCard from '@/components/shared/ApprovalCard';
 import ContextMenu from '@/components/shared/ContextMenu';
 import NotesView from '@/components/notes/NotesView';
 import SearchView from '@/components/search/SearchView';
@@ -58,8 +67,17 @@ export default function App() {
   // The listeners follow the effect's own lifecycle, so StrictMode's
   // mount/unmount/mount leaves exactly one of each registered.
   useEffect(() => {
+    void useApprovalStore.getState().hydrate();
+    const unApprovalReq = onApprovalRequested((p) => {
+      useApprovalStore.getState().enqueue(p);
+    });
+    const unApprovalRes = onApprovalResolved((r) => {
+      useApprovalStore.getState().resolve(r.action_id);
+    });
     const unApproval = onApprovalDecided((a) => {
-      if (a.decision === 'reject') {
+      // Only toast automatic denials; when the user clicks Don't allow on the
+      // HITL card they already know what they declined.
+      if (a.decision === 'reject' && a.auto !== false) {
         useToastStore
           .getState()
           .show(`Denied ${a.tool_name}: ${a.reason ?? 'not a read inside Bacon’s data'}`, 'warn');
@@ -83,6 +101,8 @@ export default function App() {
       useToastStore.getState().show(`${p.from} did not answer; using ${p.to}.`, 'info');
     });
     return () => {
+      void unApprovalReq.then((fn) => fn());
+      void unApprovalRes.then((fn) => fn());
       void unApproval.then((fn) => fn());
       void unFiling.then((fn) => fn());
       void unSwitched.then((fn) => fn());
@@ -198,6 +218,7 @@ export default function App() {
         </div>
         {askOpen && view !== 'wizard' && <AskBox onClose={() => setAskOpen(false)} />}
       </div>
+      <ApprovalCard />
       <Toast />
       <ContextMenu />
     </div>

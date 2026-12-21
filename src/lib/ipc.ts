@@ -5,6 +5,9 @@ import type { MenuRequest } from '@/lib/contextMenu';
 import type { Reference } from '@/lib/citation';
 import type {
   ApprovalDecided,
+  ApprovalPrompt,
+  ApprovalResolved,
+  ApprovalRule,
   AltDraft,
   AskContext,
   AskDone,
@@ -84,6 +87,16 @@ import type {
 } from './types';
 
 export const ipc = {
+  /** A line in bacon.log saying what the page is about to do natively. Names and counts only: never note text or paths. */
+  logBreadcrumb: (event: string) => invoke<void>('breadcrumb', { event }),
+  listPendingApprovals: () => invoke<ApprovalPrompt[]>('list_pending_approvals'),
+  answerApproval: (
+    actionId: string,
+    decision: 'allow' | 'always_allow' | 'reject',
+    message?: string | null
+  ) => invoke<void>('answer_approval', { actionId, decision, message: message ?? null }),
+  listApprovalRules: () => invoke<ApprovalRule[]>('list_approval_rules'),
+  deleteApprovalRule: (id: string) => invoke<void>('delete_approval_rule', { id }),
   getConfig: () => invoke<Config>('get_config'),
   patchConfig: (patch: Record<string, unknown>) => invoke<Config>('patch_config', { patch }),
   getConfigRecovered: () => invoke<boolean>('get_config_recovered'),
@@ -477,6 +490,12 @@ export const onEngineRestartState = (cb: (s: unknown) => void): Promise<Unlisten
   listen('engine://restart-state', (e) => cb(e.payload));
 export const onApprovalDecided = (cb: (a: ApprovalDecided) => void): Promise<UnlistenFn> =>
   listen<ApprovalDecided>('approval://decided', (e) => cb(e.payload));
+export const onApprovalRequested = (cb: (p: ApprovalPrompt) => void): Promise<UnlistenFn> =>
+  listen<ApprovalPrompt>('approval://requested', (e) => cb(e.payload));
+export const onApprovalResolved = (cb: (r: ApprovalResolved) => void): Promise<UnlistenFn> =>
+  listen<ApprovalResolved>('approval://resolved', (e) => cb(e.payload));
+export const onApprovalRulesChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen('approval://rules-changed', () => cb());
 export const onDbChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('db://changed', () => cb());
 export const onModelsProgress = (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>

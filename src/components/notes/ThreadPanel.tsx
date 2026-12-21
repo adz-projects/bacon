@@ -22,11 +22,12 @@ import { displayModelName } from '@/lib/models';
 import { extractFindingSlots, hasHumanSlot } from '@/lib/critiqueSlots';
 import { splitCommentEdits, streamingCommentFenceStatus, streamingCommentProse } from '@/lib/draft';
 import { computeInlineDiff } from '@/lib/noteDiff';
-import type { AskContext, HistoryMessage, ThreadView } from '@/lib/types';
+import type { AskContext, ContextUsed, HistoryMessage, ThreadView } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import ChatStatusLine from '@/components/shared/ChatStatusLine';
+import ContextUsedPill from '@/components/shared/ContextUsedPill';
 import CollapsibleReply from './CollapsibleReply';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useContextMenu } from '@/components/shared/ContextMenu';
@@ -160,6 +161,7 @@ export default function ThreadPanel({
   // long thread stays short enough to sit beside its passage).
   const [olderShown, setOlderShown] = useState<Record<string, boolean>>({});
   const [streaming, setStreaming] = useState<Record<string, string>>({});
+  const [contextByThread, setContextByThread] = useState<Record<string, ContextUsed>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [draftText, setDraftText] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
@@ -353,6 +355,9 @@ export default function ThreadPanel({
         delete next[p.thread_id];
         return next;
       });
+      if (p.context_used) {
+        setContextByThread((prev) => ({ ...prev, [p.thread_id]: p.context_used! }));
+      }
       setTrackers((prev) => {
         if (!(p.thread_id in prev)) return prev;
         const next = { ...prev };
@@ -865,6 +870,9 @@ export default function ThreadPanel({
                     ? 'Proposed an edit below.'
                     : `Proposed ${editCount} edit options below.`}
                 </span>
+              )}
+              {i === all.length - 1 && contextByThread[thread.id] && (
+                <ContextUsedPill context={contextByThread[thread.id]} />
               )}
             </CollapsibleReply>
           );

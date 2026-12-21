@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open } from '@/lib/nativeDialog';
 import Dialog from '@/components/shared/Dialog';
 import { ipc } from '@/lib/ipc';
 import type { ImportResult } from '@/lib/types';

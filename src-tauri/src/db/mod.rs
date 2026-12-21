@@ -3,6 +3,7 @@
 //! migrations, and a `PRAGMA data_version` watcher so writes Bacon did not
 //! make are noticed and the UI refreshes.
 
+pub mod approval_rules;
 pub mod chunks;
 pub mod comments;
 pub mod conversations;
@@ -86,6 +87,33 @@ pub async fn test_pool() -> SqlitePool {
         .await
         .expect("test migrations");
     pool
+}
+
+/// `PRAGMA quick_check`: an empty list when the database is sound, else the
+/// problems SQLite found (at most `limit`).
+pub async fn quick_check(pool: &SqlitePool, limit: u32) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<String> = sqlx::query_scalar(&format!("PRAGMA quick_check({limit})"))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().filter(|r| r != "ok").collect())
+}
+
+/// After a run that crashed, hung or was killed: check the database in the
+/// background and log the result (a kill mid-write can leave it damaged).
+pub fn spawn_quick_check(pool: SqlitePool) {
+    tauri::async_runtime::spawn(async move {
+        match quick_check(&pool, 20).await {
+            Ok(problems) if problems.is_empty() => {
+                tracing::warn!("database check after an unclean exit: ok")
+            }
+            Ok(problems) => tracing::error!(
+                "database check after an unclean exit found {} problem(s): {}",
+                problems.len(),
+                problems.join(" | ")
+            ),
+            Err(e) => tracing::error!("database check after an unclean exit failed: {e}"),
+        }
+    });
 }
 
 /// Poll `PRAGMA data_version` and emit `db://changed` whenever it moves.

@@ -8,7 +8,12 @@ import {
   useState,
 } from 'react';
 import { ipc } from '@/lib/ipc';
+import { registerContextMenu, type MenuEntry } from '@/lib/contextMenu';
 import { insertMention, mentionAt, type MentionQuery } from '@/lib/mentions';
+import { isAndroid } from '@/lib/platform';
+import { matchWordCase, replaceRange, wordRangeAt } from '@/lib/textareaSpellcheck';
+import { useConfigStore } from '@/stores/configStore';
+import { useToastStore } from '@/stores/toastStore';
 import type { MentionCandidate } from '@/lib/types';
 import FloatingPanel from '@/components/notes/editor/FloatingPanel';
 
@@ -56,10 +61,69 @@ const GrowingTextarea = forwardRef<HTMLTextAreaElement, GrowingTextareaProps>(
   ) {
     const inner = useRef<HTMLTextAreaElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
+    const valueRef = useRef(value);
+    valueRef.current = value;
+    const onValueChangeRef = useRef(onValueChange);
+    onValueChangeRef.current = onValueChange;
+    const spellEnabled = useConfigStore((s) => s.config?.spellcheck_enabled ?? true);
+    const spellCheckAttr = rest.spellCheck ?? spellEnabled;
     useImperativeHandle(ref, () => inner.current!);
     useLayoutEffect(() => {
       if (inner.current) fitToLines(inner.current, maxLines);
     }, [value, maxLines]);
+
+    // Right-click menu for comment replies, partner chat, Ask and folder chat:
+    // keeps editing actions inside the textarea (never falling through to a
+    // parent comment card menu) and offers Bacon's own spelling suggestions
+    // and personal dictionary when spellcheck is enabled.
+    useEffect(() => {
+      const el = inner.current;
+      if (!el || isAndroid()) return;
+      return registerContextMenu(el, async () => {
+        if (!spellCheckAttr) {
+          return { groups: [], clipboard: true, selectAll: true, spelling: false };
+        }
+        const miss = wordRangeAt(el.value, el.selectionStart, el.selectionEnd);
+        if (!miss) {
+          return { groups: [], clipboard: true, selectAll: true, spelling: true };
+        }
+        const bad = await ipc.spellCheck([miss.word]).catch(() => [] as string[]);
+        if (!bad.includes(miss.word)) {
+          return { groups: [], clipboard: true, selectAll: true, spelling: false };
+        }
+        const suggestions = await ipc.spellSuggest(miss.word).catch(() => [] as string[]);
+        const spell: MenuEntry[] = suggestions.map((s) => {
+          const dressed = matchWordCase(miss.word, s);
+          return {
+            kind: 'item',
+            label: dressed,
+            run: () => {
+              const current = valueRef.current;
+              if (current.slice(miss.from, miss.to) !== miss.word) return;
+              const next = replaceRange(current, miss.from, miss.to, dressed);
+              onValueChangeRef.current(next.value);
+              requestAnimationFrame(() => {
+                el.focus();
+                el.setSelectionRange(next.caret, next.caret);
+              });
+            },
+          };
+        });
+        spell.push({
+          kind: 'item',
+          label: 'Add to dictionary',
+          run: () => {
+            void ipc
+              .spellAddWord(miss.word)
+              .then(() =>
+                useToastStore.getState().show(`Added “${miss.word}” to your dictionary.`, 'info')
+              )
+              .catch(() => {});
+          },
+        });
+        return { groups: [spell], clipboard: true, selectAll: true, spelling: false };
+      });
+    }, [spellCheckAttr]);
 
     const listId = useId();
     const [mention, setMention] = useState<MentionQuery | null>(null);
@@ -131,6 +195,7 @@ const GrowingTextarea = forwardRef<HTMLTextAreaElement, GrowingTextareaProps>(
           {...rest}
           ref={inner}
           rows={1}
+          spellCheck={spellCheckAttr}
           className={`growing-textarea${rest.className ? ` ${rest.className}` : ''}`}
           value={value}
           aria-autocomplete={mentions ? 'list' : undefined}

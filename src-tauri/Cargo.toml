@@ -92,8 +92,15 @@ mockito = "1"
 
 # `panic` stays at `unwind`: on Android the engine and its MCP servers link
 # into this binary and rely on per-call panic isolation.
+#
+# Symbols: a release build writes `target/release/bacon.pdb` (line tables
+# only), so a crash dump resolves to functions and lines. On Windows the debug
+# info lives in the PDB, not the exe, and any `strip` other than "none" makes
+# the linker write no PDB at all. Keep each release's PDB with
+# `scripts/keep-symbols.ps1`; it must come from the same build as the exe.
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
-strip = true
+debug = "line-tables-only"
+strip = "none"

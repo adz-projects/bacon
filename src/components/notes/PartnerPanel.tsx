@@ -21,11 +21,8 @@ import { groupByProvider, modelKey, modelLabel, parseModelKey, sameModel } from 
 import {
   critiqueMessage,
   DEFAULT_CRITIQUE_OPTIONS,
-  GENRES,
-  STAGES,
+  isCritiqueRequestText,
   type CritiqueOptions,
-  type Genre,
-  type Stage,
 } from '@/lib/critiqueOptions';
 import type {
   AskContext,
@@ -41,6 +38,7 @@ import { useStackStore } from '@/stores/stackStore';
 import { useToastStore } from '@/stores/toastStore';
 import AnswerText from '@/components/shared/AnswerText';
 import ChatStatusLine from '@/components/shared/ChatStatusLine';
+import ContextUsedPill from '@/components/shared/ContextUsedPill';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
 import SendButton from '@/components/shared/SendButton';
@@ -127,6 +125,7 @@ export default function PartnerPanel({
   const input = usePartnerStore((s) => s.input[noteId] ?? '');
   const doneSeq = usePartnerStore((s) => s.doneSeq[noteId] ?? 0);
   const lastVersionId = usePartnerStore((s) => s.lastVersionId[noteId] ?? null);
+  const lastContext = usePartnerStore((s) => s.lastContext[noteId] ?? null);
   const setVisibleNote = usePartnerStore((s) => s.setVisibleNote);
   const setBusy = usePartnerStore((s) => s.setBusy);
   const setError = usePartnerStore((s) => s.setError);
@@ -339,16 +338,17 @@ export default function PartnerPanel({
     }
   };
 
-  /** Write / Revise: what was typed (if anything) plus the instruction to
-      write the note. */
-  const write = async (asNewNote = false) => {
+  /** Write / Revise: what was typed (or a replayed message from "Revise with
+      this") plus the instruction to write the note. */
+  const write = async (asNewNote = false, customMessage?: string) => {
     const target = noteId;
     if (busy || degraded) return;
-    const message = input.trim();
+    const isReplay = customMessage !== undefined;
+    const message = (isReplay ? customMessage : input).trim();
     setError(target, null);
     stickyBottomRef.current = true;
     setBusy(target, 'write', 'Reading note…');
-    setInput(target, '');
+    if (!isReplay) setInput(target, '');
     const shown =
       message ||
       (asNewNote
@@ -364,32 +364,32 @@ export default function PartnerPanel({
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
-      if (message && !usePartnerStore.getState().input[target]) setInput(target, message);
+      if (!isReplay && message && !usePartnerStore.getState().input[target]) {
+        setInput(target, message);
+      }
       if (noteRef.current === target) {
         setMessages((prev) => (prev[prev.length - 1] === optimistic ? prev.slice(0, -1) : prev));
       }
     }
   };
 
-  /** Critique (the brief) or, once a brief is waiting, Run critique. What was
-      typed goes with the click: options before a brief, corrections before
-      a run. */
+  /** Run the critique cartridge in one shot. If the user's words ask to
+      verify sources or fact-check, the engine runs the fact-check variant. */
   const critique = async (composed?: string) => {
     const target = noteId;
     if (busy || degraded || !hasText) return;
-    const run = settings.critique_brief;
     const message = (composed ?? input).trim();
     setError(target, null);
     stickyBottomRef.current = true;
-    setBusy(target, 'critique', 'Reading note…');
+    setBusy(target, 'critique', 'Starting critique…');
     setInput(target, '');
-    const shown = message || (run ? 'Run the critique.' : 'Critique this note.');
+    const shown = message ? `Critique: ${message}` : 'Critique this note.';
     const optimistic: HistoryMessage = { role: 'user', text: shown, citations: [] };
     setMessages((prev) => [...prev, optimistic]);
     setCritiqueOpen(false);
     try {
       await onBeforeSend?.();
-      await ipc.critiqueWithPartner(target, message || null, run);
+      await ipc.critiqueWithPartner(target, message || null, false);
     } catch (e) {
       setBusy(target, null);
       setError(target, String(e));
@@ -442,16 +442,6 @@ export default function PartnerPanel({
     } finally {
       setReviewing(false);
       await refreshRevision();
-    }
-  };
-
-  const cancelBrief = async () => {
-    setCritiqueOpen(false);
-    try {
-      await ipc.cancelCritiqueBrief(noteId);
-      setSettings((prev) => ({ ...prev, critique_brief: false }));
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
     }
   };
 
@@ -611,6 +601,30 @@ export default function PartnerPanel({
           </div>
         );
       })}
+      {(() => {
+        const segs = parsedMessages[i] ?? splitDrafts(m.text);
+        const hasCritiqueFence = segs.some((seg) => seg.kind === 'critique');
+        const prev = i > 0 ? messages[i - 1] : null;
+        const isCartridgeCritique =
+          m.role === 'assistant' &&
+          !hasCritiqueFence &&
+          Boolean(prev?.role === 'user' && isCritiqueRequestText(prev.text));
+        if (!isCartridgeCritique || !m.text.trim()) return null;
+        return (
+          <div className="partner-critique-line">
+            <div className="partner-critique-actions">
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => void saveMemo(m.text)}
+                title="Save this critique memo as a note beside this one"
+              >
+                Save memo as note
+              </button>
+            </div>
+          </div>
+        );
+      })()}
       {i === falseWriteIdx && !busy && (
         <div className="partner-critique-line partner-unwritten" role="note">
           <p className="hint partner-written">
@@ -621,17 +635,55 @@ export default function PartnerPanel({
               type="button"
               className="ghost-btn"
               disabled={degraded}
-              onClick={() => void write(false)}
+              onClick={() => {
+                const prev = i > 0 ? messages[i - 1] : null;
+                const replay = prev?.role === 'user' && !isCritiqueRequestText(prev.text)
+                  ? prev.text
+                  : undefined;
+                void write(false, replay);
+              }}
               title={
                 hasText
-                  ? 'Have the partner make these changes as suggestions in the note'
-                  : 'Have the partner write the note'
+                  ? 'Replay your request as a Revise turn so its changes are marked in the note'
+                  : 'Replay your request as a Write turn'
               }
             >
-              {hasText ? 'Revise now' : 'Write now'}
+              {hasText ? 'Revise with this' : 'Write with this'}
             </button>
           </div>
         </div>
+      )}
+      {i === messages.length - 1 &&
+        m.role === 'assistant' &&
+        !busy &&
+        i !== falseWriteIdx &&
+        (() => {
+          const prev = i > 0 ? messages[i - 1] : null;
+          const segs = parsedMessages[i] ?? splitDrafts(m.text);
+          const alreadyWrote = segs.some(
+            (s) => s.kind === 'draft' || s.kind === 'newnote' || s.kind === 'critique'
+          );
+          const isCrit = Boolean(prev?.role === 'user' && isCritiqueRequestText(prev.text));
+          const pointsToRevise = /\b(press|click|use)\s+(revise|write)\b/i.test(m.text);
+          if (alreadyWrote || isCrit || !pointsToRevise || prev?.role !== 'user') return null;
+          return (
+            <div className="partner-critique-line">
+              <div className="partner-critique-actions">
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  disabled={degraded}
+                  onClick={() => void write(false, prev.text)}
+                  title="Send that request straight to Revise/Write without retyping"
+                >
+                  {hasText ? 'Revise with this' : 'Write with this'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      {i === messages.length - 1 && m.role === 'assistant' && lastContext && (
+        <ContextUsedPill context={lastContext} />
       )}
     </div>
   );
@@ -806,92 +858,36 @@ export default function PartnerPanel({
             </div>
           </div>
         )}
-        {(critiqueOpen || settings.critique_brief) && hasText && (
+        {critiqueOpen && hasText && (
           <div className="partner-critique-card" role="group" aria-label="Critique">
-            {settings.critique_brief ? (
-              <p className="hint">
-                The brief is ready. Type any corrections below, then run the critique.
-              </p>
-            ) : (
-              <>
-                <div className="partner-critique-fields">
-                  <label>
-                    <span>Kind of writing</span>
-                    <select
-                      value={critiqueOptions.genre}
-                      onChange={(e) =>
-                        setCritiqueOptions((o) => ({ ...o, genre: e.target.value as Genre }))
-                      }
-                    >
-                      {GENRES.map((g) => (
-                        <option key={g.value} value={g.value}>
-                          {g.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <span>Stage</span>
-                    <select
-                      value={critiqueOptions.stage}
-                      onChange={(e) =>
-                        setCritiqueOptions((o) => ({ ...o, stage: e.target.value as Stage }))
-                      }
-                    >
-                      {STAGES.map((st) => (
-                        <option key={st.value} value={st.value}>
-                          {st.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={critiqueOptions.factCheck}
-                    onChange={(e) =>
-                      setCritiqueOptions((o) => ({ ...o, factCheck: e.target.checked }))
-                    }
-                  />
-                  Check facts against my library
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={critiqueOptions.sketches}
-                    onChange={(e) =>
-                      setCritiqueOptions((o) => ({ ...o, sketches: e.target.checked }))
-                    }
-                  />
-                  Sketch rewrites for the fixes
-                </label>
-                <p className="hint">
-                  The editor first proposes a brief (reader, purpose, what to protect) for you to
-                  confirm. Anything typed below goes with it.
-                </p>
-              </>
-            )}
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={critiqueOptions.factCheck}
+                onChange={(e) =>
+                  setCritiqueOptions((o) => ({ ...o, factCheck: e.target.checked }))
+                }
+              />
+              Verify sources and fact-check on the web
+            </label>
+            <p className="hint">
+              Runs a one-shot editorial critique of this note. If you ask to verify sources or
+              fact-check (or check the box above), it runs the web fact-checking pass too.
+            </p>
             <div className="form-actions">
               <button
                 type="button"
                 className="primary-btn"
                 disabled={busy !== null || degraded}
-                onClick={() =>
-                  void critique(
-                    settings.critique_brief ? input : critiqueMessage(critiqueOptions, input)
-                  )
-                }
+                onClick={() => void critique(critiqueMessage(critiqueOptions, input))}
               >
-                {settings.critique_brief ? 'Run critique' : 'Ask for a brief'}
+                Run critique
               </button>
               <button
                 type="button"
                 className="ghost-btn"
                 disabled={busy !== null}
-                onClick={() =>
-                  settings.critique_brief ? void cancelBrief() : setCritiqueOpen(false)
-                }
+                onClick={() => setCritiqueOpen(false)}
               >
                 Cancel
               </button>
@@ -938,13 +934,11 @@ export default function PartnerPanel({
           onValueChange={(v) => setInput(noteId, v)}
           onSubmit={() => void send()}
           placeholder={
-            settings.critique_brief
-              ? 'Corrections to the brief, or press Run critique…'
-              : critiqueOpen
-                ? 'Anything else for the editor (optional)…'
-                : activeSelection
-                  ? 'Ask about the selected passage, or choose Revise to change it…'
-                  : 'Talk through your plan… @ brings in a note'
+            critiqueOpen
+              ? 'What to focus on, or ask to verify sources / fact-check (optional)…'
+              : activeSelection
+                ? 'Ask about the selected passage, or choose Revise to change it…'
+                : 'Talk through your plan… @ brings in a note'
           }
           aria-label="Message the writing partner"
           disabled={busy !== null || degraded}
@@ -988,17 +982,11 @@ export default function PartnerPanel({
                         disabled: messages.length === 0 && !input.trim(),
                         run: () => void write(true),
                       },
-                      settings.critique_brief
-                        ? {
-                            label: 'Run critique',
-                            hint: 'The memo comes back here; findings are marked as comments',
-                            run: () => void critique(),
-                          }
-                        : {
-                            label: 'Critique…',
-                            hint: 'Read the note as an editor: choose the kind of writing and stage first',
-                            run: () => setCritiqueOpen(true),
-                          },
+                      {
+                        label: 'Critique…',
+                        hint: 'Run a one-shot editorial critique (mention fact-checking to verify sources)',
+                        run: () => setCritiqueOpen(true),
+                      },
                     ]
                   : []),
               ]}

@@ -13,6 +13,7 @@ use std::sync::{LazyLock, Mutex};
 #[derive(Debug, Default)]
 struct Running {
     session: Option<String>,
+    run_id: Option<String>,
     stopped: bool,
 }
 
@@ -41,6 +42,7 @@ pub fn begin(key: &str, session: Option<&str>) {
         key.to_string(),
         Running {
             session: session.map(str::to_string),
+            run_id: None,
             stopped: false,
         },
     );
@@ -51,6 +53,14 @@ pub fn attach(key: &str, session: &str) {
     turns().entry(key.to_string()).or_default().session = Some(session.to_string());
 }
 
+/// Attach a BigTiny V3 cartridge run id to the turn under `key` so Stop cancels it.
+pub fn attach_run(key: &str, session: &str, run_id: &str) {
+    let mut map = turns();
+    let entry = map.entry(key.to_string()).or_default();
+    entry.session = Some(session.to_string());
+    entry.run_id = Some(run_id.to_string());
+}
+
 /// The turn under `key` is over.
 pub fn finish(key: &str) {
     turns().remove(key);
@@ -58,11 +68,19 @@ pub fn finish(key: &str) {
 
 /// Mark the turn under `key` stopped. Returns its session, if it has one,
 /// for the caller to cancel. Unknown keys are ignored (`None`).
+#[cfg(test)]
 pub fn request_stop(key: &str) -> Option<String> {
+    request_stop_target(key).0
+}
+
+/// Mark the turn under `key` stopped. Returns `(session_id, cartridge_run_id)`.
+pub fn request_stop_target(key: &str) -> (Option<String>, Option<String>) {
     let mut map = turns();
-    let running = map.get_mut(key)?;
+    let Some(running) = map.get_mut(key) else {
+        return (None, None);
+    };
     running.stopped = true;
-    running.session.clone()
+    (running.session.clone(), running.run_id.clone())
 }
 
 pub fn stopped(key: &str) -> bool {

@@ -9,7 +9,18 @@ const candidates: MentionCandidate[] = [
   { id: 's1', title: 'Planning guide', kind: 'source', folder: '' },
 ];
 const lookup = vi.fn<(query: string) => Promise<MentionCandidate[]>>(async () => candidates);
-vi.mock('@/lib/ipc', () => ({ ipc: { mentionCandidates: (q: string) => lookup(q) } }));
+const spellCheck = vi.fn<(words: string[]) => Promise<string[]>>(async () => []);
+const spellSuggest = vi.fn<(word: string) => Promise<string[]>>(async () => []);
+const spellAddWord = vi.fn<(word: string) => Promise<void>>(async () => {});
+vi.mock('@/lib/ipc', () => ({
+  ipc: {
+    mentionCandidates: (q: string) => lookup(q),
+    spellCheck: (words: string[]) => spellCheck(words),
+    spellSuggest: (word: string) => spellSuggest(word),
+    spellAddWord: (word: string) => spellAddWord(word),
+  },
+}));
+import { providerFor } from '@/lib/contextMenu';
 
 const { default: GrowingTextarea } = await import('./GrowingTextarea');
 
@@ -104,5 +115,28 @@ describe('the @ list', () => {
     await type('mail me@home');
     expect(lookup).not.toHaveBeenCalled();
     expect(options()).toHaveLength(0);
+  });
+
+  it('offers Bacon spellcheck suggestions and Add to dictionary in its context menu', async () => {
+    spellCheck.mockResolvedValueOnce(['recive']);
+    spellSuggest.mockResolvedValueOnce(['receive', 'relieve']);
+    await type('Please recive');
+    const el = textarea();
+    await act(async () => {
+      el.setSelectionRange(9, 9);
+    });
+    const provider = providerFor(el);
+    expect(provider).toBeTruthy();
+    const menu = await provider!({ target: el, editable: true, hasSelection: false });
+    expect(menu?.spelling).toBe(false);
+    expect(menu?.clipboard).toBe(true);
+    const items = menu?.groups[0] ?? [];
+    expect(items.map((i) => i.label)).toEqual(['receive', 'relieve', 'Add to dictionary']);
+
+    await act(async () => {
+      const first = items[0];
+      if (first.kind === 'item') first.run();
+    });
+    expect(textarea().value).toBe('Please receive');
   });
 });

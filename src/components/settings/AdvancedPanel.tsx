@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ipc } from '@/lib/ipc';
-import type { EngineInfo } from '@/lib/types';
+import { ipc, onApprovalRulesChanged } from '@/lib/ipc';
+import type { ApprovalRule, EngineInfo } from '@/lib/types';
 import { useStackStore } from '@/stores/stackStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { useConfigDraft } from './useConfigDraft';
@@ -12,6 +12,21 @@ export default function AdvancedPanel() {
   const [restartMsg, setRestartMsg] = useState<string | null>(null);
   const [resetting, setResetting] = useState<'database' | 'everything' | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [approvalRules, setApprovalRules] = useState<ApprovalRule[]>([]);
+
+  useEffect(() => {
+    const loadRules = () => {
+      void ipc
+        .listApprovalRules()
+        .then(setApprovalRules)
+        .catch(() => setApprovalRules([]));
+    };
+    loadRules();
+    const un = onApprovalRulesChanged(loadRules);
+    return () => {
+      void un.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     void ipc
@@ -114,6 +129,41 @@ export default function AdvancedPanel() {
         for the rest of that conversation. Read-only; Bacon&apos;s own database and settings stay
         off limits. Turning this off withdraws every such access.
       </p>
+      {approvalRules.length > 0 && (
+        <div className="card" style={{ marginTop: '0.6rem' }}>
+          <div className="card-title" style={{ marginBottom: '0.4rem' }}>
+            Always allowed folders (read-only)
+          </div>
+          {approvalRules.map((rule) => (
+            <div
+              key={rule.id}
+              className="card-row"
+              style={{ padding: '0.35rem 0', borderTop: '1px solid var(--border)' }}
+            >
+              <div className="grow">
+                <div style={{ fontSize: '0.88rem', fontWeight: 500 }}>{rule.label}</div>
+                <div className="card-sub" style={{ fontFamily: 'var(--font-mono, monospace)' }}>
+                  {rule.root_path}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => {
+                  void ipc
+                    .deleteApprovalRule(rule.id)
+                    .then(() =>
+                      setApprovalRules((prev) => prev.filter((item) => item.id !== rule.id))
+                    )
+                    .catch(() => {});
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <h3>Auto-filing</h3>
       <div className="field-row">

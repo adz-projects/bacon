@@ -6,7 +6,7 @@ import {
   type StatusTracker,
 } from '@/lib/chatStatus';
 import { onPartnerDelta, onPartnerDone, onPartnerStatus } from '@/lib/ipc';
-import type { CritiqueMarked } from '@/lib/types';
+import type { ContextUsed, CritiqueMarked } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
@@ -21,6 +21,8 @@ interface PartnerState {
   doneSeq: Record<string, number>;
   /** Snapshot version id saved right before the latest Write/Revise on a note. */
   lastVersionId: Record<string, string | null>;
+  /** Compact "Context used" summary from the latest reply on a note. */
+  lastContext: Record<string, ContextUsed | null>;
   /** Triggers inline Diff mode after a Revise turn on a note with prior text. */
   autoDiff: { noteId: string; versionId: string; seq: number } | null;
   /** Which note's PartnerPanel is on screen right now, so background
@@ -68,6 +70,7 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
   input: {},
   doneSeq: {},
   lastVersionId: {},
+  lastContext: {},
   autoDiff: null,
   visibleNoteId: null,
 
@@ -97,6 +100,10 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
         status: omit(s.status, p.note_id),
         error: { ...s.error, [p.note_id]: p.error },
         doneSeq: { ...s.doneSeq, [p.note_id]: (s.doneSeq[p.note_id] ?? 0) + 1 },
+        lastContext:
+          p.context_used !== undefined
+            ? { ...s.lastContext, [p.note_id]: p.context_used }
+            : s.lastContext,
         // A Revise that left its changes to review wrote nothing: there is no
         // write to diff or undo.
         lastVersionId: p.note

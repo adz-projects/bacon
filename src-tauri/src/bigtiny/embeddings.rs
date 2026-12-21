@@ -96,7 +96,12 @@ pub fn spawn_index_sweep(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let failed = loop {
             SWEEP_REQUESTED.store(false, Ordering::SeqCst);
+            crate::crash_log::crumb!("embedding sweep started");
             let result = run_sweep(&app).await;
+            crate::crash_log::crumb!(
+                "embedding sweep finished ({})",
+                if result.is_ok() { "ok" } else { "failed" }
+            );
             let failed = result.is_err();
             emit_done(&app, result);
             if failed || !SWEEP_REQUESTED.load(Ordering::SeqCst) {

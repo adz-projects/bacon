@@ -10,3 +10,6 @@ docs/kitty-engine-investigation.md
 
 # Cargo build output for every crate
 target
+
+# Release symbols (scripts/keep-symbols.ps1)
+symbols

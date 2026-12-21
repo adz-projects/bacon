@@ -134,6 +134,9 @@ mod imp {
 
     thread_local! {
         static PENDING: RefCell<HashMap<String, Pending>> = RefCell::new(HashMap::new());
+        /// Earlier requests displaced inside `ContextMenuRequested`; drained on
+        /// the next main-thread turn so WebView2 is never re-entered mid-dispatch.
+        static DISPLACED: RefCell<Vec<(String, Pending)>> = const { RefCell::new(Vec::new()) };
         static SEQ: RefCell<u64> = const { RefCell::new(0) };
     }
 
@@ -144,6 +147,17 @@ mod imp {
     pub fn install(window: &WebviewWindow) {
         let app = window.app_handle().clone();
         let label = window.label().to_string();
+        // A request still held when the window begins closing or is destroyed
+        // is let go, never completed: leaving a deferral open can stall
+        // WebView2 teardown on close/logoff, and a later window may reuse the
+        // label (`main` reopened).
+        let gone = label.clone();
+        window.on_window_event(move |event| match event {
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                forget(&gone);
+            }
+            _ => {}
+        });
         let result = window.with_webview(move |webview| unsafe {
             if let Err(e) = setup(&webview.controller(), app, label) {
                 tracing::warn!("could not set up the context menu bridge: {e}");
@@ -184,6 +198,7 @@ mod imp {
                     args.ProcessFailedKind(&mut kind)?;
                 }
                 let (what, reload) = super::process_failure(kind.0);
+                crate::crash_log::crumb!("window {failed_label} WebView2 {what} (kind {})", kind.0);
                 tracing::error!(window = %failed_label, "WebView2 {what} (kind {})", kind.0);
                 if reload {
                     if super::may_reload(&mut reloads.borrow_mut(), std::time::Instant::now()) {
@@ -207,6 +222,7 @@ mod imp {
         label: &str,
         args: ICoreWebView2ContextMenuRequestedEventArgs,
     ) -> windows_core::Result<()> {
+        crate::crash_log::crumb!("window {label} context menu requested");
         // The native menu never shows; Bacon's is drawn by the page.
         args.SetHandled(true)?;
         let deferral = args.GetDeferral()?;
@@ -220,8 +236,10 @@ mod imp {
             has_selection: has_selection.as_bool(),
             items: native_items(&args).unwrap_or_default(),
         };
-        // A request still open (a second right-click) is answered first.
-        finish(label, None);
+        // Take any earlier open request out before inserting the new one, and
+        // complete its deferral after this callback returns so WebView2 is not
+        // re-entered mid-dispatch.
+        let displaced = PENDING.with(|p| p.borrow_mut().remove(label));
         let seq = SEQ.with(|s| {
             *s.borrow_mut() += 1;
             *s.borrow()
@@ -236,6 +254,23 @@ mod imp {
                 },
             )
         });
+        if let Some(old) = displaced {
+            let old_app = app.clone();
+            let old_label = label.to_string();
+            DISPLACED.with(|d| d.borrow_mut().push((old_label.clone(), old)));
+            let _ = app.run_on_main_thread(move || {
+                let items: Vec<(String, Pending)> =
+                    DISPLACED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+                for (lbl, item) in items {
+                    if old_app.get_webview_window(&lbl).is_some() {
+                        crate::crash_log::crumb!("window {lbl} context menu displaced");
+                        unsafe {
+                            let _ = item.deferral.Complete();
+                        }
+                    }
+                }
+            });
+        }
         if app
             .emit_to(label, "context-menu://requested", &request)
             .is_err()
@@ -294,12 +329,40 @@ mod imp {
     pub fn finish(label: &str, command: Option<i32>) {
         let pending = PENDING.with(|p| p.borrow_mut().remove(label));
         if let Some(p) = pending {
+            crate::crash_log::crumb!(
+                "window {label} context menu answered ({})",
+                if command.is_some() {
+                    "native item"
+                } else {
+                    "none"
+                }
+            );
             unsafe {
                 if let Some(id) = command {
                     let _ = p.args.SetSelectedCommandId(id);
                 }
                 let _ = p.deferral.Complete();
             }
+        }
+    }
+
+    /// Drop the window's held request (and any displaced ones) without
+    /// answering them. Window events arrive on the UI thread, where `PENDING`
+    /// and `DISPLACED` live.
+    fn forget(label: &str) {
+        let pending = PENDING.with(|p| p.borrow_mut().remove(label));
+        let dropped_displaced = DISPLACED.with(|d| {
+            let mut vec = d.borrow_mut();
+            let before = vec.len();
+            vec.retain(|(lbl, _)| lbl != label);
+            before - vec.len()
+        });
+        if pending.is_some() || dropped_displaced > 0 {
+            tracing::info!(
+                window = %label,
+                dropped_displaced,
+                "context menu: request dropped with its window"
+            );
         }
     }
 

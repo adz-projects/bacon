@@ -1,8 +1,8 @@
-/** The critique brief's options, as the Critique card offers them. They go
-    to the editor as the leading words of the message (`genre=memo
-    stage=polish factcheck sketches=off`), the form kitty-critique's
-    `parse_options` reads - it stops at the first word it does not know, so
-    the options always come first and what the user typed after them. */
+/** Options for the one-shot Critique card in the writing partner pane.
+ *  When `factCheck` is checked (or the user asks to verify sources, fact-check,
+ *  or check dates/figures/citations in their own words), the engine runs the
+ *  `factcheck` variant with web search. Otherwise it runs the one-shot
+ *  developmental critique. */
 
 export type Genre = 'auto' | 'op-ed' | 'essay' | 'academic' | 'memo' | 'proposal' | 'other';
 export type Stage = 'auto' | 'early' | 'revising' | 'polish';
@@ -21,30 +21,17 @@ export const DEFAULT_CRITIQUE_OPTIONS: CritiqueOptions = {
   sketches: true,
 };
 
-export const GENRES: { value: Genre; label: string }[] = [
-  { value: 'auto', label: 'Let the editor decide' },
-  { value: 'op-ed', label: 'Op-ed' },
-  { value: 'essay', label: 'Essay' },
-  { value: 'academic', label: 'Academic' },
-  { value: 'memo', label: 'Memo or email' },
-  { value: 'proposal', label: 'Proposal or grant' },
-  { value: 'other', label: 'Something else' },
-];
-
-export const STAGES: { value: Stage; label: string }[] = [
-  { value: 'auto', label: 'Let the editor judge' },
-  { value: 'early', label: 'Early draft (structure and argument)' },
-  { value: 'revising', label: 'Revising (adds reader and altitude)' },
-  { value: 'polish', label: 'Polish (everything, prose included)' },
-];
-
-/** The message a Critique click sends: the options, then what was typed. */
+/** Build the conversational message sent to the `critique` cartridge. */
 export function critiqueMessage(options: CritiqueOptions, typed: string): string {
-  const words: string[] = [];
-  if (options.genre !== 'auto') words.push(`genre=${options.genre}`);
-  if (options.stage !== 'auto') words.push(`stage=${options.stage}`);
-  if (options.factCheck) words.push('factcheck');
-  if (!options.sketches) words.push('sketches=off');
   const rest = typed.trim();
-  return [...words, rest].filter(Boolean).join(' ');
+  if (options.factCheck) {
+    return rest ? `${rest} (Please also verify sources and fact-check.)` : 'Fact-check and verify sources.';
+  }
+  return rest;
+}
+
+/** Whether a user message in the partner chat kicked off a critique run. */
+export function isCritiqueRequestText(text: string): boolean {
+  const t = text.trim();
+  return t === 'Critique this note.' || t.startsWith('Critique:');
 }

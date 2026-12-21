@@ -67,6 +67,7 @@ mod imp {
         dest: String,
         options: PdfOptions,
     ) -> Result<(), String> {
+        crate::crash_log::crumb!("window {} PDF print started", window.label());
         let (tx, rx) = oneshot::channel();
         window
             .with_webview(move |webview| unsafe {
@@ -79,11 +80,17 @@ mod imp {
                 tracing::warn!("PDF export: no webview: {e}");
                 "The PDF could not be started".to_string()
             })?;
-        match tokio::time::timeout(TIMEOUT, rx).await {
+        let result = match tokio::time::timeout(TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("The PDF was not written".to_string()),
             Err(_) => Err("Writing the PDF took too long".to_string()),
-        }
+        };
+        crate::crash_log::crumb!(
+            "window {} PDF print finished ({})",
+            window.label(),
+            if result.is_ok() { "ok" } else { "failed" }
+        );
+        result
     }
 
     /// Set up the print and hand `done` to its completion handler. On an

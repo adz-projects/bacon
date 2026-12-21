@@ -158,6 +158,7 @@ pub async fn sort_item(
     kind_label: &str,
     force: bool,
 ) -> Result<SortOutcome, SortError> {
+    crate::crash_log::crumb!("sorting {item_kind} {item_id} ({kind_label})");
     // 1. Structural Vault exclusion + word-count guard.
     let Some(item) = load_item_content(pool, item_kind, item_id)
         .await

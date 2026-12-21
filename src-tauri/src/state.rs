@@ -36,10 +36,9 @@ pub struct DaemonHandle {
     pub daemon_version: Option<String>,
 }
 
-/// A tool call the engine paused for approval. In v1 the gate answers every
-/// pause automatically (allow read-only inside Bacon's data dir, deny the
-/// rest); the map holds the pauses already answered (until the engine reports
-/// them resolved) so a re-sync or reconnect does not answer one twice.
+/// A tool call the engine paused for approval that Bacon has already answered
+/// (kept until the engine reports it resolved) so a re-sync or reconnect does
+/// not answer one twice.
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingApproval {
     pub action_id: String,
@@ -75,6 +74,10 @@ pub struct AppState {
     pub restart_in_progress: AtomicBool,
     pub app_events_started: AtomicBool,
     pub pending_approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// Pauses currently waiting for a human decision in the HITL approval card.
+    pub awaiting_approvals: Mutex<HashMap<String, crate::approvals::ApprovalPrompt>>,
+    /// Live `cartridge_progress` forwarders keyed by engine cartridge `run_id`.
+    pub cartridge_watchers: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<serde_json::Value>>>,
     /// The embedding model the engine last reported (None = unavailable).
     pub embedding_model: Mutex<Option<String>>,
     pub indexing: AtomicBool,
@@ -101,6 +104,8 @@ impl AppState {
             restart_in_progress: AtomicBool::new(false),
             app_events_started: AtomicBool::new(false),
             pending_approvals: Mutex::new(HashMap::new()),
+            awaiting_approvals: Mutex::new(HashMap::new()),
+            cartridge_watchers: Mutex::new(HashMap::new()),
             embedding_model: Mutex::new(None),
             indexing: AtomicBool::new(false),
             downloads: Mutex::new(HashMap::new()),

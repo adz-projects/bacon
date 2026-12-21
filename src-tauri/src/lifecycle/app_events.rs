@@ -14,7 +14,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::approvals::{self, Decision};
+use crate::approvals::{self, PauseContext, PauseOutcome};
 use crate::state::AppState;
 
 /// Three missed keepalives (the engine sends one every 15s).
@@ -101,17 +101,17 @@ fn handle(app: &AppHandle, event: SSEEvent) {
                     session_id,
                     event.tool_name.unwrap_or_default(),
                     event.tool_args.unwrap_or(Value::Null),
+                    event.escalated,
+                    event.content,
                 )
                 .await;
             });
         }
         SSEEventType::HitlResolved => {
             if let Some(action_id) = event.action_id {
-                app.state::<AppState>()
-                    .pending_approvals
-                    .lock()
-                    .unwrap()
-                    .remove(&action_id);
+                let state = app.state::<AppState>();
+                state.pending_approvals.lock().unwrap().remove(&action_id);
+                state.awaiting_approvals.lock().unwrap().remove(&action_id);
                 let _ = app.emit(
                     "approval://resolved",
                     json!({
@@ -122,28 +122,51 @@ fn handle(app: &AppHandle, event: SSEEvent) {
                 );
             }
         }
+        SSEEventType::CartridgeProgress => {
+            if let (Some(run_id), Some(run)) = (event.run_id, event.run) {
+                let tx = app
+                    .state::<AppState>()
+                    .cartridge_watchers
+                    .lock()
+                    .unwrap()
+                    .get(&run_id)
+                    .cloned();
+                if let Some(tx) = tx {
+                    let _ = tx.send(run);
+                }
+            }
+        }
         _ => {}
     }
 }
 
-/// Bacon's v1 policy answers every pause itself: allow read-only inside the
-/// data dir, deny the rest. A denial is surfaced so the user can see what
-/// was refused and why.
+/// Evaluate a paused tool call: auto-allow safe reads inside Bacon's data,
+/// session grants, or saved rules; hard-deny writes/shell/private files; and
+/// ask the user with a friendly HITL card for external reads or escalated calls.
 async fn on_pause(
     app: &AppHandle,
     action_id: String,
     session_id: String,
     tool_name: String,
     tool_args: Value,
+    escalated: bool,
+    engine_reason: Option<String>,
 ) {
-    if app
-        .state::<AppState>()
-        .pending_approvals
-        .lock()
-        .unwrap()
-        .contains_key(&action_id)
     {
-        return;
+        let state = app.state::<AppState>();
+        if state
+            .pending_approvals
+            .lock()
+            .unwrap()
+            .contains_key(&action_id)
+            || state
+                .awaiting_approvals
+                .lock()
+                .unwrap()
+                .contains_key(&action_id)
+        {
+            return;
+        }
     }
     let Some(_handling) = Handling::claim(&action_id) else {
         return;
@@ -153,7 +176,7 @@ async fn on_pause(
     // The web is for comment threads and partner mode only; any session
     // Bacon cannot place there (Ask, folder chat, filing, vision, unknown)
     // gets the library scope.
-    let (scope, granted) = match crate::commands::pool(app) {
+    let (scope, granted, saved_rules, origin) = match crate::commands::pool(app) {
         Ok(pool) => {
             let scope = match crate::db::partners::is_web_session(&pool, &session_id).await {
                 Ok(true) => approvals::ToolScope::LibraryAndWeb,
@@ -174,37 +197,109 @@ async fn on_pause(
             } else {
                 Vec::new()
             };
-            (scope, granted)
+            let saved_rules = crate::db::approval_rules::root_paths(&pool)
+                .await
+                .unwrap_or_default();
+            let origin = crate::db::approval_rules::session_origin(&pool, &session_id).await;
+            (scope, granted, saved_rules, origin)
         }
-        Err(_) => (approvals::ToolScope::Library, Vec::new()),
+        Err(_) => (
+            approvals::ToolScope::Library,
+            Vec::new(),
+            Vec::new(),
+            "From an active AI turn".to_string(),
+        ),
     };
     // The user's servers switched on for comments and the partner.
-    let extra = match (scope, crate::bigtiny::client::ensure_client(app)) {
+    let partner_tools = match (scope, crate::bigtiny::client::ensure_client(app)) {
         (approvals::ToolScope::LibraryAndWeb, Ok(client)) => {
-            crate::bigtiny::mcp::partner_tool_names(app, &client).await
+            crate::bigtiny::mcp::partner_tools(app, &client).await
         }
-        _ => Vec::new(),
+        _ => crate::bigtiny::mcp::PartnerTools::default(),
     };
-    let decision = approvals::decide_in(scope, &tool_name, &tool_args, &data_dir, &granted, &extra);
-    let (wire, reason) = match &decision {
-        Decision::Allow => ("allow", None),
-        Decision::Deny(reason) => ("reject", Some(reason.clone())),
-    };
-    let outcome = approve(app, &session_id, &action_id, wire).await;
+
+    let outcome = approvals::evaluate_pause(&PauseContext {
+        action_id: &action_id,
+        session_id: &session_id,
+        scope,
+        tool_name: &tool_name,
+        tool_args: &tool_args,
+        data_dir: &data_dir,
+        granted: &granted,
+        saved_rules: &saved_rules,
+        extra: &partner_tools.names,
+        server_by_tool: &partner_tools.server_by_tool,
+        origin: &origin,
+        escalated,
+        engine_reason: engine_reason.as_deref(),
+    });
+
+    match outcome {
+        PauseOutcome::AutoAllow => {
+            answer_and_record(
+                app,
+                &action_id,
+                &session_id,
+                &tool_name,
+                &tool_args,
+                "allow",
+                None,
+                true,
+            )
+            .await
+            .ok();
+        }
+        PauseOutcome::AutoDeny(reason) => {
+            answer_and_record(
+                app,
+                &action_id,
+                &session_id,
+                &tool_name,
+                &tool_args,
+                "reject",
+                Some(reason),
+                true,
+            )
+            .await
+            .ok();
+        }
+        PauseOutcome::AskUser(prompt) => {
+            app.state::<AppState>()
+                .awaiting_approvals
+                .lock()
+                .unwrap()
+                .insert(action_id.clone(), prompt.clone());
+            let _ = app.emit("approval://requested", prompt);
+        }
+    }
+}
+
+/// Send an approval decision to the engine, record it so redeliveries are
+/// skipped, and notify open windows.
+pub(crate) async fn answer_and_record(
+    app: &AppHandle,
+    action_id: &str,
+    session_id: &str,
+    tool_name: &str,
+    tool_args: &Value,
+    wire: &str,
+    reason: Option<String>,
+    auto: bool,
+) -> Result<(), String> {
+    let outcome = approve(app, session_id, action_id, wire, reason.as_deref()).await;
     if outcome.is_ok() {
         // Remembered until the engine reports it resolved, so a redelivered
-        // pause (a lagged resync, a reconnect) is not answered twice. A failed
-        // answer is not remembered: a redelivery retries it.
+        // pause (a lagged resync, a reconnect) is not answered twice.
         app.state::<AppState>()
             .pending_approvals
             .lock()
             .unwrap()
             .insert(
-                action_id.clone(),
+                action_id.to_string(),
                 crate::state::PendingApproval {
-                    action_id: action_id.clone(),
-                    session_id: session_id.clone(),
-                    tool_name: tool_name.clone(),
+                    action_id: action_id.to_string(),
+                    session_id: session_id.to_string(),
+                    tool_name: tool_name.to_string(),
                     tool_args: tool_args.clone(),
                 },
             );
@@ -218,11 +313,13 @@ async fn on_pause(
             "decision": wire,
             "reason": reason,
             "answered": outcome.is_ok(),
+            "auto": auto,
         }),
     );
-    if let Err(e) = outcome {
+    if let Err(ref e) = outcome {
         tracing::warn!("could not answer approval {action_id}: {e}");
     }
+    outcome
 }
 
 /// Hand the engine Bacon's policy: it must not auto-approve anything itself
@@ -257,12 +354,19 @@ pub(crate) async fn recover_pending(app: &AppHandle) {
     for item in items {
         let text = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
         if let (Some(action_id), Some(session_id)) = (text("action_id"), text("session_id")) {
+            let escalated = item
+                .get("escalated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reason = text("content").or_else(|| text("reason"));
             on_pause(
                 app,
                 action_id,
                 session_id,
                 text("tool_name").unwrap_or_default(),
                 item.get("tool_args").cloned().unwrap_or(Value::Null),
+                escalated,
+                reason,
             )
             .await;
         }
@@ -275,13 +379,15 @@ pub(crate) async fn approve(
     session_id: &str,
     action_id: &str,
     decision: &str,
+    message: Option<&str>,
 ) -> Result<(), String> {
     let client = crate::bigtiny::client::ensure_client(app)?;
+    let mut body = json!({ "action_id": action_id, "decision": decision });
+    if let Some(msg) = message.map(str::trim).filter(|m| !m.is_empty()) {
+        body["message"] = json!(msg);
+    }
     client
-        .post_json(
-            &format!("/api/chat/{session_id}/approve"),
-            &json!({ "action_id": action_id, "decision": decision }),
-        )
+        .post_json(&format!("/api/chat/{session_id}/approve"), &body)
         .await
         .map(|_| ())
 }

@@ -325,6 +325,20 @@ fn pin_body(candidate: &Candidate, level: &str) -> Value {
     })
 }
 
+/// Pin the session's static system persona before its turn so rules and
+/// editorial guidance are not duplicated in every user message of history.
+pub async fn pin_persona(client: &BigTinyClient, session_id: &str, persona: &str) {
+    if let Err(e) = client
+        .patch_json(
+            &format!("/api/chat/{session_id}/config"),
+            &json!({ "persona_override": persona }),
+        )
+        .await
+    {
+        tracing::debug!("could not pin session persona: {e}");
+    }
+}
+
 /// Pin the session's tool allow-list before its turn. Done on every turn,
 /// not only at creation, so sessions made before the list existed are
 /// brought under it too. Fails closed: a turn whose scope could not be set

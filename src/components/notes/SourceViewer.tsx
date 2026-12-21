@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorView } from '@codemirror/view';
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from '@/lib/nativeDialog';
 import { ipc } from '@/lib/ipc';
 import type { SourceNote, VisionResult } from '@/lib/types';
 import { toByteOffset } from '@/lib/offsets';

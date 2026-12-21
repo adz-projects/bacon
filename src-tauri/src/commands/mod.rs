@@ -1,7 +1,9 @@
+pub mod approvals;
 pub mod ask;
 pub mod comments;
 pub mod config;
 pub mod decision_model;
+pub mod diagnostics;
 pub mod export;
 pub mod filing;
 pub mod links;

@@ -8,6 +8,8 @@ use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
+use crate::crash_log::crumb;
+
 pub const MAIN: &str = "main";
 
 /// Windows that were opened while no other window existed — they auto-open the
@@ -103,12 +105,38 @@ fn build(app: &AppHandle, label: &str, at: Option<(f64, f64)>) -> Result<(), Str
 
     let res = builder
         .build()
-        .map(|window| crate::context_menu::install(&window))
+        .map(|window| {
+            crumb!("window {label} opened");
+            watch(&window);
+            crate::context_menu::install(&window)
+        })
         .map_err(|e| format!("could not open the Bacon window: {e}"));
     if res.is_err() && restore {
         let _ = take_restore(label);
     }
     res
+}
+
+/// Breadcrumbs for the window's life and OS drag-drop over it (both run
+/// native COM and window code in the process). Hovering is not logged: it
+/// fires on every mouse move.
+fn watch(window: &tauri::WebviewWindow) {
+    let label = window.label().to_string();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { .. } => crumb!("window {label} close requested"),
+        tauri::WindowEvent::Destroyed => crumb!("window {label} destroyed"),
+        tauri::WindowEvent::DragDrop(drop) => match drop {
+            tauri::DragDropEvent::Enter { paths, .. } => {
+                crumb!("window {label} OS drag entered ({} item(s))", paths.len())
+            }
+            tauri::DragDropEvent::Drop { paths, .. } => {
+                crumb!("window {label} OS drop ({} item(s))", paths.len())
+            }
+            tauri::DragDropEvent::Leave => crumb!("window {label} OS drag left"),
+            _ => {}
+        },
+        _ => {}
+    });
 }
 
 #[cfg(test)]

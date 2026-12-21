@@ -15,8 +15,11 @@ pub async fn stop_turn(app: AppHandle, kind: String, id: String) -> Result<(), S
         "partner" => crate::turns::partner_key(&id),
         _ => return Err("Nothing to stop there".to_string()),
     };
-    if let Some(session) = crate::turns::request_stop(&key) {
-        if let Ok(client) = crate::bigtiny::client::ensure_client(&app) {
+    let (session, run_id) = crate::turns::request_stop_target(&key);
+    if let Ok(client) = crate::bigtiny::client::ensure_client(&app) {
+        if let Some(run_id) = run_id {
+            crate::bigtiny::cartridges::cancel_run(&client, &run_id).await;
+        } else if let Some(session) = session {
             crate::bigtiny::chat::cancel(&client, &session).await;
         }
     }

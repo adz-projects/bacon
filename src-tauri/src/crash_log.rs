@@ -5,6 +5,10 @@
 //! `logs/crash.log` with its thread, place and a backtrace before the default
 //! hook runs.
 //!
+//! `bacon.log` also takes breadcrumbs (see [`BREADCRUMB`]), and
+//! `logs/running` marks a run in progress, so a run that crashed, hung or was
+//! killed is noticed at the next launch.
+//!
 //! Neither file ever holds note text or secrets: only what `tracing` already
 //! logs (user-safe by convention) and the panic message.
 
@@ -33,19 +37,45 @@ fn open_rolled(dir: &Path, name: &str) -> Option<File> {
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
+/// The tracing target of breadcrumbs: short lines saying what the app was
+/// doing (a window opened, a dialog shown, an IPC command started), written
+/// to `bacon.log` at INFO so the last lines before a native crash, which
+/// leaves no panic and no log line of its own, show where it was.
+pub const BREADCRUMB: &str = "breadcrumb";
+
+/// `crumb!("window {label} opened")`: one breadcrumb line. Never put note
+/// text, titles, paths or secrets in one: names and counts only.
+macro_rules! crumb {
+    ($($arg:tt)*) => {
+        tracing::info!(target: $crate::crash_log::BREADCRUMB, $($arg)*)
+    };
+}
+pub(crate) use crumb;
+
 /// Tracing to stdout (as before) and, when the logs folder can be made, its
-/// warnings and errors to `bacon.log`; then the panic hook.
+/// warnings, errors and breadcrumbs to `bacon.log`; then the panic hook.
+/// Lines carry the thread name and id, so they can be matched to the
+/// threads of a crash dump.
 pub fn init() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "bacon_lib=info,warn".into());
+        .unwrap_or_else(|_| "bacon_lib=info,warn".into())
+        .add_directive(
+            format!("{BREADCRUMB}=info")
+                .parse()
+                .expect("a valid directive"),
+        );
     let file = logs_dir().and_then(|dir| open_rolled(&dir, "bacon.log"));
     match file {
         Some(file) => {
-            let writer = std::io::stdout.and(Mutex::new(file).with_max_level(tracing::Level::WARN));
+            let to_file = Mutex::new(file).with_filter(|meta: &tracing::Metadata<'_>| {
+                *meta.level() <= tracing::Level::WARN || meta.target() == BREADCRUMB
+            });
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
-                .with_writer(writer)
+                .with_thread_names(true)
+                .with_thread_ids(true)
+                .with_writer(std::io::stdout.and(to_file))
                 .init();
         }
         None => tracing_subscriber::fmt().with_env_filter(filter).init(),
@@ -53,9 +83,99 @@ pub fn init() {
     install_panic_hook();
 }
 
+/// The IPC command run in progress: its name and how many more times it
+/// came straight after the first.
+static LAST_COMMAND: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
+
+/// A breadcrumb for every IPC command as it arrives. A command repeated back
+/// to back (spellcheck while typing) is written once, then counted, and the
+/// count is written when another command comes.
+pub fn command_started(name: &str) {
+    let mut last = LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner());
+    for line in next_command(&mut last, name) {
+        crumb!("{line}");
+    }
+}
+
+/// Flush any pending repeated-command count (so a crash or exit mid-burst
+/// does not drop the trailing `(+N more)` line).
+pub fn flush_command() {
+    let mut last = LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner());
+    if last.1 > 0 {
+        let name = std::mem::take(&mut last.0);
+        let count = last.1;
+        last.1 = 0;
+        crumb!("ipc {name} (+{count} more)");
+    }
+}
+
+/// The lines to write for `name` arriving after `last`. Pure, for tests.
+fn next_command(last: &mut (String, u32), name: &str) -> Vec<String> {
+    if last.0 == name {
+        last.1 += 1;
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    if last.1 > 0 {
+        lines.push(format!("ipc {} (+{} more)", last.0, last.1));
+    }
+    *last = (name.to_string(), 0);
+    lines.push(format!("ipc {name}"));
+    lines
+}
+
+/// `logs/running`: written at launch, removed at a clean exit. Found at the
+/// next launch, the previous run crashed, hung or was killed.
+const RUNNING_MARKER: &str = "running";
+
+/// What the marker says about the run that wrote it.
+fn marker_text(version: &str, pid: u32, started: &str) -> String {
+    format!("Bacon {version} · pid {pid} · started {started}\n")
+}
+
+/// Called once per launch, from setup (after the single-instance plugin has
+/// sent a second launch away, so only the running instance gets here).
+/// Logs whether the previous run ended cleanly and writes this run's marker.
+/// Returns true when it did not, so the caller can check the database.
+pub fn begin_session() -> bool {
+    let started = chrono::Local::now().to_rfc3339();
+    let pid = std::process::id();
+    crumb!(
+        "launch: Bacon {} · pid {pid} · {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH
+    );
+    let Some(dir) = logs_dir() else {
+        return false;
+    };
+    let path = dir.join(RUNNING_MARKER);
+    let unclean = match std::fs::read_to_string(&path) {
+        Ok(previous) => {
+            tracing::warn!(
+                "the previous run did not exit cleanly (crash, hang or kill): {}",
+                previous.trim()
+            );
+            true
+        }
+        Err(_) => false,
+    };
+    let _ = std::fs::write(&path, marker_text(env!("CARGO_PKG_VERSION"), pid, &started));
+    unclean
+}
+
+/// A clean exit: flush any trailing command count and remove the marker.
+pub fn end_session() {
+    flush_command();
+    crumb!("exit: clean");
+    if let Some(dir) = logs_dir() {
+        let _ = std::fs::remove_file(dir.join(RUNNING_MARKER));
+    }
+}
+
 fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        flush_command();
         let thread = std::thread::current();
         let report = panic_report(
             &chrono::Local::now().to_rfc3339(),
@@ -99,6 +219,27 @@ mod tests {
         assert!(r.contains("thread 'main'"), "{r}");
         assert!(r.contains("src/x.rs:1:1"), "{r}");
         assert!(r.contains("0: bacon::x"), "{r}");
+    }
+
+    #[test]
+    fn repeated_commands_are_written_once_then_counted() {
+        let mut last = (String::new(), 0);
+        assert_eq!(next_command(&mut last, "spellcheck"), ["ipc spellcheck"]);
+        assert!(next_command(&mut last, "spellcheck").is_empty());
+        assert!(next_command(&mut last, "spellcheck").is_empty());
+        assert_eq!(
+            next_command(&mut last, "get_note"),
+            ["ipc spellcheck (+2 more)", "ipc get_note"]
+        );
+        assert_eq!(next_command(&mut last, "spellcheck"), ["ipc spellcheck"]);
+    }
+
+    #[test]
+    fn the_marker_names_version_pid_and_start() {
+        assert_eq!(
+            marker_text("0.3.5", 42, "2026-12-18T09:00:00-05:00"),
+            "Bacon 0.3.5 · pid 42 · started 2026-12-18T09:00:00-05:00\n"
+        );
     }
 
     #[test]

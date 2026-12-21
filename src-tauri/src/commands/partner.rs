@@ -10,14 +10,15 @@
 //! comments and ask (`crate::library`, `crate::bigtiny::failover`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bigtiny::{chat, failover};
 use crate::db::{comments, notes, partners, versions};
 use crate::library::{self, Citation};
 use crate::note_context::Sent;
 use crate::progress::StatusPhase;
+use crate::state::AppState;
 
 use super::pool;
 
@@ -131,6 +132,8 @@ pub struct PartnerReply {
     pub stopped: bool,
     /// Some when a Revise marked its changes as suggestions for review.
     pub revision: Option<comments::PendingRevision>,
+    /// Compact summary of what context Bacon sent on this turn.
+    pub context_used: Option<crate::prompts::ContextUsed>,
 }
 
 impl PartnerReply {
@@ -265,17 +268,17 @@ fn default_message(turn: Turn) -> &'static str {
     }
 }
 
-/// Critique (`run` false): the partner reads the note and proposes the brief.
-/// Run critique (`run` true, once a brief is waiting): the memo comes back in
-/// the chat and its findings are marked in the note as comment threads, each
-/// sketch a suggestion. What was typed goes with the click: options such as
-/// `memo polish factcheck` before a brief, corrections to it before a run.
+/// Critique (BigTiny V3 `critique` cartridge): runs as a drop-in replacement
+/// in the partner conversation — no slash command and no two-step brief.
+/// If the user's words ask to verify sources, fact-check, or check claims /
+/// citations / dates / figures / quotes, the `factcheck` variant runs;
+/// otherwise the one-shot `default` variant runs.
 #[tauri::command]
 pub async fn critique_with_partner(
     app: AppHandle,
     note_id: String,
     message: Option<String>,
-    run: bool,
+    _run: bool,
 ) -> Result<(), String> {
     let pool = pool(&app)?;
     refuse_in_vault(&pool, &note_id).await?;
@@ -283,28 +286,240 @@ pub async fn critique_with_partner(
     if note.body_md.trim().is_empty() {
         return Err("The note is empty - write something to critique first".to_string());
     }
-    let turn = if run {
-        let waiting = partners::get(&pool, &note_id)
-            .await?
-            .is_some_and(|p| p.critique_brief);
-        if !waiting {
-            return Err("Ask for a critique first: the brief comes before the run".to_string());
-        }
-        Turn::CritiqueRun
-    } else {
-        Turn::CritiqueBrief
-    };
     crate::bigtiny::client::ensure_client(&app)?;
+    // Clear any stale waiting brief from the pre-cartridge two-step flow.
+    if partners::get(&pool, &note_id)
+        .await?
+        .is_some_and(|p| p.critique_brief)
+    {
+        let _ = partners::set_critique_brief(&pool, &note_id, false).await;
+    }
     let message = message
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| default_message(turn).to_string());
+        .unwrap_or_else(|| CRITIQUE_MESSAGE.to_string());
+    let initial_status = if crate::bigtiny::cartridges::wants_factcheck(&message) {
+        "Starting fact-checked critique…"
+    } else {
+        "Starting critique…"
+    };
     crate::turns::begin(&crate::turns::partner_key(&note_id), None);
-    emit_partner_status(&app, &note_id, "Reading note…", StatusPhase::Prep);
+    emit_partner_status(&app, &note_id, initial_status, StatusPhase::Prep);
     tauri::async_runtime::spawn(async move {
-        run_partner_turn(&app, &note_id, &message, turn, None).await;
+        let key = crate::turns::partner_key(&note_id);
+        let reply = match run_critique_cartridge(&app, &note_id, &message).await {
+            Ok(r) => r,
+            Err(e) => PartnerReply::failed(e),
+        };
+        crate::turns::finish(&key);
+        let _ = app.emit(
+            "partner://done",
+            json!({ "note_id": note_id, "reply": reply }),
+        );
     });
     Ok(())
+}
+
+/// Run the engine's built-in `critique` cartridge on the note, streaming live
+/// status and text from `cartridge_progress` (with a fallback poll in case the
+/// app event stream reconnects mid-run).
+async fn run_critique_cartridge(
+    app: &AppHandle,
+    note_id: &str,
+    message: &str,
+) -> Result<PartnerReply, String> {
+    use crate::bigtiny::cartridges;
+
+    let pool = pool(app)?;
+    refuse_in_vault(&pool, note_id).await?;
+    let note = notes::get(&pool, note_id).await?;
+    if note.body_md.trim().is_empty() {
+        return Err("The note is empty - write something to critique first".to_string());
+    }
+    let client = crate::bigtiny::client::ensure_client(app)?;
+    let partner = partners::ensure(&pool, note_id).await?;
+    let session_id = match partner.session_id.clone() {
+        Some(id) => id,
+        None => {
+            let id = chat::create_session(&client, "bacon-partner").await?;
+            partners::set_session(&pool, note_id, &id).await?;
+            id
+        }
+    };
+    let key = crate::turns::partner_key(note_id);
+    crate::turns::attach(&key, &session_id);
+
+    // Pin this chat's model (or the Writing partner default) so the cartridge
+    // stages inherit it from session metadata.
+    let chosen = failover::Chosen {
+        model: partner.chosen_model(),
+        effort: None,
+    };
+    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
+    let planned = failover::plan(&cfg, crate::config::ModelUse::Partner, Some(&chosen))?;
+    let candidate = &planned[0];
+    client
+        .patch_json(
+            &format!("/api/chat/{session_id}/config"),
+            &json!({
+                "provider": candidate.provider_id,
+                "model": candidate.model,
+            }),
+        )
+        .await?;
+
+    let doc = if note.title.trim().is_empty() {
+        note.body_md.clone()
+    } else {
+        format!("# {}\n\n{}", note.title.trim(), note.body_md)
+    };
+    let stored_message = if message.eq_ignore_ascii_case(CRITIQUE_MESSAGE)
+        || message.to_ascii_lowercase().starts_with("critique:")
+    {
+        message.to_string()
+    } else {
+        format!("Critique: {message}")
+    };
+    let variant = cartridges::wants_factcheck(message).then_some(cartridges::FACTCHECK_VARIANT);
+
+    let initial = cartridges::start(
+        &client,
+        &session_id,
+        cartridges::CRITIQUE_COMMAND,
+        message,
+        &[doc],
+        variant,
+        Some(&stored_message),
+    )
+    .await?;
+
+    let run_id = initial
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "The engine did not return a critique run id.".to_string())?
+        .to_string();
+    crate::turns::attach_run(&key, &session_id, &run_id);
+
+    // If Stop was pressed while starting, cancel immediately.
+    if crate::turns::stopped(&key) {
+        cartridges::cancel_run(&client, &run_id).await;
+        return Ok(PartnerReply::stopped(String::new()));
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    app.state::<AppState>()
+        .cartridge_watchers
+        .lock()
+        .unwrap()
+        .insert(run_id.clone(), tx);
+
+    struct WatcherGuard {
+        app: AppHandle,
+        run_id: String,
+    }
+    impl Drop for WatcherGuard {
+        fn drop(&mut self) {
+            self.app
+                .state::<AppState>()
+                .cartridge_watchers
+                .lock()
+                .unwrap()
+                .remove(&self.run_id);
+        }
+    }
+    let _guard = WatcherGuard {
+        app: app.clone(),
+        run_id: run_id.clone(),
+    };
+
+    let mut last_status = String::new();
+    let mut streamed = String::new();
+
+    // Emit initial status and re-fetch once right after registering the watcher
+    // so a fast transition cannot slip between `start()` and subscribe.
+    let mut current_view = Some(cartridges::get_run(&client, &run_id).await.unwrap_or(initial));
+
+    loop {
+        let view = match current_view.take() {
+            Some(v) => v,
+            None => match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
+                Ok(Some(v)) => v,
+                Ok(None) => return Ok(PartnerReply::failed("Critique stream closed.".to_string())),
+                Err(_) => match cartridges::get_run(&client, &run_id).await {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+            },
+        };
+
+        let status = view.get("status").and_then(Value::as_str).unwrap_or("running");
+        if status == "running" {
+            let (line, phase) = cartridges::status_line(&view);
+            if line != last_status {
+                last_status = line.clone();
+                emit_partner_status(app, note_id, line, phase);
+            }
+            if let Some(cur_text) = view
+                .get("current")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+            {
+                if cur_text.len() > streamed.len() && cur_text.starts_with(&streamed) {
+                    let delta = &cur_text[streamed.len()..];
+                    streamed.push_str(delta);
+                    let _ = app.emit(
+                        "partner://delta",
+                        json!({ "note_id": note_id, "text": delta }),
+                    );
+                } else if cur_text.is_empty() && !streamed.is_empty() {
+                    streamed.clear();
+                } else if !cur_text.is_empty() && cur_text != streamed {
+                    streamed = cur_text.to_string();
+                }
+            }
+            continue;
+        }
+
+        return match status {
+            "done" => {
+                let text = view
+                    .get("deliverable")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&streamed)
+                    .to_string();
+                let used_web = view
+                    .get("variant")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v == cartridges::FACTCHECK_VARIANT);
+                Ok(PartnerReply {
+                    text,
+                    context_used: Some(crate::prompts::ContextUsed {
+                        sources: 0,
+                        style_sheet: false,
+                        author_samples: 0,
+                        open_comments: 0,
+                        protected: 0,
+                        web_enabled: used_web,
+                        craft_only: false,
+                        note_mode: "full".to_string(),
+                    }),
+                    ..Default::default()
+                })
+            }
+            "cancelled" => Ok(PartnerReply::stopped(streamed)),
+            "interrupted" => Ok(PartnerReply::failed(
+                "The critique was interrupted before it finished. Try again.".to_string(),
+            )),
+            _ => {
+                let err = view
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The critique could not finish.")
+                    .to_string();
+                Ok(PartnerReply::failed(err))
+            }
+        };
+    }
 }
 
 /// Dismiss a waiting critique brief without running it.
@@ -565,9 +780,17 @@ async fn partner_turn(
         .unwrap_or_default();
     hits.retain(|h| h.note_id.as_deref() != Some(note.id.as_str()));
     hits.truncate(PARTNER_PASSAGES);
-    let (context, allowed) = library::format_context(&pool, &hits)
-        .await
-        .unwrap_or_default();
+    let craft_only = turn == Turn::Chat
+        && crate::prompts::is_craft_request(message)
+        && !hits.iter().any(|h| h.score >= 0.025);
+    let (context, allowed) = if craft_only {
+        hits.clear();
+        (String::new(), std::collections::HashSet::new())
+    } else {
+        library::format_context(&pool, &hits)
+            .await
+            .unwrap_or_default()
+    };
 
     // The style sheet every turn; the tagged notes too on a write (voice
     // matters most there) or when there is no style sheet. Each goes whole
@@ -603,6 +826,11 @@ async fn partner_turn(
     } else {
         open_threads_context(&pool, Some(&client), note_id).await
     };
+    let open_comment_count = if open_comments.is_empty() {
+        0
+    } else {
+        open_comments.matches("\n- Passage: ").count()
+    };
     if !open_comments.is_empty() {
         emit_partner_status(app, note_id, "Reading margin comments…", StatusPhase::Prep);
     }
@@ -626,15 +854,42 @@ async fn partner_turn(
     } else {
         Sent::Full
     };
+    let web_enabled = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap()
+        .web_tools_enabled;
+    let context_used = crate::prompts::ContextUsed {
+        sources: hits.len(),
+        style_sheet: calibration.sheet.is_some(),
+        author_samples: calibration
+            .samples
+            .as_ref()
+            .map_or(0, |s| s.matches("<sample ").count().max(1)),
+        open_comments: open_comment_count,
+        protected: protected.len(),
+        web_enabled,
+        craft_only,
+        note_mode: crate::prompts::ContextUsed::note_mode_of(&sent),
+    };
+    let persona = match turn {
+        Turn::Chat => partner_chat_persona(web_enabled, true, craft_only),
+        Turn::CritiqueBrief | Turn::CritiqueRun => CRITIQUE_FRAME.to_string(),
+        _ => partner_write_persona(web_enabled, craft_only),
+    };
+    failover::pin_persona(&client, &session_id, &persona).await;
+
     let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
     let prompt = crate::grants::annotate(
         match turn {
-            Turn::Chat => partner_prompt_with(
+            Turn::Chat => partner_chat_turn_prompt_with(
                 &note.title,
                 &note_for_prompt,
                 &sent,
                 selected_quote,
                 &context,
+                craft_only,
                 &author.section,
                 &protected,
                 &open_comments,
@@ -648,7 +903,7 @@ async fn partner_turn(
                 critique_author.as_deref(),
                 message,
             ),
-            _ => partner_write_prompt_with(
+            _ => partner_write_turn_prompt_with(
                 turn,
                 &note.title,
                 &note_for_prompt,
@@ -783,6 +1038,7 @@ async fn partner_turn(
         note: None,
         new_note: None,
         critique: None,
+        context_used: Some(context_used),
         ..Default::default()
     };
     if turn == Turn::CritiqueBrief && reply.error.is_none() {
@@ -1250,80 +1506,85 @@ fn split_title(body: &str) -> (String, String) {
     }
 }
 
-/// Partner-specific planning and drafting guidance layered on top of the
-/// shared Calibrated Reliance core (`crate::prompts::CALIBRATED_CORE`).
-fn partner_guide() -> String {
+/// Static system persona for Partner CHAT turns (sent via `persona_override`,
+/// never carrying `draft` block instructions that cause stray fences in chat).
+fn partner_chat_persona(include_web: bool, shortened_note: bool, craft_only: bool) -> String {
+    let sourcing = crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
+        fence_exclusion: "never inside a `draft` fence",
+        include_web,
+        shortened_note,
+        craft_only,
+    });
     format!(
         "You are the user's writing partner in their markdown notebook. You think with them about \
-         what they want to write, and when they ask, you write it on their behalf. Write the way a \
-         knowledgeable colleague writes to someone they respect: direct, natural prose, with no \
-         labeled sections, boilerplate, or disclaimers.\n\n\
+         what they want to write. Write the way a knowledgeable colleague writes to someone they \
+         respect: direct, natural prose, with no labeled sections, boilerplate, or disclaimers.\n\n\
          {calibrated}\n\n\
+         {partner_voice}\n\n\
          PLANNING\n\
          When the user is sketching what to write, draw out what only they know: purpose, \
          audience, what the reader should take away, the claim and its support. The plan lives in \
-         this conversation; when asked, summarize it. Do not write the piece until the user asks.\n\n\
-         WRITING ON THE USER'S BEHALF\n\
-         - The user has a Write button (Revise once the note has text). Pressing it is how the note \
-         gets written: Write asks for the whole note, which goes straight into the note; Revise asks \
-         for only the changes, which the user reviews in the note as suggestions to accept or \
-         reject. In ordinary chat, do not write the piece out; discuss and propose. \
-         If asked to see a passage, show just that passage.\n\
-         - A chat turn cannot change the note: nothing you say in chat reaches it. Never say or \
-         imply that you have written, added, inserted, revised, updated, edited or saved anything \
-         in the note (or as a new note) unless this turn is a Write, Revise or Save as new note. \
-         When the user asks for a change in chat, say what you would change and tell them to press \
-         Revise (Write for an empty note, or Save as new note) to have it made.\n\
-         - When asked to write, put the whole note in a single fenced code block labelled `draft`, \
-         and nothing else inside it - no [chunk:] markers, no labels, no commentary. When asked to \
-         revise, return only the changes, as the revise task describes. Outside the block, say \
-         briefly what you did, then separately list anything you noticed but did NOT change, and \
-         name what still needs the user's own input.\n\
+         this conversation; when asked, summarize it. Do not write the whole piece in chat.\n\n\
+         CHAT VS. NOTE CHANGES\n\
+         - This conversation cannot edit the note directly. Never say or imply that you have \
+         written, added, inserted, revised, updated, edited or saved anything in the note. \
+         When the user asks for a change, describe what you would change (or show just the short \
+         passage asked for) and mention they can use Revise (Write for an empty note, or Save as \
+         new note) — or click Revise with this.\n\
+         - Critique runs as a one-shot editorial critique from the Critique menu (with automatic \
+         web fact-checking when asked to verify sources or claims).\n\
          - Never invent facts, quotations, sources or citations. Ground claims in the library \
-         passages where they cover the point; where they do not, say what is missing.",
+         passages where they cover the point; where they do not, say what is missing.\n\n\
+         {sourcing}\n\n\
+         {external}",
         calibrated = crate::prompts::CALIBRATED_CORE,
+        partner_voice = crate::prompts::PARTNER_VOICE,
+        external = crate::prompts::EXTERNAL_FILES_RULE,
     )
 }
 
-/// The sourcing rules both partner prompts carry: library first, then the
-/// note, then labelled own knowledge - the same order as comment threads.
-fn partner_sourcing() -> String {
-    crate::prompts::sourcing_rules("never inside a `draft` fence")
-}
-
-#[cfg(test)]
-fn partner_prompt(title: &str, body: &str, passages: &str, message: &str) -> String {
-    partner_prompt_with(
-        title,
-        body,
-        &Sent::Full,
-        None,
-        passages,
-        "",
-        &[],
-        "",
-        message,
+/// Static system persona for Partner WRITE / REVISE / SAVE AS NEW NOTE turns
+/// (always receives the full note, so no diff/unchanged wording is included).
+fn partner_write_persona(include_web: bool, craft_only: bool) -> String {
+    let sourcing = crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
+        fence_exclusion: "never inside a `draft` or `newnote` fence",
+        include_web,
+        shortened_note: false,
+        craft_only,
+    });
+    format!(
+        "You are the user's writing partner in their markdown notebook, executing an explicit \
+         Write, Revise or Save as new note request. Write the way a knowledgeable colleague writes \
+         to someone they respect: direct, natural prose, with no boilerplate or disclaimers.\n\n\
+         {calibrated}\n\n\
+         WRITING ON THE USER'S BEHALF\n\
+         - Follow the task instructions exactly: Write returns the whole note in a `draft` block; \
+         Revise returns only the changes as SEARCH/REPLACE blocks in an `edits` block; Save as new \
+         note returns the new note in a `newnote` block.\n\
+         - Outside the block, say briefly what you did, then separately list anything you noticed \
+         but did NOT change, and name what still needs the user's own input.\n\
+         - Never invent facts, quotations, sources or citations.\n\n\
+         {sourcing}\n\n\
+         {external}",
+        calibrated = crate::prompts::CALIBRATED_CORE,
+        external = crate::prompts::EXTERNAL_FILES_RULE,
     )
 }
 
+/// Dynamic per-turn prompt for Partner CHAT (no repeated static guide).
 #[allow(clippy::too_many_arguments)]
-fn partner_prompt_with(
+fn partner_chat_turn_prompt_with(
     title: &str,
     body: &str,
     sent: &Sent,
     selection: Option<&str>,
     passages: &str,
+    craft_only: bool,
     author_section: &str,
     protected: &[partners::ProtectedSpan],
     open_comments: &str,
     message: &str,
 ) -> String {
-    let passages = if passages.trim().is_empty() {
-        "(nothing in the rest of the library matched this message)\n"
-    } else {
-        passages
-    };
-    let author_block = author_section;
     let protected_block = super::comments::format_protected_passages(protected);
     let selection_block = selection
         .map(str::trim)
@@ -1336,19 +1597,26 @@ fn partner_prompt_with(
             )
         })
         .unwrap_or_default();
+    let passages_block = if craft_only {
+        String::new()
+    } else {
+        let p = if passages.trim().is_empty() {
+            "(nothing in the rest of the library matched this message)\n"
+        } else {
+            passages
+        };
+        format!("<library_passages>\n{p}</library_passages>\n\n")
+    };
     format!(
-        "{guide}\n\n{sourcing}\n\n\
-         {author_block}\
+        "{author_section}\
          {protected_block}\
          {open_comments}\
-         <library_passages>\n{passages}</library_passages>\n\n\
+         {passages_block}\
          {note}\n\n\
          {selection_block}\
          {chat_only}\n\n\
          {message}",
         note = crate::note_context::note_block(title, body, sent),
-        guide = partner_guide(),
-        sourcing = partner_sourcing(),
         message = chat::wrap_user_message(message),
         chat_only = CHAT_ONLY,
     )
@@ -1360,19 +1628,9 @@ const CHAT_ONLY: &str = "THIS TURN IS CHAT: the note will not change, whatever y
 say you have written, revised, updated or saved the note; if a change is wanted, describe it \
 and point the user to Revise (or Write / Save as new note).";
 
-#[cfg(test)]
-fn partner_write_prompt(
-    turn: Turn,
-    title: &str,
-    body: &str,
-    passages: &str,
-    message: &str,
-) -> String {
-    partner_write_prompt_with(turn, title, body, None, passages, "", &[], "", message)
-}
-
+/// Dynamic per-turn prompt for Partner WRITE / REVISE / SAVE AS NEW NOTE.
 #[allow(clippy::too_many_arguments)]
-fn partner_write_prompt_with(
+fn partner_write_turn_prompt_with(
     turn: Turn,
     title: &str,
     body: &str,
@@ -1407,7 +1665,6 @@ fn partner_write_prompt_with(
          conversation and anything the user adds in their message below, in the user's voice \
          and terms."
     };
-    let author_block = author_section;
     let protected_block = super::comments::format_protected_passages(protected);
     let selection_block = selection
         .map(str::trim)
@@ -1420,23 +1677,116 @@ fn partner_write_prompt_with(
         })
         .unwrap_or_default();
     format!(
-        "{guide}\n\n\
-         YOUR TASK NOW\n\
+        "YOUR TASK NOW\n\
          {task} Outside the block, list briefly what you wrote or changed and why, naming any \
          change that altered the meaning. If a gap only the user can fill blocks the writing, say \
          what is missing instead of guessing.\n\n\
-         {sourcing}\n\n\
-         {author_block}\
+         {author_section}\
          {protected_block}\
          {open_comments}\
          <library_passages>\n{passages}</library_passages>\n\n\
          <note title=\"{title}\">\n{body}\n</note>\n\n\
          {selection_block}\
          {message}",
-        guide = partner_guide(),
-        sourcing = partner_sourcing(),
         message = chat::wrap_user_message(message),
     )
+}
+
+#[cfg(test)]
+fn partner_prompt(title: &str, body: &str, passages: &str, message: &str) -> String {
+    partner_prompt_with(
+        title,
+        body,
+        &Sent::Full,
+        None,
+        passages,
+        "",
+        &[],
+        "",
+        message,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn partner_prompt_with(
+    title: &str,
+    body: &str,
+    sent: &Sent,
+    selection: Option<&str>,
+    passages: &str,
+    author_section: &str,
+    protected: &[partners::ProtectedSpan],
+    open_comments: &str,
+    message: &str,
+) -> String {
+    format!(
+        "{}\n\n{}",
+        partner_chat_persona(true, true, false),
+        partner_chat_turn_prompt_with(
+            title,
+            body,
+            sent,
+            selection,
+            passages,
+            false,
+            author_section,
+            protected,
+            open_comments,
+            message,
+        )
+    )
+}
+
+#[cfg(test)]
+fn partner_write_prompt(
+    turn: Turn,
+    title: &str,
+    body: &str,
+    passages: &str,
+    message: &str,
+) -> String {
+    partner_write_prompt_with(turn, title, body, None, passages, "", &[], "", message)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn partner_write_prompt_with(
+    turn: Turn,
+    title: &str,
+    body: &str,
+    selection: Option<&str>,
+    passages: &str,
+    author_section: &str,
+    protected: &[partners::ProtectedSpan],
+    open_comments: &str,
+    message: &str,
+) -> String {
+    format!(
+        "{}\n\n{}",
+        partner_write_persona(true, false),
+        partner_write_turn_prompt_with(
+            turn,
+            title,
+            body,
+            selection,
+            passages,
+            author_section,
+            protected,
+            open_comments,
+            message,
+        )
+    )
+}
+
+/// The sourcing rules kept for critique tests.
+fn partner_sourcing() -> String {
+    crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
+        fence_exclusion: "never inside a `draft` fence",
+        include_web: true,
+        shortened_note: false,
+        craft_only: false,
+    })
 }
 
 /// A critique turn's frame. The critique was asked for, so the partner's
@@ -1774,10 +2124,14 @@ mod tests {
         // Scope: only what was asked, and no defending an unrequested change.
         assert!(prompt.contains("DO WHAT WAS ASKED, NOTHING MORE"));
         assert!(prompt.contains("Never call your own change correct"));
-        // Writing on the user's behalf, with clean fences.
-        assert!(prompt.contains("you write it on their behalf"));
-        assert!(prompt.contains("labelled `draft`"));
+        // Chat persona keeps clean separation from write instructions and points to Revise with this.
+        assert!(prompt.contains("This conversation cannot edit the note directly"));
+        assert!(prompt.contains("Revise with this"));
+        assert!(!prompt.contains("labelled `draft`"));
         assert!(prompt.contains("never inside a `draft` fence"));
+        let write_prompt = partner_write_prompt(Turn::Write, "T", "BODY", "P", "write it");
+        assert!(write_prompt.contains("labelled `draft`"));
+        assert!(write_prompt.contains("WRITING ON THE USER'S BEHALF"));
         // The web comes after the note and before own knowledge, labelled.
         assert!(prompt.find("THE WHOLE NOTE").unwrap() < prompt.find("THE WEB").unwrap());
         assert!(prompt.find("THE WEB").unwrap() < prompt.find("YOUR OWN KNOWLEDGE").unwrap());
@@ -1990,7 +2344,7 @@ mod tests {
         assert!(prompt.contains("<selection>\nBODY\n</selection>"));
         assert!(prompt.contains("OPEN COMMENTS"));
         assert!(prompt.contains(CHAT_ONLY));
-        assert!(prompt.contains("A chat turn cannot change the note"));
+        assert!(prompt.contains("This conversation cannot edit the note directly"));
     }
 
     #[test]

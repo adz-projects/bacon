@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from '@/lib/nativeDialog';
 import { ipc } from '@/lib/ipc';
 import type { MenuEntry } from '@/lib/contextMenu';
 import { useContextMenu } from '@/components/shared/ContextMenu';

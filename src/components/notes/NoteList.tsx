@@ -5,7 +5,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { save } from '@tauri-apps/plugin-dialog';
+import { save } from '@/lib/nativeDialog';
 import { ipc } from '@/lib/ipc';
 import { beginPointerDrag, moveItemsTo, type DragItem } from '@/lib/dnd';
 import type { MenuEntry } from '@/lib/contextMenu';

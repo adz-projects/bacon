@@ -96,6 +96,9 @@ pub fn spawn_index_sweep(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let failed = loop {
             SWEEP_REQUESTED.store(false, Ordering::SeqCst);
+            // Coalesce back-to-back saves into a single sweep.
+            tokio::time::sleep(SWEEP_DEBOUNCE).await;
+            SWEEP_REQUESTED.store(false, Ordering::SeqCst);
             crate::crash_log::crumb!("embedding sweep started");
             let result = run_sweep(&app).await;
             crate::crash_log::crumb!(
@@ -127,6 +130,7 @@ pub fn spawn_index_sweep(app: &AppHandle) {
 static SWEEP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The last failure has already been retried once.
 static RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SWEEP_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn emit_done(app: &AppHandle, result: Result<Option<Value>, String>) {
@@ -142,7 +146,7 @@ fn emit_done(app: &AppHandle, result: Result<Option<Value>, String>) {
                 );
             }
             Err(e) => {
-                tracing::debug!("index sweep: {e}");
+                tracing::warn!("index sweep: {e}");
                 let _ = app.emit(
                     "index://done",
                     json!({ "embedded": 0, "model": Value::Null, "available": false, "error": e }),

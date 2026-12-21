@@ -364,7 +364,7 @@ pub fn run() {
             // Old one-model provider cards become providers, before anything
             // reads the AI model choices or the engine is attached.
             tauri::async_runtime::block_on(ai_models::migrate::run(&handle));
-            db::spawn_data_version_watcher(&handle, pool.clone());
+            db::spawn_data_version_watcher(&handle, db_path);
             let maint_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 match db::versions::thin(&pool, chrono::Utc::now()).await {

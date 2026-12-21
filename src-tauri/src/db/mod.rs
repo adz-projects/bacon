@@ -116,22 +116,57 @@ pub fn spawn_quick_check(pool: SqlitePool) {
     });
 }
 
-/// Poll `PRAGMA data_version` and emit `db://changed` whenever it moves.
-/// Own writes move it too; the frontend only refetches what it is not
-/// actively editing.
-pub fn spawn_data_version_watcher(app: &AppHandle, pool: SqlitePool) {
+/// Open a single dedicated read-only connection for `PRAGMA data_version`.
+/// `PRAGMA data_version` is per-connection in SQLite and stays unchanged for a
+/// connection's own writes; polling it through a multi-connection `SqlitePool`
+/// bounces between connections with different values and fires `db://changed`
+/// every tick forever after the first write.
+async fn open_watcher_connection(path: &Path) -> Result<sqlx::SqliteConnection, sqlx::Error> {
+    use sqlx::ConnectOptions;
+    SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5))
+        .connect()
+        .await
+}
+
+/// Poll `PRAGMA data_version` on one dedicated read-only connection and emit
+/// `db://changed` whenever it moves. Own writes move it too; the frontend only
+/// refetches what it is not actively editing.
+pub fn spawn_data_version_watcher(app: &AppHandle, db_path: std::path::PathBuf) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut conn: Option<sqlx::SqliteConnection> = None;
         let mut last: Option<i64> = None;
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let Ok(version) = sqlx::query_scalar::<_, i64>("PRAGMA data_version")
-                .fetch_one(&pool)
+            if conn.is_none() {
+                match open_watcher_connection(&db_path).await {
+                    Ok(c) => {
+                        conn = Some(c);
+                        // Fresh connections start their own data_version counter.
+                        last = None;
+                    }
+                    Err(e) => {
+                        tracing::debug!("data_version watcher connect: {e}");
+                        continue;
+                    }
+                }
+            }
+            let version = match sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+                .fetch_one(conn.as_mut().expect("watcher connection open"))
                 .await
-            else {
-                continue;
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::debug!("data_version watcher poll: {e}");
+                    conn = None;
+                    last = None;
+                    continue;
+                }
             };
             if let Some(prev) = last {
                 if prev != version {
@@ -248,5 +283,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    #[tokio::test]
+    async fn dedicated_watcher_connection_does_not_ping_pong() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("bacon.db");
+        let pool = init(&db_path).await.unwrap();
+        let mut watcher = open_watcher_connection(&db_path).await.unwrap();
+
+        let v0: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut watcher)
+            .await
+            .unwrap();
+
+        // Write through the multi-connection pool.
+        notes::set_position(&pool, "n1", 42).await.unwrap();
+        let v1: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut watcher)
+            .await
+            .unwrap();
+        assert_ne!(v1, v0, "watcher must notice writes from the pool");
+
+        // Repeated polls with no new writes must stay completely flat.
+        for _ in 0..8 {
+            let v: i64 = sqlx::query_scalar("PRAGMA data_version")
+                .fetch_one(&mut watcher)
+                .await
+                .unwrap();
+            assert_eq!(v, v1, "watcher must not oscillate without new writes");
+        }
+
+        // A second write must advance data_version again.
+        notes::set_position(&pool, "n1", 84).await.unwrap();
+        let v2: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut watcher)
+            .await
+            .unwrap();
+        assert_ne!(v2, v1, "watcher must notice subsequent writes");
     }
 }

@@ -123,7 +123,7 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
       const visible = get().visibleNoteId === p.note_id;
       if (p.note) {
         if (openNow) {
-          useNotesStore.setState({ currentNote: p.note, dirty: false });
+          useNotesStore.getState().adoptNote(p.note);
         }
         if (p.protected_touched && p.protected_touched.length > 0) {
           const names = p.protected_touched.map((t) => `“${t}”`).join(', ');

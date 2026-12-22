@@ -242,6 +242,39 @@ pub async fn update(
     title: Option<&str>,
     body_md: Option<&str>,
 ) -> Result<Note, String> {
+    match write(pool, id, title, body_md, None).await? {
+        Saved::Written(note) | Saved::ChangedSince(note) => Ok(note),
+    }
+}
+
+/// What a checked save came to.
+pub enum Saved {
+    Written(Note),
+    /// The stored text was not what the edit grew from: nothing was written;
+    /// this is the note as it is.
+    ChangedSince(Note),
+}
+
+/// Save an edit that grew from `base` (title, body), only while the note still
+/// says that. The check and the write share one transaction, so a writer in
+/// another window or process can never be overwritten unseen.
+pub async fn update_from(
+    pool: &SqlitePool,
+    id: &str,
+    title: &str,
+    body_md: &str,
+    base: (&str, &str),
+) -> Result<Saved, String> {
+    write(pool, id, Some(title), Some(body_md), Some(base)).await
+}
+
+async fn write(
+    pool: &SqlitePool,
+    id: &str,
+    title: Option<&str>,
+    body_md: Option<&str>,
+    base: Option<(&str, &str)>,
+) -> Result<Saved, String> {
     // Read and write in one IMMEDIATE transaction: the bacon-mcp process
     // appends to notes too, and a read-modify-write split across two
     // transactions loses whichever write lands first.
@@ -256,6 +289,9 @@ pub async fn update(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "That note does not exist".to_string())?;
     let current = from_row(row)?;
+    if base.is_some_and(|(t, b)| t != current.title || b != current.body_md) {
+        return Ok(Saved::ChangedSince(current));
+    }
     let title = title.unwrap_or(&current.title);
     let body = body_md.unwrap_or(&current.body_md);
     let (stored_title, stored_body) = if current.encrypted {
@@ -272,7 +308,7 @@ pub async fn update(
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
-    get(pool, id).await
+    get(pool, id).await.map(Saved::Written)
 }
 
 /// A hand move is the user's placement: the model may never move it again
@@ -600,6 +636,26 @@ mod tests {
         assert_eq!(get_position(&pool, &note.id).await.unwrap(), Some(340));
         delete(&pool, &note.id).await.unwrap();
         assert_eq!(get_position(&pool, &note.id).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_save_never_overwrites_a_change_it_did_not_see() {
+        let pool = test_pool().await;
+        let note = create_note(&pool, None, "T").await.unwrap();
+        let saved = update_from(&pool, &note.id, "T", "one", ("T", ""))
+            .await
+            .unwrap();
+        assert!(matches!(saved, Saved::Written(n) if n.body_md == "one"));
+        // Another writer appends; an edit grown from "one" must not land.
+        update(&pool, &note.id, None, Some("one\n\ntool"))
+            .await
+            .unwrap();
+        let stale = update_from(&pool, &note.id, "T", "one two", ("T", "one"))
+            .await
+            .unwrap();
+        assert!(matches!(stale, Saved::ChangedSince(n) if n.body_md == "one\n\ntool"));
+        let now = get(&pool, &note.id).await.unwrap();
+        assert_eq!(now.body_md, "one\n\ntool");
     }
 
     #[tokio::test]

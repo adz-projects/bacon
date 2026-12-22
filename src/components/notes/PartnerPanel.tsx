@@ -421,7 +421,7 @@ export default function PartnerPanel({
       await onBeforeSend?.();
       if (accept) {
         const done = await ipc.acceptRevision(noteId, revision.id);
-        useNotesStore.setState({ currentNote: done.note, dirty: false });
+        useNotesStore.getState().adoptNote(done.note);
         const skipped =
           done.skipped > 0
             ? ` ${done.skipped} could not be placed: their passage is gone from the note.`
@@ -449,7 +449,7 @@ export default function PartnerPanel({
     try {
       await onBeforeSend?.();
       const restored = await ipc.restoreVersion(noteId, versionId);
-      useNotesStore.setState({ currentNote: restored, dirty: false });
+      useNotesStore.getState().adoptNote(restored);
       await onChanged();
       useToastStore.getState().show('Restored the previous text.', 'info');
     } catch (e) {
@@ -637,9 +637,10 @@ export default function PartnerPanel({
               disabled={degraded}
               onClick={() => {
                 const prev = i > 0 ? messages[i - 1] : null;
-                const replay = prev?.role === 'user' && !isCritiqueRequestText(prev.text)
-                  ? prev.text
-                  : undefined;
+                const replay =
+                  prev?.role === 'user' && !isCritiqueRequestText(prev.text)
+                    ? prev.text
+                    : undefined;
                 void write(false, replay);
               }}
               title={
@@ -864,9 +865,7 @@ export default function PartnerPanel({
               <input
                 type="checkbox"
                 checked={critiqueOptions.factCheck}
-                onChange={(e) =>
-                  setCritiqueOptions((o) => ({ ...o, factCheck: e.target.checked }))
-                }
+                onChange={(e) => setCritiqueOptions((o) => ({ ...o, factCheck: e.target.checked }))}
               />
               Verify sources and fact-check on the web
             </label>

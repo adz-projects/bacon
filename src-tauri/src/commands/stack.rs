@@ -25,14 +25,26 @@ pub async fn get_stack_status(app: AppHandle) -> Result<StackStatus, String> {
 
 #[tauri::command]
 pub async fn get_startup_phase(app: AppHandle) -> Result<StartupPhase, String> {
-    Ok(*app.state::<AppState>().startup_phase.lock().unwrap())
+    Ok(*app
+        .state::<AppState>()
+        .startup_phase
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()))
 }
 
 #[tauri::command]
 pub async fn get_engine_info(app: AppHandle) -> Result<EngineInfo, String> {
     let state = app.state::<AppState>();
-    let handle = state.bigtiny.lock().unwrap().clone();
-    let startup_error = state.startup_error.lock().unwrap().clone();
+    let handle = state
+        .bigtiny
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let startup_error = state
+        .startup_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Ok(EngineInfo {
         status: state.status(),
         port: handle.port,

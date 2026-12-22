@@ -517,7 +517,7 @@ export default function ThreadPanel({
       // The suggestion is applied to the saved body: save the typing first.
       await onBeforeSend?.();
       const note = await ipc.acceptSuggestion(suggestionId, customReplacement);
-      useNotesStore.setState({ currentNote: note, dirty: false });
+      useNotesStore.getState().adoptNote(note);
       setEditingSuggestion((prev) => {
         if (!(suggestionId in prev)) return prev;
         const next = { ...prev };
@@ -554,7 +554,7 @@ export default function ThreadPanel({
     try {
       await onBeforeSend?.();
       const note = await ipc.insertThreadSlot(thread.id, slotText);
-      useNotesStore.setState({ currentNote: note, dirty: false });
+      useNotesStore.getState().adoptNote(note);
       await onChanged();
       requestAnimationFrame(() => onSlotInserted?.(thread.anchor_start, slotText));
     } catch (e) {

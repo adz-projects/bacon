@@ -12,13 +12,16 @@ use crate::state::AppState;
 /// started with (only meaningful when Bacon spawned it).
 pub fn needs_restart(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let handle = state.bigtiny.lock().unwrap();
+    let handle = state.bigtiny.lock().unwrap_or_else(|e| e.into_inner());
     if !handle.spawned_by_us || handle.port.is_none() {
         return false;
     }
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let configured = SpawnSnapshot::from_config(&cfg);
-    let running = state.spawn_snapshot.lock().unwrap();
+    let running = state
+        .spawn_snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     running.as_ref() != Some(&configured)
 }
 
@@ -46,7 +49,7 @@ pub async fn restart_now(app: &AppHandle, force: bool) -> Result<Value, String> 
         .state::<AppState>()
         .bigtiny
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .instance_id
         .clone();
     wait_for_exit(app, old_instance.as_deref()).await;
@@ -65,7 +68,12 @@ pub async fn restart_now(app: &AppHandle, force: bool) -> Result<Value, String> 
 
 async fn wait_for_exit(app: &AppHandle, old_instance: Option<&str>) {
     let client = crate::util::engine_http_client();
-    let port = app.state::<AppState>().bigtiny.lock().unwrap().port;
+    let port = app
+        .state::<AppState>()
+        .bigtiny
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .port;
     let Some(port) = port else { return };
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;

@@ -253,7 +253,7 @@ pub async fn apply(pool: &SqlitePool, steps: &[Step]) -> AppliedBatch {
     } else {
         let id = crate::db::new_id("changes");
         UNDO.lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
             .insert(id.clone(), undo);
         Some(id)
@@ -354,7 +354,7 @@ async fn move_source(
 pub async fn undo(pool: &SqlitePool, batch_id: &str) -> Result<(), String> {
     let steps = UNDO
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .as_mut()
         .and_then(|m| m.remove(batch_id))
         .ok_or_else(|| "These changes can no longer be undone".to_string())?;

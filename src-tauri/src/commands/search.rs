@@ -46,7 +46,10 @@ pub async fn search(
                 embedding_model = Some(batch.model.clone());
                 {
                     let state = app.state::<AppState>();
-                    let mut current = state.embedding_model.lock().unwrap();
+                    let mut current = state
+                        .embedding_model
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     *current = Some(batch.model.clone());
                 }
                 let vector_hits = search::vector(
@@ -98,7 +101,11 @@ pub struct IndexStatus {
 #[tauri::command]
 pub async fn index_status(app: AppHandle) -> Result<IndexStatus, String> {
     let state = app.state::<AppState>();
-    let model = state.embedding_model.lock().unwrap().clone();
+    let model = state
+        .embedding_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Ok(IndexStatus {
         indexing: state.indexing.load(std::sync::atomic::Ordering::SeqCst),
         model,

@@ -192,8 +192,8 @@ fn split_oversized(block: &str) -> Vec<String> {
     pack(&lines, MAX_CHUNK)
 }
 
-/// Replace a note's chunks with fresh ones from its current body. Vectors
-/// cascade away with the old chunks; the indexer re-embeds afterwards.
+/// Bring a note's chunks up to its current body. Passages that did not change
+/// keep their rows and vectors; the indexer embeds the rest afterwards.
 pub async fn reindex_note(pool: &SqlitePool, note_id: &str) -> Result<usize, String> {
     // A vault note is never indexed (what is not indexed cannot be retrieved,
     // searched or sent to a model); anything left over is removed. Decided
@@ -333,12 +333,15 @@ async fn replace_chunks(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
+    let mut old: Vec<(i64, String, String)> = Vec::new();
     if let Some(id) = note_id {
-        sqlx::query("DELETE FROM chunks WHERE note_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
+        old = sqlx::query_as(
+            "SELECT ordinal, id, text FROM chunks WHERE note_id = ? ORDER BY ordinal",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
         // Re-checked inside the transaction (which already holds the write
         // lock): the note may have moved into the vault since the caller read
         // it, and a vault note must never be chunked.
@@ -348,11 +351,53 @@ async fn replace_chunks(
             .await
             .map_err(|e| e.to_string())?;
         if folder.is_none() || folder.as_deref() == Some(super::VAULT) {
+            sqlx::query("DELETE FROM chunks WHERE note_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
             return Ok(0);
         }
     }
+    // Most saves touch one passage: the others stay as they are. A passage
+    // that only moved (one was added above it) takes its vectors along.
+    let same = |ordinal: i64, text: &str| {
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|i| chunks.get(i))
+            .is_some_and(|new| new == text)
+    };
+    let kept: std::collections::HashSet<i64> = old
+        .iter()
+        .filter(|(ordinal, _, text)| same(*ordinal, text))
+        .map(|(ordinal, _, _)| *ordinal)
+        .collect();
+    type StoredVector = (String, i64, Vec<u8>);
+    let mut moved: std::collections::HashMap<String, Vec<StoredVector>> = Default::default();
+    for (ordinal, id, text) in &old {
+        if kept.contains(ordinal) {
+            continue;
+        }
+        if chunks.contains(text) {
+            let vectors: Vec<StoredVector> =
+                sqlx::query_as("SELECT model, dims, vector FROM chunk_vectors WHERE chunk_id = ?")
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            moved.insert(text.clone(), vectors);
+        }
+        sqlx::query("DELETE FROM chunks WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     for (ordinal, text) in chunks.iter().enumerate() {
+        if kept.contains(&(ordinal as i64)) {
+            continue;
+        }
         let id = match (note_id, source_id) {
             (Some(n), _) => format!("note:{n}:{ordinal}"),
             (_, Some(s)) => format!("source:{s}:{ordinal}"),
@@ -371,8 +416,21 @@ async fn replace_chunks(
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        for (model, dims, vector) in moved.get(text).into_iter().flatten() {
+            sqlx::query(
+                "INSERT INTO chunk_vectors (chunk_id, model, dims, vector) VALUES (?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(model)
+            .bind(dims)
+            .bind(vector)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
+    super::vectors::changed();
     Ok(chunks.len())
 }
 
@@ -590,5 +648,51 @@ mod tests {
             text.find("page three").unwrap(),
         );
         assert!(one < two && two < three, "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_the_vectors_of_the_passages_it_did_not_touch() {
+        use crate::db::vectors;
+        let pool = test_pool().await;
+        let note = notes::create_note(&pool, None, "n").await.unwrap();
+        let para = |word: &str| vec![word; 200].join(" ");
+        let body = [para("alpha"), para("bravo"), para("delta")].join("\n\n");
+        notes::update(&pool, &note.id, None, Some(&body))
+            .await
+            .unwrap();
+        assert_eq!(reindex_note(&pool, &note.id).await.unwrap(), 3);
+        let missing = vectors::chunks_missing_vectors(&pool, "m", 10)
+            .await
+            .unwrap();
+        let made: Vec<Vec<f32>> = (0..3).map(|i| vec![i as f32, 1.0]).collect();
+        vectors::store_batch(&pool, &missing, &made, "m", 2)
+            .await
+            .unwrap();
+
+        // One passage goes in above the last, and the first changes.
+        let body = [para("ALPHA"), para("bravo"), para("charlie"), para("delta")].join("\n\n");
+        notes::update(&pool, &note.id, None, Some(&body))
+            .await
+            .unwrap();
+        assert_eq!(reindex_note(&pool, &note.id).await.unwrap(), 4);
+        let missing: Vec<String> = vectors::chunks_missing_vectors(&pool, "m", 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(missing, [para("ALPHA"), para("charlie")]);
+        // The last passage moved from 2 to 3 and took its own vector along.
+        let stored = vectors::vectors_for_model(&pool, "m").await.unwrap();
+        let last = stored
+            .iter()
+            .find(|(id, _)| id.ends_with(":3"))
+            .expect("the moved passage");
+        assert_eq!(last.1, [2.0, 1.0]);
+        // The keyword index follows the rows.
+        let hits = crate::db::search::keyword(&pool, "charlie", None, 5)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }

@@ -21,6 +21,7 @@ import {
   type BlockStyle,
   type InlineMark,
 } from '@/lib/markdown';
+import { changedSpan } from '@/lib/mergeText';
 import { fromByteOffset, toByteOffset } from '@/lib/offsets';
 import { findHumanSlotRange } from '@/lib/critiqueSlots';
 import { Footnotes } from '@/lib/footnotes';
@@ -72,6 +73,9 @@ import { onSpellcheckChanged } from '@/lib/ipc';
 import { isAndroid } from '@/lib/platform';
 
 export interface EditorController {
+  /** Show `text`, changing only the part that differs, so the caret, the
+      scroll position and the comment highlights around it stay put. */
+  replaceBody: (text: string) => void;
   applyStyle: (style: BlockStyle) => void;
   /** Insert a table; `rows` counts the header row. */
   insertTable: (rows: number, cols: number) => void;
@@ -283,6 +287,18 @@ export default function Editor({
     });
   };
 
+  // Text from outside the editor (an accepted suggestion, a restore, another
+  // window): only the stretch that differs is replaced.
+  const replaceBody = (text: string) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const span = changedSpan(view.state.doc.toString(), text);
+    if (!span) return;
+    // `filter: false`: the typing rules must not rewrite it.
+    view.dispatch({ changes: span, annotations: externalReplace.of(true), filter: false });
+    pushComments(view);
+  };
+
   useEffect(() => {
     if (!host.current) return;
 
@@ -436,6 +452,7 @@ export default function Editor({
     });
 
     controllerRef.current = {
+      replaceBody: (text: string) => replaceBody(text),
       find: () => {
         view.focus();
         openSearchPanel(view);
@@ -595,14 +612,8 @@ export default function Editor({
   }, [noteId]);
 
   useEffect(() => {
-    const view = viewRef.current;
-    if (view && view.state.doc.toString() !== body) {
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: body },
-        annotations: externalReplace.of(true),
-      });
-      pushComments(view);
-    }
+    replaceBody(body);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [body]);
 
   // A binding was changed in Settings: swap the keymap in place.

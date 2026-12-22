@@ -10,72 +10,23 @@ use crate::progress::StatusPhase;
 pub const CRITIQUE_COMMAND: &str = "critique";
 pub const FACTCHECK_VARIANT: &str = "factcheck";
 
-/// Whether the user's words ask for source verification, fact-checking, or
-/// checking specific claims/citations/figures/dates/quotes on the web.
+/// Whether the user's words ask for facts, sources, citations, figures, dates
+/// or quotes to be checked on the web.
 ///
 /// The engine also checks exact phrases and (when enabled) the decision model;
-/// this broader client-side check catches natural phrasings like
-/// "verify sources", "verification of sources", "check my citations", or
-/// "double-check the numbers" even without a decision model.
+/// this catches natural phrasings ("verification of sources", "double-check
+/// the numbers") without one. A checked critique searches the web and takes
+/// longer, so the checking word and the thing to check must belong together:
+/// "check the flow, and say whether my claims land" asks for neither.
 pub fn wants_factcheck(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let trimmed = lower.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    const DIRECT: &[&str] = &[
-        "fact-check",
-        "fact check",
-        "factcheck",
-        "fact-checking",
-        "fact checking",
-        "source-check",
-        "source check",
-        "cite-check",
-        "cite check",
-        "citation check",
-        "verify sources",
-        "verify source",
-        "verify the sources",
-        "verification of sources",
-        "source verification",
-        "verify facts",
-        "verify the facts",
-        "verification of facts",
-        "verify citations",
-        "verify the citations",
-        "verify references",
-        "verify the references",
-        "verify quotes",
-        "verify the quotes",
-        "verify figures",
-        "verify the figures",
-        "verify numbers",
-        "verify the numbers",
-        "verify dates",
-        "verify the dates",
-        "verify claims",
-        "verify the claims",
-        "verify statistics",
-        "verify stats",
-    ];
-    if DIRECT.iter().any(|p| trimmed.contains(p)) {
-        return true;
-    }
-
-    let words: Vec<&str> = trimmed
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '\'')
-        .filter(|w| !w.is_empty())
-        .collect();
-
-    const VERIFY_WORDS: &[&str] = &[
+    const VERIFY: &[&str] = &[
         "verify",
         "verifying",
         "verification",
         "verified",
         "check",
         "checking",
+        "checked",
         "double-check",
         "validate",
         "confirm",
@@ -83,7 +34,9 @@ pub fn wants_factcheck(text: &str) -> bool {
         "audit",
         "lookup",
     ];
-    const TARGET_WORDS: &[&str] = &[
+    // Plurals mostly: "the link between sections", "the number of examples"
+    // and "a claim" are ordinary words about writing.
+    const TARGETS: &[&str] = &[
         "fact",
         "facts",
         "source",
@@ -92,40 +45,60 @@ pub fn wants_factcheck(text: &str) -> bool {
         "citations",
         "reference",
         "references",
-        "quote",
         "quotes",
         "quotation",
         "quotations",
-        "figure",
         "figures",
-        "number",
         "numbers",
-        "stat",
         "stats",
         "statistic",
         "statistics",
-        "date",
         "dates",
-        "claim",
         "claims",
-        "link",
         "links",
-        "url",
         "urls",
         "bibliography",
-        "footnote",
         "footnotes",
     ];
+    const NEGATIONS: &[&str] = &[
+        "don't", "dont", "not", "no", "without", "skip", "never", "needn't",
+    ];
+    /// How far after the checking word the thing to check may come.
+    const REACH: usize = 4;
 
-    let has_look_up = trimmed.contains("look up");
-    let has_verify = has_look_up || words.iter().any(|w| VERIFY_WORDS.contains(w));
-    let has_target = words.iter().any(|w| TARGET_WORDS.contains(w));
-
-    if has_verify && has_target {
-        return true;
-    }
-
-    false
+    let lower = text.to_lowercase().replace('\u{2019}', "'");
+    // Sentences and clauses are read apart.
+    lower
+        .split(['.', ',', ';', ':', '!', '?', '\n', '(', ')', '—'])
+        .any(|clause| {
+            let words: Vec<&str> = clause
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+                .filter(|w| !w.is_empty())
+                .collect();
+            let negated = |at: usize| {
+                words[at.saturating_sub(3)..at]
+                    .iter()
+                    .any(|w| NEGATIONS.contains(w))
+            };
+            (0..words.len()).any(|i| {
+                let word = words[i];
+                let next = words.get(i + 1).copied().unwrap_or_default();
+                let named = matches!(
+                    word,
+                    "factcheck" | "fact-check" | "fact-checked" | "fact-checking"
+                ) || matches!(word, "source-check" | "cite-check")
+                    || (matches!(word, "fact" | "source" | "cite" | "citation")
+                        && matches!(next, "check" | "checks" | "checked" | "checking"))
+                    || (word == "source" && next == "verification");
+                let looked_up = word == "up" && i > 0 && words[i - 1] == "look";
+                let checked = (looked_up || VERIFY.contains(&word))
+                    && words[i + 1..]
+                        .iter()
+                        .take(REACH)
+                        .any(|w| TARGETS.contains(w));
+                (named || checked) && !negated(i)
+            })
+        })
 }
 
 /// Start a cartridge run tied to `session_id`.
@@ -213,7 +186,10 @@ pub async fn cancel_run(client: &BigTinyClient, run_id: &str) {
 
 /// Translate a cartridge run view into a friendly 1-line status update.
 pub fn status_line(run: &Value) -> (String, StatusPhase) {
-    let variant = run.get("variant").and_then(Value::as_str).unwrap_or("default");
+    let variant = run
+        .get("variant")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
     let is_factcheck = variant == FACTCHECK_VARIANT;
     let current = run.get("current");
 
@@ -279,6 +255,8 @@ mod tests {
             "Look up the claims in section 2.",
             "factcheck",
             "Run a source check as well.",
+            "Fact-check and verify sources.",
+            "Critique the pacing. Check all of the dates.",
         ] {
             assert!(wants_factcheck(msg), "expected factcheck for {msg:?}");
         }
@@ -295,6 +273,10 @@ mod tests {
             "Does the opening grab the reader?",
             "How is my tone for a general audience?",
             "Review the conclusion.",
+            "Check the tone, and tell me whether my claims land.",
+            "Check the link between the two sections.",
+            "Don't fact-check it, just look at the structure.",
+            "No need to verify sources.",
         ] {
             assert!(!wants_factcheck(msg), "expected oneshot for {msg:?}");
         }
@@ -315,7 +297,10 @@ mod tests {
         });
         assert_eq!(
             status_line(&fc),
-            ("Checking sources on the web (2/5)…".to_string(), StatusPhase::Tool)
+            (
+                "Checking sources on the web (2/5)…".to_string(),
+                StatusPhase::Tool
+            )
         );
     }
 }

@@ -79,12 +79,65 @@ pub async fn update_note(
     body_md: Option<String>,
 ) -> Result<notes::Note, String> {
     let pool = pool(&app)?;
-    let note = notes::update(&pool, &id, title.as_deref(), body_md.as_deref()).await?;
+    let note = {
+        let _lock = crate::db::note_lock(&id).await;
+        notes::update(&pool, &id, title.as_deref(), body_md.as_deref()).await?
+    };
     notes::set_last_note_id(&pool, Some(&id)).await?;
     if body_md.is_some() {
         reindex_in_background(&app, &id);
     }
     Ok(note)
+}
+
+/// What saving the open note came to.
+#[derive(serde::Serialize)]
+pub struct SaveOutcome {
+    pub note: notes::Note,
+    /// The note had changed since the edit began: nothing was written, and
+    /// `note` is what it says now, for the editor to put together.
+    pub changed: bool,
+}
+
+/// Save what the editor shows, unless the note changed under it (another
+/// window, bacon-mcp): `base_*` is the stored text the edit grew from.
+#[tauri::command]
+pub async fn save_note(
+    app: AppHandle,
+    id: String,
+    title: String,
+    body_md: String,
+    base_title: String,
+    base_body: String,
+) -> Result<SaveOutcome, String> {
+    let pool = pool(&app)?;
+    let saved = {
+        let _lock = crate::db::note_lock(&id).await;
+        notes::update_from(&pool, &id, &title, &body_md, (&base_title, &base_body)).await?
+    };
+    match saved {
+        notes::Saved::Written(note) => {
+            notes::set_last_note_id(&pool, Some(&id)).await?;
+            if body_md != base_body {
+                reindex_in_background(&app, &id);
+            }
+            Ok(SaveOutcome {
+                note,
+                changed: false,
+            })
+        }
+        notes::Saved::ChangedSince(note) => Ok(SaveOutcome {
+            note,
+            changed: true,
+        }),
+    }
+}
+
+/// The window's page is handling its close request (`windows::watch`).
+#[tauri::command]
+pub fn ack_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::windows::ack_close(window.label());
+    Ok(())
 }
 
 /// Chunking + embedding happen off the save path: the user's typing is never

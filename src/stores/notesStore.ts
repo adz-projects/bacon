@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { ipc, onDbChanged } from '@/lib/ipc';
+import { mergeText, mergeTitle } from '@/lib/mergeText';
+import { useToastStore } from '@/stores/toastStore';
 import type {
   FilteredNote,
   FilteredSource,
@@ -21,6 +23,8 @@ export const GENERAL = 'general';
 export const VAULT = 'vault';
 
 let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+/** When the change now waiting to be shown arrived. */
+let syncSince: number | null = null;
 
 export type SidebarMode = 'genre' | 'subject' | 'folders';
 
@@ -75,8 +79,69 @@ export const EMPTY_FILTER: ItemFilter = {
     back to `idle` after a moment (the title bar owns that timer). */
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
+/** The note's text: what the editor holds, or what is stored. */
+export interface NoteText {
+  title: string;
+  body_md: string;
+}
+
+/** The open editor, for putting text into it without losing typing that has
+    not been saved yet. */
+export interface EditorBridge {
+  noteId: string;
+  read: () => NoteText;
+  apply: (text: NoteText) => void;
+}
+
 let editorFlush: (() => Promise<void>) | null = null;
+let editorBridge: EditorBridge | null = null;
 let saveGeneration = 0;
+/** One save at a time: an older text can never land after a newer one. */
+let saveQueue: Promise<unknown> = Promise.resolve();
+/** When the user last typed, so a background refresh waits for a pause. */
+let lastTyped = 0;
+
+/** A pause in typing before the lists are refreshed for a change, and the
+    longest they wait for one. */
+const TYPING_QUIET_MS = 2000;
+const REFRESH_MAX_WAIT_MS = 15000;
+
+export function setEditorBridge(bridge: EditorBridge | null) {
+  editorBridge = bridge;
+}
+
+export function noteTyping() {
+  lastTyped = Date.now();
+}
+
+/** Put `incoming` (the note as stored) into the open editor, keeping whatever
+    was typed since `base`. The two changed the same passage: the user's stays
+    in the note and the other is kept in History. */
+function intoEditor(incoming: Note, base: NoteText): boolean {
+  if (!editorBridge || editorBridge.noteId !== incoming.id) return true;
+  const local = editorBridge.read();
+  const body = mergeText(base.body_md, local.body_md, incoming.body_md);
+  const title = mergeTitle(base.title, local.title, incoming.title);
+  if (body.conflict) keepOther(incoming.id);
+  if (title !== local.title || body.text !== local.body_md) {
+    editorBridge.apply({ title, body_md: body.text });
+  }
+  return title === incoming.title && body.text === incoming.body_md;
+}
+
+/** The stored text is about to be replaced by the user's: a version first. */
+function keepOther(noteId: string): Promise<void> {
+  useToastStore
+    .getState()
+    .show(
+      'This note was also changed somewhere else. Your text is kept; the other version is in History.',
+      'warn'
+    );
+  return ipc.snapshotNote(noteId).then(
+    () => undefined,
+    () => undefined
+  );
+}
 
 export function setEditorFlush(flush: (() => Promise<void>) | null) {
   editorFlush = flush;
@@ -128,8 +193,15 @@ interface NotesState {
   openNoteAtPassage: (id: string, text: string) => Promise<void>;
   consumeReveal: () => { noteId: string; text: string } | null;
   consumeInsert: () => { noteId: string; text: string } | null;
-  closeNote: () => Promise<void>;
+  /** Save and close the open note. When it cannot be saved it stays open and
+      this rejects; `force` closes it anyway. */
+  closeNote: (force?: boolean) => Promise<void>;
+  /** Save what is on screen now. Rejects when it could not be saved. */
   flushEditor: () => Promise<void>;
+  /** Show `note` (the open note, as it is now stored) in the editor, keeping
+      anything typed that is not in it yet. `sameText` when only its folder
+      or marks changed, so typing still owed a version keeps being owed one. */
+  adoptNote: (note: Note, sameText?: boolean) => void;
   openSource: (id: string) => Promise<void>;
   closeSource: () => void;
   deleteSource: (id: string) => Promise<void>;
@@ -257,23 +329,38 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   syncFromDb: () => {
-    if (syncDebounceTimer !== null) {
-      clearTimeout(syncDebounceTimer);
-    }
-    syncDebounceTimer = setTimeout(() => {
+    if (syncDebounceTimer !== null) clearTimeout(syncDebounceTimer);
+    if (syncSince === null) syncSince = Date.now();
+    const run = () => {
+      // The user's own saves arrive here too: while they are typing, the lists
+      // wait for a pause (saves check for outside changes by themselves).
+      const quiet = Date.now() - lastTyped;
+      const waited = Date.now() - (syncSince ?? 0);
+      if (quiet < TYPING_QUIET_MS && waited < REFRESH_MAX_WAIT_MS) {
+        syncDebounceTimer = setTimeout(run, TYPING_QUIET_MS - quiet);
+        return;
+      }
       syncDebounceTimer = null;
+      syncSince = null;
       const s = get();
-      void s.refreshLists();
+      void s.refreshLists().catch(() => {});
       void s.refreshCurrentTags().catch(() => {});
       void s.refreshCurrentTaxonomy().catch(() => {});
-      if (s.currentNote && !s.dirty) {
-        void ipc.getNote(s.currentNote.id).then((note) => {
-          if (get().currentNote?.id === note.id && !get().dirty) {
-            set({ currentNote: note });
-          }
-        });
-      }
-    }, 150);
+      const open = s.currentNote;
+      if (!open) return;
+      // Behind any save in flight, so what comes back is the text after it.
+      saveQueue = saveQueue
+        .then(async () => {
+          const note = await ipc.getNote(open.id);
+          const cur = get().currentNote;
+          if (cur?.id !== note.id) return;
+          const same = cur.title === note.title && cur.body_md === note.body_md;
+          const settled = same || intoEditor(note, cur);
+          set((st) => ({ currentNote: note, dirty: st.dirty || !settled }));
+        })
+        .catch(() => {});
+    };
+    syncDebounceTimer = setTimeout(run, 150);
   },
 
   refreshLists: async () => {
@@ -410,11 +497,37 @@ export const useNotesStore = create<NotesState>((set, get) => ({
   },
 
   flushEditor: async () => {
-    if (editorFlush) await editorFlush().catch(() => {});
+    if (!editorFlush) return;
+    try {
+      await editorFlush();
+    } catch {
+      // A database busy for a moment is the usual cause: once more.
+      await new Promise((r) => setTimeout(r, 300));
+      if (editorFlush) await editorFlush();
+    }
   },
 
-  closeNote: async () => {
-    await get().flushEditor();
+  adoptNote: (note, sameText = false) => {
+    const cur = get().currentNote;
+    if (cur?.id !== note.id) return;
+    const settled = intoEditor(note, cur);
+    set((s) => ({ currentNote: note, dirty: !settled || (sameText && s.dirty) }));
+  },
+
+  closeNote: async (force = false) => {
+    if (!force) {
+      try {
+        await get().flushEditor();
+      } catch (e) {
+        useToastStore
+          .getState()
+          .show(`This note could not be saved, so it stays open: ${String(e)}`, 'warn', {
+            label: 'Close without saving',
+            run: () => void get().closeNote(true),
+          });
+        throw e;
+      }
+    }
     const { currentNote, dirty } = get();
     if (currentNote && dirty) {
       await ipc.snapshotNote(currentNote.id).catch(() => {});
@@ -494,9 +607,39 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     if (!note) return;
     const generation = ++saveGeneration;
     set({ saveState: 'saving' });
-    let updated: Note;
+    const sender = editorBridge;
+    const write = async (): Promise<Note> => {
+      // The stored text this edit grew from: as the save before this one left it.
+      const open = get().currentNote;
+      let base: Note = open?.id === note.id ? open : note;
+      let text: NoteText = { title, body_md: bodyMd };
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const done = await ipc.saveNote(note.id, text.title, text.body_md, base);
+        if (!done.changed) {
+          if (get().currentNote?.id === note.id) {
+            // What is on screen grew from the text sent — unless the editor
+            // was opened anew meanwhile, from the text stored until now.
+            const from = editorBridge === sender ? { title, body_md: bodyMd } : get().currentNote!;
+            intoEditor(done.note, from);
+            set({ currentNote: done.note, dirty: true });
+          }
+          return done.note;
+        }
+        // Someone else wrote to the note meanwhile: put the two together.
+        const body = mergeText(base.body_md, text.body_md, done.note.body_md);
+        if (body.conflict) await keepOther(note.id);
+        text = {
+          title: mergeTitle(base.title, text.title, done.note.title),
+          body_md: body.text,
+        };
+        base = done.note;
+      }
+      throw new Error('the note keeps changing somewhere else');
+    };
+    const turn = saveQueue.then(write);
+    saveQueue = turn.catch(() => {});
     try {
-      updated = await ipc.updateNote(note.id, title, bodyMd);
+      await turn;
     } catch (e) {
       if (generation === saveGeneration && get().currentNote?.id === note.id) {
         set({ saveState: 'error', saveError: String(e) });
@@ -504,7 +647,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       throw e;
     }
     if (generation !== saveGeneration || get().currentNote?.id !== note.id) return;
-    set({ currentNote: updated, dirty: true, saveState: 'saved', saveError: null });
+    set({ saveState: 'saved', saveError: null });
   },
 
   snapshotIfDirty: async () => {
@@ -580,8 +723,8 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     if (get().currentNote?.id === id) await get().flushEditor();
     const moved = await ipc.moveNote(id, folderId);
     if (get().currentNote?.id === id) {
+      get().adoptNote(moved, true);
       set({
-        currentNote: moved,
         currentTaxonomy: folderId === VAULT ? null : get().currentTaxonomy,
       });
     }
@@ -659,7 +802,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   setNoteStyleSample: async (id, isSample) => {
     const updated = await ipc.setNoteStyleSample(id, isSample);
-    if (get().currentNote?.id === id) set({ currentNote: updated });
+    get().adoptNote(updated, true);
   },
 
   createSubject: async (name, description = null) => {

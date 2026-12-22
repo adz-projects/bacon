@@ -77,7 +77,8 @@ pub struct AppState {
     /// Pauses currently waiting for a human decision in the HITL approval card.
     pub awaiting_approvals: Mutex<HashMap<String, crate::approvals::ApprovalPrompt>>,
     /// Live `cartridge_progress` forwarders keyed by engine cartridge `run_id`.
-    pub cartridge_watchers: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<serde_json::Value>>>,
+    pub cartridge_watchers:
+        Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<serde_json::Value>>>,
     /// The embedding model the engine last reported (None = unavailable).
     pub embedding_model: Mutex<Option<String>>,
     pub indexing: AtomicBool,
@@ -116,10 +117,10 @@ impl AppState {
     }
 
     pub fn set_status(&self, status: StackStatus) {
-        *self.stack_status.lock().unwrap() = status;
+        *self.stack_status.lock().unwrap_or_else(|e| e.into_inner()) = status;
     }
 
     pub fn status(&self) -> StackStatus {
-        *self.stack_status.lock().unwrap()
+        *self.stack_status.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

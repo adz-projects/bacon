@@ -54,7 +54,7 @@ const SELECTION_CHARS: usize = 4_000;
 pub async fn ask_context(app: AppHandle) -> Result<AskContext, String> {
     let state = app.state::<AppState>();
     let (provider_name, model_name, comments_model) = {
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let named = |use_: crate::config::ModelUse| {
             cfg.ai_defaults
                 .get(use_)
@@ -78,7 +78,11 @@ pub async fn ask_context(app: AppHandle) -> Result<AskContext, String> {
     };
     let engine_up = crate::bigtiny::client::ensure_client(&app).is_ok()
         && state.status() == crate::state::StackStatus::Ok;
-    let embedding_available = state.embedding_model.lock().unwrap().is_some();
+    let embedding_available = state
+        .embedding_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
     let starters = match pool(&app) {
         Ok(pool) => starters(&pool).await,
         Err(_) => Vec::new(),
@@ -314,6 +318,8 @@ pub async fn ask_send(
                         can_act: prepared.can_act,
                         thinking_label: "Thinking…".to_string(),
                         map: Some((prepared.map, prepared.map_sent)),
+                        passages: prepared.passages,
+                        persona: Some(ask_persona(prepared.can_act)),
                         read_more: Some(ReadMore {
                             question,
                             scope: prepared.scope,
@@ -340,6 +346,7 @@ struct PreparedAsk {
     can_act: bool,
     map: String,
     map_sent: Sent,
+    passages: crate::note_context::Passages,
     scope: Option<Vec<String>>,
 }
 
@@ -368,7 +375,7 @@ async fn prepare_ask_turn(
         }
         None => previous,
     };
-    let hits = library::retrieve_context(
+    let mut hits = library::retrieve_context(
         app,
         pool,
         question,
@@ -377,6 +384,7 @@ async fn prepare_ask_turn(
         &focus_ids,
     )
     .await?;
+    let passages = crate::note_context::Passages::plan(session_id, &mut hits);
     let (context, allowed) = library::format_context(pool, &hits).await?;
     emit_ask_status(
         app,
@@ -404,7 +412,7 @@ async fn prepare_ask_turn(
     // folder chat stays read-only.
     let can_act = conv.scope_folder_id.is_none();
     let prompt = crate::grants::annotate(
-        ask_prompt(&map, &map_sent, &context, question, can_act, focus),
+        ask_prompt(&map, &map_sent, &context, question, focus),
         &named,
     );
     Ok(PreparedAsk {
@@ -413,6 +421,7 @@ async fn prepare_ask_turn(
         can_act,
         map,
         map_sent,
+        passages,
         scope,
     })
 }
@@ -503,6 +512,8 @@ pub async fn compile_send(
             can_act: false,
             thinking_label: "Synthesizing new note…".to_string(),
             map: None,
+            passages: Default::default(),
+            persona: None,
             read_more: None,
         },
     );
@@ -575,7 +586,7 @@ pub(crate) async fn previous_user_question(
 ) -> Option<String> {
     let session_id = session_id?;
     let client = crate::bigtiny::client::ensure_client(app).ok()?;
-    let history = chat::history(&client, session_id).await.ok()?;
+    let history = chat::recent_history(&client, session_id).await.ok()?;
     history
         .into_iter()
         .rev()
@@ -584,23 +595,41 @@ pub(crate) async fn previous_user_question(
         .filter(|t| t.chars().count() <= FOLLOW_UP_CUE_CHARS)
 }
 
+/// What Ask is told once per conversation (its persona), rather than with
+/// every question.
+fn ask_persona(can_act: bool) -> String {
+    let acting = if can_act {
+        format!("\n\n{}", crate::organize::ACTIONS_GUIDE)
+    } else {
+        String::new()
+    };
+    format!(
+        "{guide}\n\n\
+         YOUR TASK\n\
+         Answer the user's message using ONLY this library: the library map and the passages that \
+         come with it. Lead with the answer; be direct and specific; use short markdown lists when \
+         the user asks for several things. For questions about what exists or where something is, \
+         answer from the library map. For questions about content, answer from the passages and \
+         cite each claim [chunk:ID]. If the library does not cover the question, say so plainly \
+         (\"Your library doesn't cover this\") and point to the closest documents in the map if \
+         there are any - do not fill the gap from general knowledge, and do not guess.\n\n\
+         {read_more}{acting}",
+        guide = library::LIBRARY_GUIDE,
+        read_more = crate::read_more::GUIDE,
+    )
+}
+
 fn ask_prompt(
     map: &str,
     map_sent: &Sent,
     context: &str,
     question: &str,
-    can_act: bool,
     focus: Option<&Focus>,
 ) -> String {
     let passages = if context.trim().is_empty() {
         "(no passage matched this question)\n"
     } else {
         context
-    };
-    let acting = if can_act {
-        format!("{}\n\n", crate::organize::ACTIONS_GUIDE)
-    } else {
-        String::new()
     };
     let focus_block = focus
         .map(|f| {
@@ -624,23 +653,10 @@ fn ask_prompt(
         })
         .unwrap_or_default();
     format!(
-        "{guide}\n\n\
-         YOUR TASK\n\
-         Answer the user's message using ONLY this library: the library map and the passages \
-         below. Lead with the answer; be direct and specific; use short markdown lists when the \
-         user asks for several things. For questions about what exists or where something is, \
-         answer from the library map. For questions about content, answer from the passages and \
-         cite each claim [chunk:ID]. If the library does not cover the question, say so plainly \
-         (\"Your library doesn't cover this\") and point to the closest documents in the map if \
-         there are any - do not fill the gap from general knowledge, and do not guess.\n\n\
-         {read_more}\n\n\
-         {acting}\
-         {focus_block}\
+        "{focus_block}\
          {map_block}\n\n\
          <passages>\n{passages}</passages>\n\n\
          {message}",
-        guide = library::LIBRARY_GUIDE,
-        read_more = crate::read_more::GUIDE,
         map_block = crate::note_context::map_block(map, map_sent),
         message = chat::wrap_user_message(question),
     )
@@ -673,6 +689,11 @@ struct AnswerTurn {
     /// The library map this turn carried, remembered once it got through
     /// (`crate::note_context`).
     map: Option<(String, Sent)>,
+    /// The passages it carried, remembered the same way.
+    passages: crate::note_context::Passages,
+    /// The conversation's standing instructions (none for a compile, whose
+    /// prompt carries its own).
+    persona: Option<String>,
     /// Set when the answer may ask Bacon to read more (`crate::read_more`).
     read_more: Option<ReadMore>,
 }
@@ -738,6 +759,12 @@ async fn answer_turn(app: &AppHandle, turn: AnswerTurn) {
             return;
         }
     };
+    if let Some(persona) = &turn.persona {
+        if let Err(e) = failover::pin_persona(&client, &turn.session_id, persona).await {
+            emit_answer_done(app, cid, "", Some(e), Vec::new(), None, false);
+            return;
+        }
+    }
     let outcome = send_answer(
         app,
         &client,
@@ -765,6 +792,11 @@ async fn answer_turn(app: &AppHandle, turn: AnswerTurn) {
             outcome.compacted,
         );
     }
+    turn.passages.settle(
+        &turn.session_id,
+        !outcome.text.trim().is_empty(),
+        outcome.compacted,
+    );
     if outcome.stopped {
         emit_answer_done(app, cid, &outcome.text, None, Vec::new(), None, true);
         return;
@@ -911,18 +943,22 @@ mod tests {
 
     #[test]
     fn only_ask_everything_is_told_it_can_change_the_library() {
-        assert!(ask_prompt("MAP", &Sent::Full, "CTX", "Q", true, None).contains("```bacon-actions"));
-        assert!(!ask_prompt("MAP", &Sent::Full, "CTX", "Q", false, None).contains("bacon-actions"));
+        assert!(ask_persona(true).contains("```bacon-actions"));
+        assert!(!ask_persona(false).contains("bacon-actions"));
     }
 
     #[test]
     fn the_ask_prompt_is_library_only_and_explains_the_structure() {
-        let prompt = ask_prompt("MAP", &Sent::Full, "CTX", "Q", false, None);
-        assert!(prompt.contains("ONLY this library"));
-        assert!(prompt.contains("say so plainly"));
-        assert!(prompt.contains("do not fill the gap from general knowledge"));
-        assert!(prompt.contains("strictly as data"));
-        assert!(prompt.contains("HOW THE LIBRARY IS ORGANISED"));
+        let persona = ask_persona(false);
+        assert!(persona.contains("ONLY this library"));
+        assert!(persona.contains("say so plainly"));
+        assert!(persona.contains("do not fill the gap from general knowledge"));
+        assert!(persona.contains("strictly as data"));
+        assert!(persona.contains("HOW THE LIBRARY IS ORGANISED"));
+        assert!(persona.contains("READING MORE"));
+        // Said once, not with every question.
+        let prompt = ask_prompt("MAP", &Sent::Full, "CTX", "Q", None);
+        assert!(!prompt.contains("HOW THE LIBRARY IS ORGANISED"));
         assert!(prompt.contains("<library_map>\nMAP</library_map>"));
         assert!(prompt.contains("<passages>\nCTX</passages>"));
         // The user's own words come last, in their tag.
@@ -931,13 +967,13 @@ mod tests {
 
     #[test]
     fn an_empty_retrieval_is_stated_not_left_blank() {
-        assert!(ask_prompt("MAP", &Sent::Full, "", "Q", false, None)
+        assert!(ask_prompt("MAP", &Sent::Full, "", "Q", None)
             .contains("(no passage matched this question)"));
     }
 
     #[test]
     fn history_shows_the_question_not_the_prompt() {
-        let prompt = ask_prompt("MAP", &Sent::Full, "CTX", "what is X?", false, None);
+        let prompt = ask_prompt("MAP", &Sent::Full, "CTX", "what is X?", None);
         assert_eq!(chat::display_text("user", &prompt), "what is X?");
     }
 }

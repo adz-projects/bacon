@@ -32,7 +32,12 @@ async fn view(profile: &ProviderProfile) -> ProviderView {
 
 #[tauri::command]
 pub async fn list_providers(app: AppHandle) -> Result<Vec<ProviderView>, String> {
-    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
+    let cfg = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut out = Vec::with_capacity(cfg.providers.len());
     for profile in &cfg.providers {
         out.push(view(profile).await);
@@ -108,7 +113,7 @@ pub async fn upsert_provider(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .ai_defaults
         .none_chosen();
     let picked = if first {
@@ -126,7 +131,7 @@ pub async fn upsert_provider(
 
     let state = app.state::<AppState>();
     let cfg = {
-        let mut current = state.config.lock().unwrap();
+        let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
         *current = with_provider(&current, profile.clone(), picked);
         current.clone()
     };
@@ -142,7 +147,7 @@ pub async fn delete_provider(app: AppHandle, id: String) -> Result<(), String> {
     providers::delete_secret_async(&id).await;
     let state = app.state::<AppState>();
     let cfg = {
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let index = cfg
             .providers
             .iter()
@@ -163,7 +168,7 @@ pub async fn delete_provider(app: AppHandle, id: String) -> Result<(), String> {
 pub async fn test_provider_connection(app: AppHandle, id: String) -> Result<String, String> {
     let profile = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.providers
             .iter()
             .find(|p| p.id == id)

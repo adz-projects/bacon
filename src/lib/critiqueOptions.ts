@@ -25,7 +25,9 @@ export const DEFAULT_CRITIQUE_OPTIONS: CritiqueOptions = {
 export function critiqueMessage(options: CritiqueOptions, typed: string): string {
   const rest = typed.trim();
   if (options.factCheck) {
-    return rest ? `${rest} (Please also verify sources and fact-check.)` : 'Fact-check and verify sources.';
+    return rest
+      ? `${rest} (Please also verify sources and fact-check.)`
+      : 'Fact-check and verify sources.';
   }
   return rest;
 }

@@ -2,8 +2,8 @@
 //! `bigtiny2-client` — never hand-rolled. One turn per session; a second
 //! concurrent send is 409.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use bigtiny2_client::sse::{drain_complete_frames, parse_frame};
 use bigtiny2_protocol::{SSEEvent, SSEEventType};
@@ -119,6 +119,59 @@ pub async fn cancel(client: &BigTinyClient, session_id: &str) {
         .await;
 }
 
+/// How long a turn has truly been silent. Only the model keeping quiet counts
+/// against it: thinking out loud is an answer on its way, and while a tool
+/// runs or the user has an approval card in front of them nobody is waiting
+/// on the model.
+struct Silence {
+    since: Instant,
+    /// Tool calls running and approvals waiting, by id.
+    waiting: HashSet<String>,
+}
+
+impl Silence {
+    fn new(now: Instant) -> Self {
+        Silence {
+            since: now,
+            waiting: HashSet::new(),
+        }
+    }
+
+    fn on_event(&mut self, event: &SSEEvent, now: Instant) {
+        let id = |id: &Option<String>| id.clone().unwrap_or_default();
+        match event.event_type {
+            SSEEventType::ToolStart => {
+                self.waiting
+                    .insert(format!("tool:{}", id(&event.tool_call_id)));
+            }
+            SSEEventType::ToolFinish => {
+                self.waiting
+                    .remove(&format!("tool:{}", id(&event.tool_call_id)));
+            }
+            SSEEventType::HitlPause => {
+                self.waiting.insert(format!("ask:{}", id(&event.action_id)));
+            }
+            SSEEventType::HitlResolved => {
+                self.waiting
+                    .remove(&format!("ask:{}", id(&event.action_id)));
+            }
+            // The model is speaking again: whatever ran before is over, even
+            // when its end was never reported.
+            SSEEventType::LlmDelta | SSEEventType::ReasoningDelta => self.waiting.clear(),
+            SSEEventType::Compaction => {}
+            _ => return,
+        }
+        self.since = now;
+    }
+
+    /// What is left of `limit`; `None` while something else is being waited for.
+    fn left(&self, limit: Duration, now: Instant) -> Option<Duration> {
+        self.waiting
+            .is_empty()
+            .then(|| limit.saturating_sub(now.saturating_duration_since(self.since)))
+    }
+}
+
 /// Send one turn, accumulating the assistant text; `on_delta` receives each
 /// text chunk as it arrives and `on_status` receives live 1-line progress
 /// updates derived from SSE events (`ToolStart`, `ToolFinish`,
@@ -136,7 +189,7 @@ pub async fn stream_send_with_status(
     mut on_delta: impl FnMut(&str),
     mut on_status: impl FnMut(StatusUpdate),
 ) -> Result<TurnOutcome, String> {
-    let started = std::time::Instant::now();
+    let mut silence = Silence::new(Instant::now());
     let stalled = |limit: Duration| TurnOutcome {
         error: Some(format!(
             "the provider did not start answering within {} seconds",
@@ -189,22 +242,21 @@ pub async fn stream_send_with_status(
     let mut buffer: Vec<u8> = Vec::new();
     let mut scan_from = 0usize;
     loop {
-        // Until the first text arrives the wait is bounded by what is left of
-        // the first-response budget; after that, by the idle limit.
-        let wait = match first_response_limit {
-            Some(limit) if outcome.text.is_empty() => {
-                let left = limit.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    return Ok(stalled(limit));
-                }
-                left.min(IDLE_LIMIT)
-            }
-            _ => IDLE_LIMIT,
+        // Until the first text arrives, a silent model has only what is left of
+        // the first-response budget; otherwise the idle limit applies (which
+        // the engine's keepalives hold off while anything is still running).
+        let budget = first_response_limit
+            .filter(|_| outcome.text.is_empty())
+            .and_then(|limit| Some((limit, silence.left(limit, Instant::now())?)));
+        let wait = match budget {
+            Some((limit, left)) if left.is_zero() => return Ok(stalled(limit)),
+            Some((_, left)) => left.min(IDLE_LIMIT),
+            None => IDLE_LIMIT,
         };
         let chunk = match tokio::time::timeout(wait, bytes.next()).await {
             Err(_) => {
-                if let Some(limit) = first_response_limit.filter(|_| outcome.text.is_empty()) {
-                    if started.elapsed() >= limit {
+                if let Some((limit, left)) = budget {
+                    if left <= IDLE_LIMIT {
                         return Ok(stalled(limit));
                     }
                 }
@@ -221,6 +273,7 @@ pub async fn stream_send_with_status(
         buffer.extend_from_slice(&chunk);
         for frame in drain_complete_frames(&mut buffer, &mut scan_from) {
             if let Some(frame) = parse_frame(&frame) {
+                silence.on_event(&frame.event, Instant::now());
                 progress.on_sse(&frame.event, &mut on_status);
                 handle_event(&frame.event, &mut outcome, &mut on_delta);
             }
@@ -264,8 +317,28 @@ pub async fn history(
     client: &BigTinyClient,
     session_id: &str,
 ) -> Result<Vec<HistoryMessage>, String> {
+    fetch_history(client, session_id, 1000).await
+}
+
+/// The last messages only, for the callers that want the latest words of a
+/// conversation: a whole transcript carries every prompt ever sent on it.
+pub async fn recent_history(
+    client: &BigTinyClient,
+    session_id: &str,
+) -> Result<Vec<HistoryMessage>, String> {
+    fetch_history(client, session_id, RECENT_ROWS).await
+}
+
+/// Engine rows, tool steps included: a turn that read several files has many.
+const RECENT_ROWS: u32 = 40;
+
+async fn fetch_history(
+    client: &BigTinyClient,
+    session_id: &str,
+    limit: u32,
+) -> Result<Vec<HistoryMessage>, String> {
     let rows = client
-        .get_json(&format!("/api/chat/{session_id}/history?limit=1000"))
+        .get_json(&format!("/api/chat/{session_id}/history?limit={limit}"))
         .await?;
     let arr = rows
         .as_array()
@@ -348,6 +421,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_true_silence_counts_against_a_model() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let limit = Duration::from_secs(45);
+        let event = |value| serde_json::from_value::<SSEEvent>(value).unwrap();
+        let mut silence = Silence::new(start);
+        assert_eq!(silence.left(limit, at(40)), Some(Duration::from_secs(5)));
+        // Reasoning starts the wait over.
+        silence.on_event(
+            &event(json!({"type": "reasoning_delta", "content": "hm"})),
+            at(40),
+        );
+        assert_eq!(silence.left(limit, at(60)), Some(Duration::from_secs(25)));
+        // A tool asking for permission can wait as long as the user likes.
+        silence.on_event(
+            &event(json!({"type": "tool_start", "tool_call_id": "c"})),
+            at(60),
+        );
+        silence.on_event(
+            &event(json!({"type": "hitl_pause", "action_id": "a"})),
+            at(60),
+        );
+        assert_eq!(silence.left(limit, at(3000)), None);
+        silence.on_event(
+            &event(json!({"type": "hitl_resolved", "action_id": "a"})),
+            at(3000),
+        );
+        assert_eq!(silence.left(limit, at(3001)), None);
+        silence.on_event(
+            &event(json!({"type": "tool_finish", "tool_call_id": "c"})),
+            at(3002),
+        );
+        assert_eq!(silence.left(limit, at(3050)), Some(Duration::ZERO));
+    }
 
     #[test]
     fn blocks_content_is_flattened_to_text() {

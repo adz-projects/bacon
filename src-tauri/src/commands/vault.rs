@@ -15,6 +15,13 @@ use crate::vault::{self, Status};
 
 use super::pool;
 
+/// Give every window a moment to save an open vault note: once the key is gone
+/// its last words could not be sealed.
+async fn before_locking(app: &AppHandle) {
+    let _ = app.emit("vault://locking", ());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+}
+
 fn announce(app: &AppHandle) {
     let _ = app.emit("vault://changed", ());
 }
@@ -29,6 +36,7 @@ pub async fn vault_status(app: AppHandle) -> Result<Status, String> {
 pub async fn vault_enable_encryption(app: AppHandle, password: String) -> Result<Status, String> {
     let pool = pool(&app)?;
     vault::enable_encryption(&pool, &password).await?;
+    crate::db::forget_backups();
     announce(&app);
     vault::status(&pool).await
 }
@@ -66,6 +74,7 @@ pub async fn vault_unlock(app: AppHandle, password: String) -> Result<Status, St
 #[tauri::command]
 pub async fn vault_lock(app: AppHandle) -> Result<Status, String> {
     let pool = pool(&app)?;
+    before_locking(&app).await;
     vault::lock();
     announce(&app);
     vault::status(&pool).await
@@ -84,9 +93,16 @@ pub fn spawn_autolock(app: &AppHandle) {
                 .state::<AppState>()
                 .config
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .vault_autolock_minutes;
-            if minutes > 0 && vault::lock_if_idle(Duration::from_secs(u64::from(minutes) * 60)) {
+            let after = Duration::from_secs(u64::from(minutes) * 60);
+            if minutes == 0 || !vault::is_idle(after) {
+                continue;
+            }
+            // Text still unsaved is saved now — which counts as use, so a
+            // vault someone is typing in stays open.
+            before_locking(&app).await;
+            if vault::lock_if_idle(after) {
                 tracing::info!("the vault locked itself after {minutes} idle minutes");
                 announce(&app);
             }

@@ -17,6 +17,7 @@ mod db;
 mod decider;
 mod effort;
 mod export;
+mod fatal;
 mod filing;
 mod folder_rules;
 mod grants;
@@ -112,6 +113,8 @@ macro_rules! command_list {
             commands::notes::create_note,
             commands::notes::get_note,
             commands::notes::update_note,
+            commands::notes::save_note,
+            commands::notes::ack_close,
             commands::notes::delete_note,
             commands::notes::move_note,
             commands::notes::set_last_note,
@@ -332,11 +335,12 @@ pub fn run() {
                 }
                 let state = app.state::<AppState>();
                 let (cfg, recovered) = config::load_with_recovery();
-                *state.config.lock().unwrap() = cfg;
+                *state.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
             }
 
             let db_path = config::db_path()?;
-            let pool = tauri::async_runtime::block_on(db::init(&db_path))?;
+            let pool = tauri::async_runtime::block_on(db::init(&db_path))
+                .unwrap_or_else(|e| fatal::could_not_start(&e));
             let state = app.state::<AppState>();
             let _ = state.db.set(pool.clone());
             if unclean_exit {
@@ -344,7 +348,7 @@ pub fn run() {
             }
             // One-time decoupling of Style Calibration from legacy tags.
             let (style_tag, sheet_id) = {
-                let cfg = state.config.lock().unwrap();
+                let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     cfg.effective_author_tag().map(str::to_string),
                     cfg.style_sheet_note_id.clone(),
@@ -386,7 +390,9 @@ pub fn run() {
             // Comments and filings that waited for a provider.
             pending::spawn_retry(&handle);
 
-            windows::create_main(&handle)?;
+            if let Err(e) = windows::create_main(&handle) {
+                fatal::could_not_start(&e);
+            }
             lifecycle::start_stack(&handle);
             Ok(())
         })
@@ -396,7 +402,7 @@ pub fn run() {
             commands(invoke)
         })
         .build(tauri::generate_context!())
-        .expect("error while building Bacon")
+        .unwrap_or_else(|e| fatal::could_not_start(&e.to_string()))
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { code, .. } => {
                 crash_log::crumb!("exit requested (code {code:?})");

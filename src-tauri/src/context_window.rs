@@ -150,7 +150,7 @@ fn missing(cfg: &Config) -> Vec<(ProviderProfile, String)> {
 async fn detect_missing(app: &AppHandle) {
     let todo = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         missing(&cfg)
     };
     let mut learned = false;
@@ -159,7 +159,7 @@ async fn detect_missing(app: &AppHandle) {
             continue;
         };
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let k = key(&profile.id, &model);
         if cfg.context_windows.get(&k) != Some(&window) {
             cfg.context_windows.insert(k, window);

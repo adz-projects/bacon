@@ -136,7 +136,7 @@ pub async fn classify_genre(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .ai_defaults
         .organize
         .model

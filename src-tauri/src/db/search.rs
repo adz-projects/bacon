@@ -157,13 +157,12 @@ async fn run_keyword(
     scope: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    // The scope filter runs after the SQL limit, so a scoped search reads
-    // deeper to find enough in-scope hits.
-    let fetch = if scope.is_some() {
-        limit * 20
-    } else {
-        limit * 4
-    };
+    // The scope is part of the query, so a small folder in a large library
+    // still finds its hits instead of losing them to the limit.
+    let folders = scope
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let rows = sqlx::query_as::<
         _,
         (
@@ -185,23 +184,21 @@ async fn run_keyword(
          JOIN chunks c ON c.rowid = chunks_fts.rowid
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
-         WHERE chunks_fts MATCH ? AND (n.id IS NULL OR n.folder_id <> 'vault')
+         WHERE chunks_fts MATCH ?1 AND (n.id IS NULL OR n.folder_id <> 'vault')
+           AND (?2 IS NULL
+                OR COALESCE(n.folder_id, s.folder_id, '') IN (SELECT value FROM json_each(?2)))
          ORDER BY rank
-         LIMIT ?",
+         LIMIT ?3",
     )
     .bind(match_query)
-    .bind(fetch as i64)
+    .bind(folders)
+    .bind(limit as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("search failed: {e}"))?;
 
     let mut hits = Vec::new();
     for (chunk_id, note_id, source_id, text, page, read_by, title, folder_id, _rank) in rows {
-        if let Some(scope) = scope {
-            if !scope.contains(&folder_id) {
-                continue;
-            }
-        }
         hits.push(SearchHit {
             chunk_id,
             note_id,
@@ -216,9 +213,6 @@ async fn run_keyword(
             genre_name: None,
             subjects: Vec::new(),
         });
-        if hits.len() >= limit {
-            break;
-        }
     }
     Ok(hits)
 }
@@ -232,12 +226,7 @@ pub async fn vector(
     scope: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    let all = vectors::vectors_for_model(pool, model).await?;
-    let mut scored: Vec<(f32, String)> = all
-        .iter()
-        .map(|(id, v)| (vectors::cosine(query_vector, v), id.clone()))
-        .collect();
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let scored = vectors::ranked(pool, query_vector, model).await?;
 
     // Candidates are looked up in batches, best first, with the scope applied
     // as each batch comes back — so a small folder in a large library still
@@ -635,16 +624,20 @@ mod tests {
         .await
         .unwrap();
         chunks::reindex_note(&pool, &note.id).await.unwrap();
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM chunks ORDER BY ordinal")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        assert_eq!(ids.len(), 2);
-        vectors::store_batch(&pool, &ids, &[vec![1.0, 0.0], vec![0.0, 1.0]], "m", 2)
+        let made: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, text FROM chunks ORDER BY ordinal")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(made.len(), 2);
+        vectors::store_batch(&pool, &made, &[vec![1.0, 0.0], vec![0.0, 1.0]], "m", 2)
             .await
             .unwrap();
         let hits = vector(&pool, &[0.9, 0.1], "m", None, 10).await.unwrap();
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].chunk_id, ids[0]);
+        assert_eq!(hits[0].chunk_id, made[0].0);
+        let nowhere = ["elsewhere".to_string()];
+        let scoped = keyword(&pool, "the", Some(&nowhere), 10).await.unwrap();
+        assert!(scoped.is_empty());
     }
 }

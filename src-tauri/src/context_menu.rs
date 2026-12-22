@@ -92,6 +92,34 @@ pub fn process_failure(kind: i32) -> (&'static str, bool) {
     }
 }
 
+/// The browser process behind every window is gone, and with it every page:
+/// only a fresh start brings Bacon back. Once per run (each window reports
+/// it), and never straight after a launch, which could go round in circles.
+#[cfg(windows)]
+fn browser_gone(app: &tauri::AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HANDLED: AtomicBool = AtomicBool::new(false);
+    if HANDLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    if crate::crash_log::uptime() < MIN_UPTIME {
+        std::thread::spawn(|| {
+            crate::fatal::could_not_start(
+                "Microsoft Edge WebView2, which draws Bacon's windows, stopped right after the \
+                 start. Restarting Windows or repairing WebView2 in Settings → Apps may help.",
+            )
+        });
+        return;
+    }
+    tracing::error!("restarting Bacon: its browser process is gone");
+    app.request_restart();
+}
+
+/// How long Bacon must have been up before it restarts itself.
+#[cfg(windows)]
+const MIN_UPTIME: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Reloads allowed per window within `RELOAD_WINDOW`.
 const MAX_RELOADS: usize = 3;
 const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
@@ -175,6 +203,7 @@ mod imp {
     ) -> windows_core::Result<()> {
         let core = controller.CoreWebView2()?;
         let failed_label = label.clone();
+        let failed_app = app.clone();
         if let Ok(settings) = core.Settings()?.cast::<ICoreWebView2Settings3>() {
             settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
         }
@@ -204,11 +233,14 @@ mod imp {
                     if super::may_reload(&mut reloads.borrow_mut(), std::time::Instant::now()) {
                         if let Some(view) = sender {
                             tracing::warn!(window = %failed_label, "reloading the page");
+                            crate::windows::restore_again(&failed_label);
                             view.Reload()?;
                         }
                     } else {
                         tracing::error!(window = %failed_label, "page keeps failing; not reloading again");
                     }
+                } else if kind.0 == 0 {
+                    super::browser_gone(&failed_app);
                 }
                 Ok(())
             })),

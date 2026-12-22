@@ -1,4 +1,4 @@
-import { Fragment, useRef } from 'react';
+import { Fragment, memo, useCallback, useRef } from 'react';
 import type { Citation } from '@/lib/types';
 import type { MenuEntry } from '@/lib/contextMenu';
 import Markdown from './Markdown';
@@ -58,6 +58,23 @@ const PLACEHOLDER = /\uE000(\d+)\uE001/;
     comes from its own knowledge is set apart so it cannot pass for a library
     fact. */
 export default function AnswerText({ text, citations, onCite }: AnswerTextProps) {
+  // The panels re-render on every keystroke in the note and every streamed
+  // word; an answer that did not change is not parsed and drawn again for it.
+  const latest = useRef(onCite);
+  latest.current = onCite;
+  const cite = useCallback((c: Citation) => latest.current(c), []);
+  return <DrawnAnswer text={text} citations={citations} onCite={cite} />;
+}
+
+const DrawnAnswer = memo(
+  AnswerBody,
+  (a, b) =>
+    a.text === b.text &&
+    a.onCite === b.onCite &&
+    (a.citations === b.citations || (a.citations.length === 0 && b.citations.length === 0))
+);
+
+function AnswerBody({ text, citations, onCite }: AnswerTextProps) {
   const byId = new Map(citations.map((c) => [c.chunk_id, c]));
   // Right-click: copy the whole answer (citations as titles), or open the
   // passage a chip cites. A selection inside it gets the native Copy too.

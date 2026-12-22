@@ -135,7 +135,7 @@ export default function DiffBar({
     try {
       await useNotesStore.getState().flushEditor();
       const restored: Note = await ipc.restoreVersion(noteId, version.id);
-      useNotesStore.setState({ currentNote: restored, dirty: false });
+      useNotesStore.getState().adoptNote(restored);
       setRestoring(false);
     } catch (e) {
       setRestoring(false);

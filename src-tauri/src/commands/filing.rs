@@ -25,7 +25,7 @@ async fn decision_model(app: &AppHandle) -> Option<Decider> {
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .decision_model
         .clone();
     if !settings.configured() {
@@ -38,7 +38,7 @@ async fn decision_model(app: &AppHandle) -> Option<Decider> {
 /// Whether a tagging and organizing model is chosen.
 fn has_provider(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.ai_defaults
         .organize
         .model
@@ -134,7 +134,7 @@ async fn decide_and_file(app: &AppHandle, note_id: &str) -> Result<FilingOutcome
     }
     let (threshold, max_new_tags, reserved_tag) = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         (
             cfg.filing.confidence_threshold,
             cfg.filing.max_new_tags,
@@ -356,7 +356,7 @@ async fn run_filer(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .ai_defaults
         .organize
         .model

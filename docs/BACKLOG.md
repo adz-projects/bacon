@@ -78,6 +78,10 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 
 ## Leftovers from partner critique
 
+- Since critique runs on the engine's `critique` cartridge, its findings are not marked in the note as
+  comments and no passage is protected: the cartridge returns the memo alone. It needs a findings block
+  in the cartridge's output (BigTiny); `critique::mark` is still here to read one.
+
 - The critique always runs solo (`Delegation::Solo`, guides inlined, ~30 KB on the brief turn when the
   genre is open). Kitty arms a panel of hosts so each lens is a fresh `critic` delegate and the
   argument lens runs on two models; Bacon has no specialists. A panel could use the partner model plus

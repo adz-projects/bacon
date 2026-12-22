@@ -141,7 +141,7 @@ pub async fn grant_from_message(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .grant_mentioned_paths;
     if !enabled {
         return Vec::new();

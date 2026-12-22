@@ -27,11 +27,17 @@ pub fn start_stack(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let result = start_stack_inner(&app).await;
         let state = app.state::<AppState>();
-        *state.startup_phase.lock().unwrap() = StartupPhase::Ready;
+        *state
+            .startup_phase
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = StartupPhase::Ready;
         let _ = app.emit("stack://startup-phase", StartupPhase::Ready);
         if let Err(e) = result {
             tracing::error!("stack startup failed: {e}");
-            *state.startup_error.lock().unwrap() = Some(e);
+            *state
+                .startup_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(e);
             state.set_status(StackStatus::BackendDown);
             let _ = app.emit("stack://status", StackStatus::BackendDown);
         }
@@ -41,7 +47,7 @@ pub fn start_stack(app: &AppHandle) {
 async fn start_stack_inner(app: &AppHandle) -> Result<(), String> {
     let snap = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         bigtiny_env::SpawnSnapshot::from_config(&cfg)
     };
 
@@ -59,12 +65,18 @@ pub async fn install_handle(app: &AppHandle, handle: DaemonHandle) {
     {
         let state = app.state::<AppState>();
         let snap = {
-            let cfg = state.config.lock().unwrap();
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             bigtiny_env::SpawnSnapshot::from_config(&cfg)
         };
-        *state.spawn_snapshot.lock().unwrap() = Some(snap);
-        *state.bigtiny.lock().unwrap() = handle;
-        *state.startup_error.lock().unwrap() = None;
+        *state
+            .spawn_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(snap);
+        *state.bigtiny.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+        *state
+            .startup_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         state.set_status(StackStatus::Ok);
     }
     let _ = app.emit("stack://status", StackStatus::Ok);
@@ -84,7 +96,7 @@ pub async fn install_handle(app: &AppHandle, handle: DaemonHandle) {
             .state::<AppState>()
             .config
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .ai_defaults
             .organize
             .model
@@ -136,7 +148,7 @@ pub async fn reattach(app: &AppHandle) -> Result<(), String> {
     }
     let result = async {
         let snap = {
-            let cfg = state.config.lock().unwrap();
+            let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             bigtiny_env::SpawnSnapshot::from_config(&cfg)
         };
         let handle = bigtiny_v2::locate(&snap).await?;

@@ -53,6 +53,8 @@ fn key(session: &str, slot: &str) -> String {
 pub const NOTE: &str = "note";
 /// The library-map slot of an Ask conversation.
 pub const MAP: &str = "map";
+/// The open margin comments of a partner chat.
+pub const COMMENTS: &str = "comments";
 
 /// How `text` should go into this session's next turn.
 pub fn plan(session: &str, slot: &str, text: &str) -> Sent {
@@ -141,6 +143,52 @@ pub fn settle(
         forget(session);
     } else {
         record(session, slot, text, sent);
+    }
+}
+
+/// Whether anything is on record for this slot of the session.
+pub fn has_seen(session: &str, slot: &str) -> bool {
+    SENT.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&key(session, slot))
+}
+
+/// What stands in for a passage this conversation already holds word for word.
+const PASSAGE_ABOVE: &str = "(This passage is given word for word under the same id earlier in \
+this conversation; use it from there.)";
+
+/// The library passages one turn sends. A follow-up question mostly finds the
+/// passages the last one found: those are named again, not copied again.
+#[derive(Debug, Default)]
+pub struct Passages(Vec<(String, String, Sent)>);
+
+impl Passages {
+    /// Shorten the hits `session` has already seen, in place.
+    pub fn plan(session: &str, hits: &mut [crate::db::search::SearchHit]) -> Self {
+        Passages(
+            hits.iter_mut()
+                .map(|hit| {
+                    let slot = format!("passage:{}", hit.chunk_id);
+                    // A changed passage goes whole: it is short.
+                    let sent = match plan(session, &slot, &hit.text) {
+                        Sent::Unchanged => Sent::Unchanged,
+                        _ => Sent::Full,
+                    };
+                    let text = hit.text.clone();
+                    if sent == Sent::Unchanged && text.len() > PASSAGE_ABOVE.len() {
+                        hit.text = PASSAGE_ABOVE.to_string();
+                    }
+                    (slot, text, sent)
+                })
+                .collect(),
+        )
+    }
+
+    /// After the turn: remember what went.
+    pub fn settle(&self, session: &str, got_through: bool, compacted: bool) {
+        for (slot, text, sent) in &self.0 {
+            settle(session, slot, text, sent, got_through, compacted);
+        }
     }
 }
 
@@ -266,6 +314,45 @@ mod tests {
         record("s-forget", NOTE, &text, &Sent::Full);
         settle("s-forget", NOTE, &text, &Sent::Unchanged, false, false);
         assert_eq!(plan("s-forget", NOTE, &text), Sent::Full);
+    }
+
+    #[test]
+    fn a_passage_already_given_is_named_not_repeated() {
+        let hit = |id: &str, text: &str| crate::db::search::SearchHit {
+            chunk_id: id.into(),
+            note_id: None,
+            source_id: Some("s".into()),
+            title: "T".into(),
+            folder_id: "f".into(),
+            text: text.into(),
+            page: None,
+            read_by: "text".into(),
+            score: 0.0,
+            genre_id: None,
+            genre_name: None,
+            subjects: Vec::new(),
+        };
+        let long = "A passage. ".repeat(40);
+        let mut first = [hit("c1", &long)];
+        let sent = Passages::plan("s-passages", &mut first);
+        assert_eq!(first[0].text, long);
+        sent.settle("s-passages", true, false);
+
+        let changed = format!("{long} More.");
+        let mut second = [hit("c1", &long), hit("c2", &long)];
+        let sent = Passages::plan("s-passages", &mut second);
+        assert_eq!(second[0].text, PASSAGE_ABOVE);
+        assert_eq!(second[1].text, long);
+        sent.settle("s-passages", true, false);
+        // One that was edited since goes whole.
+        let mut third = [hit("c1", &changed)];
+        Passages::plan("s-passages", &mut third);
+        assert_eq!(third[0].text, changed);
+        // A failed turn may not have reached the engine: all of it again.
+        sent.settle("s-passages", false, false);
+        let mut fourth = [hit("c2", &long)];
+        Passages::plan("s-passages", &mut fourth);
+        assert_eq!(fourth[0].text, long);
     }
 
     #[test]

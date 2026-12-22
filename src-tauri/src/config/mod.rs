@@ -492,7 +492,7 @@ pub fn on_saved(hook: impl Fn() + Send + Sync + 'static) {
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
-    let _guard = SAVE_LOCK.lock().unwrap();
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = config_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

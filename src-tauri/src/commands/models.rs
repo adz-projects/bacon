@@ -48,11 +48,15 @@ pub async fn embedding_status(app: AppHandle) -> Result<EmbeddingStatus, String>
     let active = state
         .downloads
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .values()
         .find(|d| d.progress.model == models::EMBEDDING_FILE)
         .map(|d| d.progress.clone());
-    let spawned_by_us = state.bigtiny.lock().unwrap().spawned_by_us;
+    let spawned_by_us = state
+        .bigtiny
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .spawned_by_us;
 
     Ok(EmbeddingStatus {
         model_on_disk,
@@ -98,7 +102,7 @@ pub async fn download_embedding_model(app: AppHandle) -> Result<String, String> 
     }
     let id = {
         let state = app.state::<AppState>();
-        let mut downloads = state.downloads.lock().unwrap();
+        let mut downloads = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((id, _)) = downloads
             .iter()
             .find(|(_, d)| d.progress.model == models::EMBEDDING_FILE)
@@ -140,7 +144,7 @@ pub async fn download_embedding_model(app: AppHandle) -> Result<String, String> 
 #[tauri::command]
 pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let downloads = state.downloads.lock().unwrap();
+    let downloads = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
     let d = downloads
         .get(&id)
         .ok_or("That download is no longer running")?;
@@ -151,7 +155,7 @@ pub async fn cancel_download(app: AppHandle, id: String) -> Result<(), String> {
 fn emit_progress(app: &AppHandle, id: &str, mutate: impl FnOnce(&mut DownloadProgress)) {
     let progress = {
         let state = app.state::<AppState>();
-        let mut downloads = state.downloads.lock().unwrap();
+        let mut downloads = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
         let Some(d) = downloads.get_mut(id) else {
             return;
         };
@@ -165,7 +169,7 @@ async fn run_download(app: AppHandle, spec: download::DownloadSpec, id: String) 
     let result = run_download_inner(&app, &spec, &id).await;
     let finished = {
         let state = app.state::<AppState>();
-        let mut downloads = state.downloads.lock().unwrap();
+        let mut downloads = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
         downloads.remove(&id)
     };
     // The entry is gone from the map, so the final progress is emitted from
@@ -216,7 +220,7 @@ async fn run_download_inner(
 
     let cancel = {
         let state = app.state::<AppState>();
-        let downloads = state.downloads.lock().unwrap();
+        let downloads = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
         downloads
             .get(id)
             .map(|d| d.cancel.clone())

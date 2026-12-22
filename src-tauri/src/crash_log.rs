@@ -124,6 +124,13 @@ fn next_command(last: &mut (String, u32), name: &str) -> Vec<String> {
     lines
 }
 
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// How long this run has lasted.
+pub fn uptime() -> std::time::Duration {
+    STARTED.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// `logs/running`: written at launch, removed at a clean exit. Found at the
 /// next launch, the previous run crashed, hung or was killed.
 const RUNNING_MARKER: &str = "running";
@@ -138,6 +145,7 @@ fn marker_text(version: &str, pid: u32, started: &str) -> String {
 /// Logs whether the previous run ended cleanly and writes this run's marker.
 /// Returns true when it did not, so the caller can check the database.
 pub fn begin_session() -> bool {
+    uptime();
     let started = chrono::Local::now().to_rfc3339();
     let pid = std::process::id();
     crumb!(

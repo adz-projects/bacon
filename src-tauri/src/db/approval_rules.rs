@@ -39,7 +39,8 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<ApprovalRule>, String> {
 }
 
 pub async fn add(pool: &SqlitePool, root_path: &str, label: &str) -> Result<ApprovalRule, String> {
-    let key = normalize_key(root_path).ok_or_else(|| "That path cannot be saved as a rule.".to_string())?;
+    let key = normalize_key(root_path)
+        .ok_or_else(|| "That path cannot be saved as a rule.".to_string())?;
     let id = new_id("rule");
     let created_at = now();
     let row = sqlx::query(

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ipc, onVaultChanged } from '@/lib/ipc';
+import { ipc, onVaultChanged, onVaultLocking } from '@/lib/ipc';
 import type { VaultStatus } from '@/lib/types';
 import { useNotesStore, VAULT } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -23,6 +23,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   init: async () => {
     await get().refresh();
     await onVaultChanged(() => void get().refresh());
+    // Once it is locked nothing can be sealed: what is on screen goes in first.
+    await onVaultLocking(() => {
+      const notes = useNotesStore.getState();
+      if (notes.currentNote?.folder_id === VAULT) void notes.flushEditor().catch(() => {});
+    });
   },
 
   refresh: async () => {

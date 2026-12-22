@@ -146,7 +146,7 @@ pub fn merge(cfg: &mut Config, secret: impl Fn(&str) -> Option<Option<String>>) 
 pub async fn run(app: &AppHandle) {
     let ids: Vec<String> = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         if cfg.schema >= CONFIG_SCHEMA {
             return;
         }
@@ -159,7 +159,7 @@ pub async fn run(app: &AppHandle) {
     }
     let (merged, cfg) = {
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let merged = merge(&mut cfg, |id| keys.get(id).cloned().flatten());
         (merged, cfg.clone())
     };

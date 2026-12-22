@@ -418,7 +418,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       if (notes.currentNote?.id === noteId) await notes.flushEditor();
       const note = await ipc.appendAnswer(noteId, text);
       if (useNotesStore.getState().currentNote?.id === noteId) {
-        useNotesStore.setState({ currentNote: note, dirty: false });
+        useNotesStore.getState().adoptNote(note);
       }
       void useNotesStore.getState().refreshLists();
       useToastStore.getState().show(`Added to “${title || 'Untitled'}”.`, 'info', {

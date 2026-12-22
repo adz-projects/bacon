@@ -128,6 +128,13 @@ pub fn with_key<T>(f: impl FnOnce(&Key) -> Result<T, String>) -> Result<T, Strin
     f(&s.key)
 }
 
+/// Whether the vault is open and has not been used for `after`.
+pub fn is_idle(after: Duration) -> bool {
+    session()
+        .as_ref()
+        .is_some_and(|s| s.last_used.elapsed() >= after)
+}
+
 /// Lock when the key has been idle for `after`. True when it just locked.
 pub fn lock_if_idle(after: Duration) -> bool {
     let mut guard = session();

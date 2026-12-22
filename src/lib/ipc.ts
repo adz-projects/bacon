@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { MenuRequest } from '@/lib/contextMenu';
 import type { Reference } from '@/lib/citation';
+import { DeltaChannel } from '@/lib/deltas';
 import type {
   ApprovalDecided,
   ApprovalPrompt,
@@ -42,6 +43,7 @@ import type {
   ModelInfo,
   ModelRef,
   Note,
+  SaveOutcome,
   NoteSummary,
   MentionCandidate,
   PartnerDone,
@@ -165,6 +167,20 @@ export const ipc = {
   getNote: (id: string) => invoke<Note>('get_note', { id }),
   updateNote: (id: string, title: string | null, bodyMd: string | null) =>
     invoke<Note>('update_note', { id, title, bodyMd }),
+  /** Save the open note. `base` is the stored text the edit grew from: when the
+      note has changed since (another window, bacon-mcp), nothing is written and
+      `changed` comes back true with the note as it now is. */
+  saveNote: (id: string, title: string, bodyMd: string, base: { title: string; body_md: string }) =>
+    invoke<SaveOutcome>('save_note', {
+      id,
+      title,
+      bodyMd,
+      baseTitle: base.title,
+      baseBody: base.body_md,
+    }),
+  /** The page heard the close request and is saving; stops the fallback that
+      closes a window whose page no longer answers. */
+  ackClose: () => invoke<void>('ack_close'),
   deleteNote: (id: string) => invoke<void>('delete_note', { id }),
   /** The reasoning levels a model offers (detected first if need be). */
   cardEffortOptions: (m: ModelRef) =>
@@ -496,6 +512,30 @@ export const onApprovalResolved = (cb: (r: ApprovalResolved) => void): Promise<U
   listen<ApprovalResolved>('approval://resolved', (e) => cb(e.payload));
 export const onApprovalRulesChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('approval://rules-changed', () => cb());
+/** Streamed text is joined into a few updates a second (`lib/deltas.ts`); the
+    end of a reply first hands on what is still waiting. */
+const askDeltas = new DeltaChannel();
+const commentDeltas = new DeltaChannel();
+const partnerDeltas = new DeltaChannel();
+
+async function listenToDeltas<K extends string>(
+  event: string,
+  channel: DeltaChannel,
+  key: K,
+  cb: (p: Record<K, string> & { text: string }) => void
+): Promise<UnlistenFn> {
+  const joined = channel.add((id, text) =>
+    cb({ [key]: id, text } as Record<K, string> & { text: string })
+  );
+  const off = await listen<Record<K, string> & { text: string }>(event, (e) =>
+    joined.push(e.payload[key], e.payload.text)
+  );
+  return () => {
+    channel.remove(joined);
+    off();
+  };
+}
+
 export const onDbChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('db://changed', () => cb());
 export const onModelsProgress = (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>
@@ -506,30 +546,39 @@ export const onIndexDone = (cb: (p: unknown) => void): Promise<UnlistenFn> =>
   listen('index://done', (e) => cb(e.payload));
 export const onCommentDelta = (
   cb: (p: { thread_id: string; text: string }) => void
-): Promise<UnlistenFn> =>
-  listen<{ thread_id: string; text: string }>('comment://delta', (e) => cb(e.payload));
+): Promise<UnlistenFn> => listenToDeltas('comment://delta', commentDeltas, 'thread_id', cb);
 export const onCommentStatus = (cb: (p: CommentStatusEvent) => void): Promise<UnlistenFn> =>
   listen<CommentStatusEvent>('comment://status', (e) => cb(e.payload));
 export const onCommentDone = (cb: (p: CommentDone) => void): Promise<UnlistenFn> =>
-  listen<CommentDone>('comment://done', (e) => cb(e.payload));
+  listen<CommentDone>('comment://done', (e) => {
+    commentDeltas.flush();
+    cb(e.payload);
+  });
 export const onAskDelta = (
   cb: (p: { conversation_id: string; text: string }) => void
-): Promise<UnlistenFn> =>
-  listen<{ conversation_id: string; text: string }>('ask://delta', (e) => cb(e.payload));
+): Promise<UnlistenFn> => listenToDeltas('ask://delta', askDeltas, 'conversation_id', cb);
 export const onAskStatus = (cb: (p: AskStatusEvent) => void): Promise<UnlistenFn> =>
   listen<AskStatusEvent>('ask://status', (e) => cb(e.payload));
 export const onAskDone = (cb: (p: AskDone) => void): Promise<UnlistenFn> =>
-  listen<AskDone>('ask://done', (e) => cb(e.payload));
+  listen<AskDone>('ask://done', (e) => {
+    askDeltas.flush();
+    cb(e.payload);
+  });
 export const onPartnerDelta = (
   cb: (p: { note_id: string; text: string }) => void
-): Promise<UnlistenFn> =>
-  listen<{ note_id: string; text: string }>('partner://delta', (e) => cb(e.payload));
+): Promise<UnlistenFn> => listenToDeltas('partner://delta', partnerDeltas, 'note_id', cb);
 export const onPartnerStatus = (cb: (p: PartnerStatusEvent) => void): Promise<UnlistenFn> =>
   listen<PartnerStatusEvent>('partner://status', (e) => cb(e.payload));
 export const onPartnerDone = (cb: (p: PartnerDone) => void): Promise<UnlistenFn> =>
-  listen<PartnerDone>('partner://done', (e) => cb(e.payload));
+  listen<PartnerDone>('partner://done', (e) => {
+    partnerDeltas.flush();
+    cb(e.payload);
+  });
 export const onFilingFiled = (cb: (p: FilingFiledEvent) => void): Promise<UnlistenFn> =>
   listen<FilingFiledEvent>('filing://filed', (e) => cb(e.payload));
+/** The vault is about to lock: save what is on screen now. */
+export const onVaultLocking = (cb: () => void): Promise<UnlistenFn> =>
+  listen('vault://locking', () => cb());
 export const onVaultChanged = (cb: () => void): Promise<UnlistenFn> =>
   listen('vault://changed', () => cb());
 export interface ProviderSwitched {

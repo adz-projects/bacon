@@ -53,7 +53,7 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
     let catalog = crate::ai_models::cached_catalog(app);
     let (profiles, default, row_info) = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         // Per provider: its row model, whether any switched-on model reads
         // images, (Anthropic) the row model's thinking mode, and the row
         // model's context window (set or discovered).

@@ -17,7 +17,7 @@ pub fn list_pending_approvals(app: AppHandle) -> Result<Vec<ApprovalPrompt>, Str
         .state::<AppState>()
         .awaiting_approvals
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .values()
         .cloned()
         .collect();
@@ -43,19 +43,23 @@ pub async fn answer_approval(
         return Err("Unknown approval decision.".to_string());
     }
 
-    let prompt = app
+    let waiting = app
         .state::<AppState>()
         .awaiting_approvals
         .lock()
-        .unwrap()
-        .remove(&action_id)
-        .ok_or_else(|| "This request has already been answered or timed out.".to_string())?;
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&action_id);
+    let Some(prompt) = waiting else {
+        // Answered in another window, or timed out: take the card away.
+        app_events::drop_request(&app, &action_id, "");
+        return Ok(());
+    };
 
     if decision == "always_allow" && (prompt.escalated || prompt.always_allow.is_empty()) {
         app.state::<AppState>()
             .awaiting_approvals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(action_id, prompt);
         return Err("This request cannot be saved as Always allow.".to_string());
     }
@@ -86,7 +90,7 @@ pub async fn answer_approval(
                 app.state::<AppState>()
                     .awaiting_approvals
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(action_id, prompt);
                 return Err(e);
             }
@@ -108,10 +112,14 @@ pub async fn answer_approval(
     )
     .await
     {
+        if app_events::still_waiting(&app, &action_id).await == Some(false) {
+            app_events::drop_request(&app, &action_id, &prompt.session_id);
+            return Ok(());
+        }
         app.state::<AppState>()
             .awaiting_approvals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(action_id, prompt);
         return Err(e);
     }
@@ -130,7 +138,10 @@ pub async fn answer_approval(
     if !newly_saved_roots.is_empty() {
         let covered: Vec<ApprovalPrompt> = {
             let state = app.state::<AppState>();
-            let mut awaiting = state.awaiting_approvals.lock().unwrap();
+            let mut awaiting = state
+                .awaiting_approvals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = awaiting
                 .iter()
                 .filter(|(_, p)| {
@@ -176,7 +187,7 @@ pub async fn answer_approval(
                     app.state::<AppState>()
                         .awaiting_approvals
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .insert(other.action_id.clone(), other.clone());
                     let _ = app.emit("approval://requested", other);
                 }

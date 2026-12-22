@@ -200,7 +200,10 @@ pub fn is_vision(cfg: &Config, m: &ModelRef, catalog: &[OpenRouterCatalogEntry])
 pub async fn catalog(app: &AppHandle) -> Vec<OpenRouterCatalogEntry> {
     let state = app.state::<AppState>();
     crate::openrouter::catalog::ensure_catalog_fresh(&state).await;
-    let guard = state.openrouter_catalog.lock().unwrap();
+    let guard = state
+        .openrouter_catalog
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     guard
         .as_ref()
         .map(|c| c.entries.clone())
@@ -210,7 +213,10 @@ pub async fn catalog(app: &AppHandle) -> Vec<OpenRouterCatalogEntry> {
 /// What the catalog holds right now, without refreshing.
 pub fn cached_catalog(app: &AppHandle) -> Vec<OpenRouterCatalogEntry> {
     let state = app.state::<AppState>();
-    let guard = state.openrouter_catalog.lock().unwrap();
+    let guard = state
+        .openrouter_catalog
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     guard
         .as_ref()
         .map(|c| c.entries.clone())
@@ -226,7 +232,12 @@ pub fn now_unix() -> i64 {
 #[tauri::command]
 pub async fn list_models(app: AppHandle) -> Result<Vec<ModelInfo>, String> {
     let catalog = catalog(&app).await;
-    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
+    let cfg = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Ok(enabled_models(&cfg, &catalog, now_unix()))
 }
 

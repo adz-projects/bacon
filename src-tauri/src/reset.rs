@@ -87,6 +87,8 @@ fn files_to_remove(dir: &Path, kind: ResetKind) -> Vec<std::path::PathBuf> {
         "bacon.db-shm",
         "bacon.db-journal",
         "sources",
+        // Copies of the notes made before updates.
+        crate::db::BACKUPS,
     ]
     .iter()
     .map(|n| dir.join(n))
@@ -145,6 +147,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("models")).unwrap();
         let gone = files_to_remove(dir.path(), ResetKind::Database);
         assert!(gone.contains(&dir.path().join("bacon.db")));
+        assert!(gone.contains(&dir.path().join("backups")));
         assert!(!gone.contains(&dir.path().join("config.json")));
         assert!(!gone.contains(&dir.path().join("models")));
     }

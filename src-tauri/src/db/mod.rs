@@ -54,20 +54,92 @@ pub async fn init(path: &Path) -> Result<SqlitePool, String> {
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_secs(5))
         .foreign_keys(true);
-    init_with_options(options).await
-}
-
-pub async fn init_with_options(options: SqliteConnectOptions) -> Result<SqlitePool, String> {
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(options)
         .await
-        .map_err(|e| format!("could not open the notes database: {e}"))?;
-    sqlx::migrate!("./migrations")
+        .map_err(|e| format!("Bacon could not open the notes database: {e}"))?;
+    let migrations = sqlx::migrate!("./migrations");
+    // An update is about to change the database: a copy first, so an update
+    // that goes wrong never costs a note.
+    if let Err(e) = back_up_before(&pool, path, &migrations).await {
+        tracing::warn!("no copy of the notes database before updating it: {e}");
+    }
+    migrations
         .run(&pool)
         .await
-        .map_err(|e| format!("could not migrate the notes database: {e}"))?;
+        .map_err(|e| format!("Bacon could not update the notes database: {e}"))?;
     Ok(pool)
+}
+
+/// Where copies of the database made before updates are kept, in the data dir.
+pub const BACKUPS: &str = "backups";
+/// How many of them are kept.
+const BACKUPS_KEPT: usize = 2;
+
+/// Copy the database when it holds notes and `migrations` would change it.
+async fn back_up_before(
+    pool: &SqlitePool,
+    path: &Path,
+    migrations: &sqlx::migrate::Migrator,
+) -> Result<(), String> {
+    let applied: Vec<i64> = match sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(versions) => versions,
+        // A new database: nothing to lose yet.
+        Err(_) => return Ok(()),
+    };
+    let Some(from) = applied.iter().max() else {
+        return Ok(());
+    };
+    if migrations.iter().all(|m| applied.contains(&m.version)) {
+        return Ok(());
+    }
+    let dir = path
+        .parent()
+        .ok_or("the database has no folder")?
+        .join(BACKUPS);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let copy = dir.join(format!("bacon-{stamp}-schema{from}.db"));
+    sqlx::query("VACUUM INTO ?")
+        .bind(copy.to_string_lossy().into_owned())
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::info!(
+        "copied the notes database to {} before updating it",
+        copy.display()
+    );
+    // Names sort by date: the oldest go.
+    let mut copies: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("bacon-"))
+        })
+        .collect();
+    copies.sort();
+    for old in copies.iter().rev().skip(BACKUPS_KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// Remove the copies made before updates: they hold the vault's notes as they
+/// were before it was encrypted.
+pub fn forget_backups() {
+    if let Ok(dir) = crate::config::config_dir() {
+        if let Err(e) = std::fs::remove_dir_all(dir.join(BACKUPS)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("could not remove the database copies: {e}");
+            }
+        }
+    }
 }
 
 /// In-memory pool for tests. One connection: each extra connection to
@@ -143,6 +215,7 @@ pub fn spawn_data_version_watcher(app: &AppHandle, db_path: std::path::PathBuf) 
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
+            vectors::release_idle();
             if conn.is_none() {
                 match open_watcher_connection(&db_path).await {
                     Ok(c) => {
@@ -219,6 +292,43 @@ pub fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_notes_are_copied_before_an_update_changes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bacon.db");
+        let pool = init(&path).await.unwrap();
+        notes::create_note(&pool, None, "Kept").await.unwrap();
+        // Up to date: nothing to copy.
+        let migrations = sqlx::migrate!("./migrations");
+        back_up_before(&pool, &path, &migrations).await.unwrap();
+        assert!(!dir.path().join(BACKUPS).exists());
+        // As a database from before the last migration would look.
+        sqlx::query(
+            "DELETE FROM _sqlx_migrations WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        back_up_before(&pool, &path, &migrations).await.unwrap();
+        let copy = std::fs::read_dir(dir.path().join(BACKUPS))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let saved = SqlitePoolOptions::new()
+            .connect_with(SqliteConnectOptions::new().filename(&copy))
+            .await
+            .unwrap();
+        let title: String = sqlx::query_scalar("SELECT title FROM notes")
+            .fetch_one(&saved)
+            .await
+            .unwrap();
+        assert_eq!(title, "Kept");
+        saved.close().await;
+        pool.close().await;
+    }
 
     #[tokio::test]
     async fn migrations_create_general_and_vault_folders() {

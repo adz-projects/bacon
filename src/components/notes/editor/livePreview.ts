@@ -320,6 +320,27 @@ function build(view: EditorView): DecorationSet {
   // list's line span.
   const lazyLines = new Set<number>();
   const topLists: { first: number; last: number }[] = [];
+  // Each numbered list's items, read once however many of them are drawn.
+  const numbered = new Map<number, { index: Map<number, number>; base: number }>();
+  const numberedList = (list: SyntaxNode) => {
+    let known = numbered.get(list.from);
+    if (!known) {
+      const index = new Map<number, number>();
+      let base = 1;
+      for (let c = list.firstChild; c; c = c.nextSibling) {
+        const m = c.firstChild;
+        if (m?.name !== 'ListMark') continue;
+        if (index.size === 0) {
+          const start = parseInt(doc.sliceString(m.from, m.to), 10);
+          base = Number.isFinite(start) ? start : 1;
+        }
+        index.set(m.from, index.size);
+      }
+      known = { index, base };
+      numbered.set(list.from, known);
+    }
+    return known;
+  };
 
   const addLineClass = (from: number, to: number, cls: string) => {
     const first = doc.lineAt(from).number;
@@ -513,17 +534,9 @@ function build(view: EditorView): DecorationSet {
           let width = BULLET_WIDTH;
           let numberLabel = doc.sliceString(mark.from, mark.to);
           if (ordered && item.parent) {
-            const siblings: SyntaxNode[] = [];
-            for (let c = item.parent.firstChild; c; c = c.nextSibling) {
-              const m = c.firstChild;
-              if (m?.name === 'ListMark') siblings.push(m);
-            }
-            const first = siblings[0];
-            const start = first ? parseInt(doc.sliceString(first.from, first.to), 10) : 1;
-            const base = Number.isFinite(start) ? start : 1;
-            const index = siblings.findIndex((m) => m.from === mark.from);
-            numberLabel = String(base + Math.max(0, index)) + numberLabel.slice(-1);
-            width = Math.max(BULLET_WIDTH, numberWidth(String(base + siblings.length - 1)));
+            const { index, base } = numberedList(item.parent);
+            numberLabel = String(base + (index.get(mark.from) ?? 0)) + numberLabel.slice(-1);
+            width = Math.max(BULLET_WIDTH, numberWidth(String(base + index.size - 1)));
           }
           const markLine = doc.lineAt(mark.from);
           const lastLine = doc.lineAt(Math.max(mark.from, item.to - 1));

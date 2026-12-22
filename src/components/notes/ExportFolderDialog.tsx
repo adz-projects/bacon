@@ -40,9 +40,9 @@ export default function ExportFolderDialog({
     let current = true;
     setPreview(null);
     void (async () => {
-      await useNotesStore.getState().flushEditor();
-      if (!current) return;
       try {
+        await useNotesStore.getState().flushEditor();
+        if (!current) return;
         const p = await ipc.previewFolderDocx(folderId, includeSubfolders, order);
         if (current) setPreview(p);
       } catch (e) {

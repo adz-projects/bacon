@@ -563,6 +563,13 @@ export interface CritiqueMarked {
   retired: number;
 }
 
+/** What saving the open note came to. */
+export interface SaveOutcome {
+  note: Note;
+  /** The note had changed since the edit began: nothing was written. */
+  changed: boolean;
+}
+
 export interface PartnerDone {
   note_id: string;
   text: string;

@@ -312,10 +312,7 @@ pub async fn critique_with_partner(
             Err(e) => PartnerReply::failed(e),
         };
         crate::turns::finish(&key);
-        let _ = app.emit(
-            "partner://done",
-            json!({ "note_id": note_id, "reply": reply }),
-        );
+        emit_done(&app, &note_id, &reply);
     });
     Ok(())
 }
@@ -328,8 +325,6 @@ async fn run_critique_cartridge(
     note_id: &str,
     message: &str,
 ) -> Result<PartnerReply, String> {
-    use crate::bigtiny::cartridges;
-
     let pool = pool(app)?;
     refuse_in_vault(&pool, note_id).await?;
     let note = notes::get(&pool, note_id).await?;
@@ -355,18 +350,8 @@ async fn run_critique_cartridge(
         model: partner.chosen_model(),
         effort: None,
     };
-    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-    let planned = failover::plan(&cfg, crate::config::ModelUse::Partner, Some(&chosen))?;
-    let candidate = &planned[0];
-    client
-        .patch_json(
-            &format!("/api/chat/{session_id}/config"),
-            &json!({
-                "provider": candidate.provider_id,
-                "model": candidate.model,
-            }),
-        )
-        .await?;
+    let models =
+        failover::models_to_try(app, crate::config::ModelUse::Partner, Some(&chosen)).await?;
 
     let doc = if note.title.trim().is_empty() {
         note.body_md.clone()
@@ -380,145 +365,244 @@ async fn run_critique_cartridge(
     } else {
         format!("Critique: {message}")
     };
-    let variant = cartridges::wants_factcheck(message).then_some(cartridges::FACTCHECK_VARIANT);
-
-    let initial = cartridges::start(
-        &client,
-        &session_id,
-        cartridges::CRITIQUE_COMMAND,
+    let documents = [doc];
+    let run = CritiqueRun {
+        app,
+        client: &client,
+        note_id,
+        session_id: &session_id,
+        key: &key,
         message,
-        &[doc],
-        variant,
-        Some(&stored_message),
-    )
-    .await?;
-
-    let run_id = initial
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "The engine did not return a critique run id.".to_string())?
-        .to_string();
-    crate::turns::attach_run(&key, &session_id, &run_id);
-
-    // If Stop was pressed while starting, cancel immediately.
-    if crate::turns::stopped(&key) {
-        cartridges::cancel_run(&client, &run_id).await;
-        return Ok(PartnerReply::stopped(String::new()));
-    }
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    app.state::<AppState>()
-        .cartridge_watchers
-        .lock()
-        .unwrap()
-        .insert(run_id.clone(), tx);
-
-    struct WatcherGuard {
-        app: AppHandle,
-        run_id: String,
-    }
-    impl Drop for WatcherGuard {
-        fn drop(&mut self) {
-            self.app
-                .state::<AppState>()
-                .cartridge_watchers
-                .lock()
-                .unwrap()
-                .remove(&self.run_id);
-        }
-    }
-    let _guard = WatcherGuard {
-        app: app.clone(),
-        run_id: run_id.clone(),
+        stored_message: &stored_message,
+        documents: &documents,
     };
+    failover::run_ranked(
+        &models,
+        |candidate| {
+            let candidate = candidate.clone();
+            let (client, session_id) = (&client, &session_id);
+            async move { failover::pin_model(client, session_id, &candidate).await }
+        },
+        |_, _| run.attempt(),
+        |switched| {
+            emit_partner_status(
+                app,
+                note_id,
+                format!("Switching to {}…", switched.to),
+                StatusPhase::Thinking,
+            );
+            let _ = app.emit("providers://failover", switched);
+        },
+    )
+    .await
+}
 
-    let mut last_status = String::new();
-    let mut streamed = String::new();
+/// How long the engine may go without answering before a critique is given up.
+const RUN_UNREACHABLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-    // Emit initial status and re-fetch once right after registering the watcher
-    // so a fast transition cannot slip between `start()` and subscribe.
-    let mut current_view = Some(cartridges::get_run(&client, &run_id).await.unwrap_or(initial));
+/// One critique, ready to be run on whichever model is pinned.
+struct CritiqueRun<'a> {
+    app: &'a AppHandle,
+    client: &'a crate::bigtiny::client::BigTinyClient,
+    note_id: &'a str,
+    session_id: &'a str,
+    /// The turn's key: Stop marks it.
+    key: &'a str,
+    message: &'a str,
+    stored_message: &'a str,
+    documents: &'a [String],
+}
 
-    loop {
-        let view = match current_view.take() {
-            Some(v) => v,
-            None => match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
-                Ok(Some(v)) => v,
-                Ok(None) => return Ok(PartnerReply::failed("Critique stream closed.".to_string())),
-                Err(_) => match cartridges::get_run(&client, &run_id).await {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                },
-            },
-        };
+impl CritiqueRun<'_> {
+    /// Start the run and follow it to its end. A model that failed without
+    /// writing anything is a `Failover`: the fallback may do better.
+    async fn attempt(&self) -> Result<failover::Step<PartnerReply>, String> {
+        use crate::bigtiny::cartridges;
+        use failover::Step;
 
-        let status = view.get("status").and_then(Value::as_str).unwrap_or("running");
-        if status == "running" {
-            let (line, phase) = cartridges::status_line(&view);
-            if line != last_status {
-                last_status = line.clone();
-                emit_partner_status(app, note_id, line, phase);
-            }
-            if let Some(cur_text) = view
-                .get("current")
-                .and_then(|c| c.get("text"))
-                .and_then(Value::as_str)
-            {
-                if cur_text.len() > streamed.len() && cur_text.starts_with(&streamed) {
-                    let delta = &cur_text[streamed.len()..];
-                    streamed.push_str(delta);
-                    let _ = app.emit(
-                        "partner://delta",
-                        json!({ "note_id": note_id, "text": delta }),
-                    );
-                } else if cur_text.is_empty() && !streamed.is_empty() {
-                    streamed.clear();
-                } else if !cur_text.is_empty() && cur_text != streamed {
-                    streamed = cur_text.to_string();
-                }
-            }
-            continue;
+        let CritiqueRun {
+            app,
+            client,
+            note_id,
+            session_id,
+            key,
+            ..
+        } = *self;
+        if crate::turns::stopped(key) {
+            return Ok(Step::Done(PartnerReply::stopped(String::new())));
+        }
+        let variant =
+            cartridges::wants_factcheck(self.message).then_some(cartridges::FACTCHECK_VARIANT);
+        let initial = cartridges::start(
+            client,
+            session_id,
+            cartridges::CRITIQUE_COMMAND,
+            self.message,
+            self.documents,
+            variant,
+            Some(self.stored_message),
+        )
+        .await?;
+
+        let run_id = initial
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "The engine did not return a critique run id.".to_string())?
+            .to_string();
+        crate::turns::attach_run(key, session_id, &run_id);
+
+        // If Stop was pressed while starting, cancel immediately.
+        if crate::turns::stopped(key) {
+            cartridges::cancel_run(client, &run_id).await;
+            return Ok(Step::Done(PartnerReply::stopped(String::new())));
         }
 
-        return match status {
-            "done" => {
-                let text = view
-                    .get("deliverable")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&streamed)
-                    .to_string();
-                let used_web = view
-                    .get("variant")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| v == cartridges::FACTCHECK_VARIANT);
-                Ok(PartnerReply {
-                    text,
-                    context_used: Some(crate::prompts::ContextUsed {
-                        sources: 0,
-                        style_sheet: false,
-                        author_samples: 0,
-                        open_comments: 0,
-                        protected: 0,
-                        web_enabled: used_web,
-                        craft_only: false,
-                        note_mode: "full".to_string(),
-                    }),
-                    ..Default::default()
-                })
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        app.state::<AppState>()
+            .cartridge_watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(run_id.clone(), tx);
+
+        struct WatcherGuard {
+            app: AppHandle,
+            run_id: String,
+        }
+        impl Drop for WatcherGuard {
+            fn drop(&mut self) {
+                self.app
+                    .state::<AppState>()
+                    .cartridge_watchers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.run_id);
             }
-            "cancelled" => Ok(PartnerReply::stopped(streamed)),
-            "interrupted" => Ok(PartnerReply::failed(
-                "The critique was interrupted before it finished. Try again.".to_string(),
-            )),
-            _ => {
-                let err = view
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("The critique could not finish.")
-                    .to_string();
-                Ok(PartnerReply::failed(err))
-            }
+        }
+        let _guard = WatcherGuard {
+            app: app.clone(),
+            run_id: run_id.clone(),
         };
+
+        let mut last_status = String::new();
+        let mut streamed = String::new();
+
+        // Emit initial status and re-fetch once right after registering the watcher
+        // so a fast transition cannot slip between `start()` and subscribe.
+        let mut current_view = Some(
+            cartridges::get_run(client, &run_id)
+                .await
+                .unwrap_or(initial),
+        );
+        let mut last_heard = std::time::Instant::now();
+
+        loop {
+            // Stop works here even when the engine is not there to be told.
+            if crate::turns::stopped(key) {
+                cartridges::cancel_run(client, &run_id).await;
+                return Ok(Step::Done(PartnerReply::stopped(streamed)));
+            }
+            let view = match current_view.take() {
+                Some(v) => v,
+                None => {
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
+                        Ok(Some(v)) => v,
+                        Ok(None) => {
+                            return Err("The critique lost its connection. Try again.".to_string())
+                        }
+                        Err(_) => match cartridges::get_run(client, &run_id).await {
+                            Ok(v) => v,
+                            Err(e) if last_heard.elapsed() < RUN_UNREACHABLE => {
+                                tracing::debug!("critique run {run_id} could not be read: {e}");
+                                continue;
+                            }
+                            Err(e) => {
+                                tracing::warn!("critique run {run_id} given up: {e}");
+                                return Err(
+                            "Bacon's engine stopped answering during the critique. Try again."
+                                .to_string(),
+                        );
+                            }
+                        },
+                    }
+                }
+            };
+            last_heard = std::time::Instant::now();
+
+            let status = view
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("running");
+            if status == "running" {
+                let (line, phase) = cartridges::status_line(&view);
+                if line != last_status {
+                    last_status = line.clone();
+                    emit_partner_status(app, note_id, line, phase);
+                }
+                if let Some(cur_text) = view
+                    .get("current")
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    if cur_text.len() > streamed.len() && cur_text.starts_with(&streamed) {
+                        let delta = &cur_text[streamed.len()..];
+                        streamed.push_str(delta);
+                        let _ = app.emit(
+                            "partner://delta",
+                            json!({ "note_id": note_id, "text": delta }),
+                        );
+                    } else if cur_text.is_empty() && !streamed.is_empty() {
+                        streamed.clear();
+                    } else if !cur_text.is_empty() && cur_text != streamed {
+                        streamed = cur_text.to_string();
+                    }
+                }
+                continue;
+            }
+
+            return match status {
+                "done" => {
+                    let text = view
+                        .get("deliverable")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&streamed)
+                        .to_string();
+                    let used_web = view
+                        .get("variant")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v == cartridges::FACTCHECK_VARIANT);
+                    Ok(Step::Done(PartnerReply {
+                        text,
+                        context_used: Some(crate::prompts::ContextUsed {
+                            sources: 0,
+                            style_sheet: false,
+                            author_samples: 0,
+                            open_comments: 0,
+                            protected: 0,
+                            web_enabled: used_web,
+                            craft_only: false,
+                            note_mode: "full".to_string(),
+                        }),
+                        ..Default::default()
+                    }))
+                }
+                "cancelled" => Ok(Step::Done(PartnerReply::stopped(streamed))),
+                "interrupted" => {
+                    Err("The critique was interrupted before it finished. Try again.".to_string())
+                }
+                _ => {
+                    let err = view
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("The critique could not finish.")
+                        .to_string();
+                    if streamed.trim().is_empty() {
+                        Ok(Step::Failover(err))
+                    } else {
+                        Ok(Step::Done(PartnerReply::failed(err)))
+                    }
+                }
+            };
+        }
     }
 }
 
@@ -650,13 +734,14 @@ async fn run_partner_turn(
     emit_done(app, note_id, &reply);
 }
 
-async fn open_threads_context(
+/// The note's open comments, one entry each, and how many there are.
+async fn open_threads(
     pool: &sqlx::SqlitePool,
     client: Option<&crate::bigtiny::client::BigTinyClient>,
     note_id: &str,
-) -> String {
+) -> (String, usize) {
     let Ok(threads) = comments::list_threads(pool, note_id).await else {
-        return String::new();
+        return (String::new(), 0);
     };
     let open: Vec<_> = threads
         .into_iter()
@@ -665,12 +750,12 @@ async fn open_threads_context(
         .take(12)
         .collect();
     if open.is_empty() {
-        return String::new();
+        return (String::new(), 0);
     }
     // Fetch all open thread histories concurrently instead of sequentially.
     let histories = futures_util::future::join_all(open.iter().map(|t| async move {
         match (t.session_id.as_deref(), client) {
-            (Some(sid), Some(c)) => chat::history(c, sid).await.ok(),
+            (Some(sid), Some(c)) => chat::recent_history(c, sid).await.ok(),
             _ => None,
         }
     }))
@@ -708,13 +793,22 @@ async fn open_threads_context(
         }
         entries.push(lines.join("\n"));
     }
+    (entries.join("\n"), entries.len())
+}
+
+fn open_comments_block(entries: &str, sent: &Sent) -> String {
+    if entries.is_empty() {
+        return "OPEN MARGIN COMMENTS\nThe note has none now: the ones given earlier were resolved \
+                or removed.\n\n"
+            .to_string();
+    }
     format!(
         "OPEN MARGIN COMMENTS\n\
          These open comment threads and margin notes sit on passages of this note. Know they exist \
          when the user refers to them or asks you to address them; during Revise, still obey THE \
          FIRST RULE and only edit passages the user asked to change.\n\
-         <open_comments>\n{}\n</open_comments>\n\n",
-        entries.join("\n")
+         {}\n\n",
+        crate::note_context::element("open_comments", entries, sent)
     )
 }
 
@@ -783,6 +877,13 @@ async fn partner_turn(
     let craft_only = turn == Turn::Chat
         && crate::prompts::is_craft_request(message)
         && !hits.iter().any(|h| h.score >= 0.025);
+    // A write reads its material whole; a chat turn is not sent the passages
+    // the conversation already holds.
+    let passages = if turn == Turn::Chat && !craft_only {
+        crate::note_context::Passages::plan(&session_id, &mut hits)
+    } else {
+        Default::default()
+    };
     let (context, allowed) = if craft_only {
         hits.clear();
         (String::new(), std::collections::HashSet::new())
@@ -821,17 +922,27 @@ async fn partner_turn(
     let protected = partners::get_protected(&pool, note_id)
         .await
         .unwrap_or_default();
-    let open_comments = if critiquing {
-        String::new()
+    let (comment_entries, open_comment_count) = if critiquing {
+        (String::new(), 0)
     } else {
-        open_threads_context(&pool, Some(&client), note_id).await
+        open_threads(&pool, Some(&client), note_id).await
     };
-    let open_comment_count = if open_comments.is_empty() {
-        0
-    } else {
-        open_comments.matches("\n- Passage: ").count()
-    };
-    if !open_comments.is_empty() {
+    // Said again only when they changed; a write reads them whole.
+    let comments_sent = (!critiquing
+        && (open_comment_count > 0
+            || crate::note_context::has_seen(&session_id, crate::note_context::COMMENTS)))
+    .then(|| {
+        if turn == Turn::Chat && open_comment_count > 0 {
+            crate::note_context::plan(&session_id, crate::note_context::COMMENTS, &comment_entries)
+        } else {
+            Sent::Full
+        }
+    });
+    let open_comments = comments_sent
+        .as_ref()
+        .map(|sent| open_comments_block(&comment_entries, sent))
+        .unwrap_or_default();
+    if open_comment_count > 0 {
         emit_partner_status(app, note_id, "Reading margin comments…", StatusPhase::Prep);
     }
     let (note_for_prompt, selected_quote) = match &selection {
@@ -858,7 +969,7 @@ async fn partner_turn(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .web_tools_enabled;
     let context_used = crate::prompts::ContextUsed {
         sources: hits.len(),
@@ -873,12 +984,12 @@ async fn partner_turn(
         craft_only,
         note_mode: crate::prompts::ContextUsed::note_mode_of(&sent),
     };
-    let persona = match turn {
-        Turn::Chat => partner_chat_persona(web_enabled, true, craft_only),
-        Turn::CritiqueBrief | Turn::CritiqueRun => CRITIQUE_FRAME.to_string(),
-        _ => partner_write_persona(web_enabled, craft_only),
+    let persona = if critiquing {
+        CRITIQUE_FRAME.to_string()
+    } else {
+        partner_persona(web_enabled)
     };
-    failover::pin_persona(&client, &session_id, &persona).await;
+    failover::pin_persona(&client, &session_id, &persona).await?;
 
     let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
     let prompt = crate::grants::annotate(
@@ -960,11 +1071,19 @@ async fn partner_turn(
     )
     .await
     .inspect_err(|_| crate::note_context::forget(&session_id))?;
-    author.settle(
-        &session_id,
-        !outcome.text.trim().is_empty(),
-        outcome.compacted,
-    );
+    let got_through = !outcome.text.trim().is_empty();
+    author.settle(&session_id, got_through, outcome.compacted);
+    passages.settle(&session_id, got_through, outcome.compacted);
+    if let Some(sent) = &comments_sent {
+        crate::note_context::settle(
+            &session_id,
+            crate::note_context::COMMENTS,
+            &comment_entries,
+            sent,
+            got_through,
+            outcome.compacted,
+        );
+    }
     crate::note_context::settle(
         &session_id,
         crate::note_context::NOTE,
@@ -1368,7 +1487,7 @@ async fn revision_cue(
     client: &crate::bigtiny::client::BigTinyClient,
     session_id: &str,
 ) -> Option<String> {
-    let history = chat::history(client, session_id).await.ok()?;
+    let history = chat::recent_history(client, session_id).await.ok()?;
     history
         .into_iter()
         .rev()
@@ -1429,6 +1548,7 @@ fn emit_done(app: &AppHandle, note_id: &str, reply: &PartnerReply) {
             "protected_touched": reply.protected_touched,
             "stopped": reply.stopped,
             "revision": reply.revision,
+            "context_used": reply.context_used,
         }),
     );
 }
@@ -1506,67 +1626,48 @@ fn split_title(body: &str) -> (String, String) {
     }
 }
 
-/// Static system persona for Partner CHAT turns (sent via `persona_override`,
-/// never carrying `draft` block instructions that cause stray fences in chat).
-fn partner_chat_persona(include_web: bool, shortened_note: bool, craft_only: bool) -> String {
+/// The partner's standing instructions, the same for planning and for writing:
+/// they sit ahead of the whole conversation, so one that changed with the kind
+/// of turn would have the provider read all of it again. What this turn is, is
+/// said in its message (`CHAT_ONLY`, or YOUR TASK NOW), which is also where the
+/// labelled blocks are described — a chat turn never hears of them.
+fn partner_persona(include_web: bool) -> String {
     let sourcing = crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
-        fence_exclusion: "never inside a `draft` fence",
+        fence_exclusion: "never inside a `draft` fence or any other block Bacon asked for",
         include_web,
-        shortened_note,
-        craft_only,
+        shortened_note: true,
     });
     format!(
         "You are the user's writing partner in their markdown notebook. You think with them about \
-         what they want to write. Write the way a knowledgeable colleague writes to someone they \
-         respect: direct, natural prose, with no labeled sections, boilerplate, or disclaimers.\n\n\
+         what they want to write, and write on their behalf when they ask you to. Write the way a \
+         knowledgeable colleague writes to someone they respect: direct, natural prose, with no \
+         labeled sections, boilerplate, or disclaimers.\n\n\
          {calibrated}\n\n\
          {partner_voice}\n\n\
          PLANNING\n\
          When the user is sketching what to write, draw out what only they know: purpose, \
          audience, what the reader should take away, the claim and its support. The plan lives in \
          this conversation; when asked, summarize it. Do not write the whole piece in chat.\n\n\
-         CHAT VS. NOTE CHANGES\n\
+         CHAT TURNS (the message says THIS TURN IS CHAT)\n\
          - This conversation cannot edit the note directly. Never say or imply that you have \
          written, added, inserted, revised, updated, edited or saved anything in the note. \
          When the user asks for a change, describe what you would change (or show just the short \
          passage asked for) and mention they can use Revise (Write for an empty note, or Save as \
          new note) — or click Revise with this.\n\
          - Critique runs as a one-shot editorial critique from the Critique menu (with automatic \
-         web fact-checking when asked to verify sources or claims).\n\
+         web fact-checking when asked to verify sources or claims).\n\n\
+         WRITING ON THE USER'S BEHALF (the message gives YOUR TASK NOW)\n\
+         - The user pressed Write, Revise or Save as new note. Follow the task exactly, including \
+         the one labelled block it asks for: Bacon reads that block and does the rest.\n\
+         - Outside the block, say briefly what you did, then separately list anything you noticed \
+         but did NOT change, and name what still needs the user's own input.\n\n\
+         ALWAYS\n\
          - Never invent facts, quotations, sources or citations. Ground claims in the library \
          passages where they cover the point; where they do not, say what is missing.\n\n\
          {sourcing}\n\n\
          {external}",
         calibrated = crate::prompts::CALIBRATED_CORE,
         partner_voice = crate::prompts::PARTNER_VOICE,
-        external = crate::prompts::EXTERNAL_FILES_RULE,
-    )
-}
-
-/// Static system persona for Partner WRITE / REVISE / SAVE AS NEW NOTE turns
-/// (always receives the full note, so no diff/unchanged wording is included).
-fn partner_write_persona(include_web: bool, craft_only: bool) -> String {
-    let sourcing = crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
-        fence_exclusion: "never inside a `draft` or `newnote` fence",
-        include_web,
-        shortened_note: false,
-        craft_only,
-    });
-    format!(
-        "You are the user's writing partner in their markdown notebook, executing an explicit \
-         Write, Revise or Save as new note request. Write the way a knowledgeable colleague writes \
-         to someone they respect: direct, natural prose, with no boilerplate or disclaimers.\n\n\
-         {calibrated}\n\n\
-         WRITING ON THE USER'S BEHALF\n\
-         - Follow the task instructions exactly: Write returns the whole note in a `draft` block; \
-         Revise returns only the changes as SEARCH/REPLACE blocks in an `edits` block; Save as new \
-         note returns the new note in a `newnote` block.\n\
-         - Outside the block, say briefly what you did, then separately list anything you noticed \
-         but did NOT change, and name what still needs the user's own input.\n\
-         - Never invent facts, quotations, sources or citations.\n\n\
-         {sourcing}\n\n\
-         {external}",
-        calibrated = crate::prompts::CALIBRATED_CORE,
         external = crate::prompts::EXTERNAL_FILES_RULE,
     )
 }
@@ -1598,7 +1699,7 @@ fn partner_chat_turn_prompt_with(
         })
         .unwrap_or_default();
     let passages_block = if craft_only {
-        String::new()
+        format!("{}\n\n", crate::prompts::CRAFT_TURN)
     } else {
         let p = if passages.trim().is_empty() {
             "(nothing in the rest of the library matched this message)\n"
@@ -1722,7 +1823,7 @@ fn partner_prompt_with(
 ) -> String {
     format!(
         "{}\n\n{}",
-        partner_chat_persona(true, true, false),
+        partner_persona(true),
         partner_chat_turn_prompt_with(
             title,
             body,
@@ -1764,7 +1865,7 @@ fn partner_write_prompt_with(
 ) -> String {
     format!(
         "{}\n\n{}",
-        partner_write_persona(true, false),
+        partner_persona(true),
         partner_write_turn_prompt_with(
             turn,
             title,
@@ -1785,7 +1886,6 @@ fn partner_sourcing() -> String {
         fence_exclusion: "never inside a `draft` fence",
         include_web: true,
         shortened_note: false,
-        craft_only: false,
     })
 }
 

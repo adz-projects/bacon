@@ -96,7 +96,7 @@ export default function ExportNoteDialog({
       const newBody = fresh.body_md.replace(re, `![${alt}](${src})`);
       const updated = await ipc.updateNote(note.id, null, newBody);
       if (useNotesStore.getState().currentNote?.id === note.id) {
-        useNotesStore.setState({ currentNote: updated, dirty: false });
+        useNotesStore.getState().adoptNote(updated);
       }
       setAlts((prev) => {
         const next = { ...prev };

@@ -138,7 +138,7 @@ pub async fn load_item_content(
 
 fn current_organize_label(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.ai_defaults
         .organize
         .model

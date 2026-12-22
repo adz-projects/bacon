@@ -46,7 +46,7 @@ pub async fn delete_mcp_server(app: AppHandle, id: String) -> Result<(), String>
     let client = ensure_client(&app)?;
     mcp::delete_server(&client, &id).await?;
     let state = app.state::<AppState>();
-    let mut cfg = state.config.lock().unwrap();
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     if cfg.partner_mcp_servers.contains(&id) {
         cfg.partner_mcp_servers.retain(|s| s != &id);
         config::save(&cfg)?;
@@ -62,7 +62,7 @@ pub async fn get_partner_mcp_servers(app: AppHandle) -> Result<Vec<String>, Stri
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .partner_mcp_servers
         .clone())
 }
@@ -72,7 +72,7 @@ pub async fn get_partner_mcp_servers(app: AppHandle) -> Result<Vec<String>, Stri
 #[tauri::command]
 pub async fn set_mcp_server_partner(app: AppHandle, id: String, on: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let mut cfg = state.config.lock().unwrap();
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.partner_mcp_servers.retain(|s| s != &id);
     if on {
         cfg.partner_mcp_servers.push(id);
@@ -106,7 +106,7 @@ pub async fn get_kitty_tools_enabled(app: AppHandle) -> Result<bool, String> {
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .kitty_tools_enabled)
 }
 
@@ -116,7 +116,7 @@ pub async fn get_web_tools_enabled(app: AppHandle) -> Result<bool, String> {
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .web_tools_enabled)
 }
 
@@ -126,7 +126,7 @@ pub async fn get_web_tools_enabled(app: AppHandle) -> Result<bool, String> {
 pub async fn set_web_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     {
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.web_tools_enabled = enabled;
         config::save(&cfg)?;
     }
@@ -166,7 +166,7 @@ pub async fn set_brave_key(app: AppHandle, api_key: Option<String>) -> Result<()
 pub async fn set_kitty_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     {
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.kitty_tools_enabled = enabled;
         config::save(&cfg)?;
     }

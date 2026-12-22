@@ -42,7 +42,7 @@ impl Drop for InFlightGuard {
 
 fn auto_sort_enabled(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.filing.auto_sort
         && cfg
             .ai_defaults
@@ -285,7 +285,7 @@ pub async fn migration_preview(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .author_context_tag
         .clone();
     crate::sorting::migrate::migration_preview(&pool, &author_tag).await
@@ -301,7 +301,7 @@ pub async fn start_library_migration(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .author_context_tag
         .clone();
     crate::sorting::migrate::run_migration(&app, &pool, &options, &author_tag).await

@@ -81,7 +81,7 @@ text. PDF passages carry a page number; a passage marked \"vision-read\" was tra
 image by a model, so it may contain mistakes.
 - PASSAGES are the unit you can read: notes and sources are split into passages of roughly a \
 paragraph or two. Every passage has an id: `note:<note id>:<n>` for a note, `source:<source id>:<n>` \
-for a source. The ids in the library map below are the note and source ids, so you can tell which \
+for a source. The ids in the library map are the note and source ids, so you can tell which \
 document a passage belongs to.
 
 WHAT YOU ARE GIVEN EACH TIME
@@ -97,7 +97,7 @@ in the map whose text is not among the passages has NOT been read by you for thi
 
 You cannot browse files, run tools or search further yourself. If the answer is probably in a \
 document the map shows but no passage from it was supplied, ask Bacon to read it as READING MORE \
-below describes when that section is there; otherwise say which document and suggest asking about \
+describes, when these instructions have that section; otherwise say which document and suggest asking about \
 it by name (a question that names a document pulls it in).
 
 CITING
@@ -408,7 +408,10 @@ pub async fn retrieve(
     };
     match embeddings::embed_texts(&client, std::slice::from_ref(&query.to_string())).await {
         Ok(Some(batch)) if !batch.embeddings.is_empty() => {
-            *app.state::<AppState>().embedding_model.lock().unwrap() = Some(batch.model.clone());
+            *app.state::<AppState>()
+                .embedding_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(batch.model.clone());
             let vector_hits =
                 search::vector(pool, &batch.embeddings[0], &batch.model, scope, limit).await?;
             Ok(search::fuse(keyword_hits, vector_hits, limit))

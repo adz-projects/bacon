@@ -118,7 +118,7 @@ fn nearest(levels: &[String], wanted: &str) -> Option<String> {
 pub async fn ensure_caps(app: &AppHandle, provider_id: &str, model: &str) {
     let (missing, stale) = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         match caps_for(&cfg, provider_id, model) {
             None => (cfg.providers.iter().any(|p| p.id == provider_id), false),
             Some(c) => (
@@ -142,7 +142,7 @@ pub async fn detect_model(app: &AppHandle, provider_id: &str, model: &str) -> bo
     let key = effort_key(provider_id, model);
     let claimed = DETECTING
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashSet::new)
         .insert(key.clone());
     if !claimed {
@@ -150,7 +150,7 @@ pub async fn detect_model(app: &AppHandle, provider_id: &str, model: &str) -> bo
     }
     let card = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.providers.iter().find(|p| p.id == provider_id).map(|p| {
             let base_url = with_scheme(&p.base_url);
             CardSnapshot {
@@ -165,7 +165,7 @@ pub async fn detect_model(app: &AppHandle, provider_id: &str, model: &str) -> bo
         Some(card) => run_detection(app, &card).await,
         None => false,
     };
-    if let Some(set) = DETECTING.lock().unwrap().as_mut() {
+    if let Some(set) = DETECTING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(&key);
     }
     let _ = app.emit(
@@ -179,7 +179,10 @@ async fn run_detection(app: &AppHandle, card: &CardSnapshot) -> bool {
     let catalog = {
         let state = app.state::<AppState>();
         crate::openrouter::catalog::ensure_catalog_fresh(&state).await;
-        let guard = state.openrouter_catalog.lock().unwrap();
+        let guard = state
+            .openrouter_catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .as_ref()
             .map(|c| c.entries.clone())
@@ -205,7 +208,7 @@ async fn run_detection(app: &AppHandle, card: &CardSnapshot) -> bool {
                 "reasoning levels not detected"
             );
             let state = app.state::<AppState>();
-            let mut cfg = state.config.lock().unwrap();
+            let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = cfg.effort_caps.get_mut(&effort_key(&card.id, &card.model)) {
                 if c.stale {
                     c.stale = false;
@@ -225,7 +228,7 @@ async fn run_detection(app: &AppHandle, card: &CardSnapshot) -> bool {
     );
     let (changed, resync) = {
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let key = effort_key(&card.id, &card.model);
         let prev = cfg.effort_caps.get(&key).cloned();
         let changed = prev.as_ref().map_or(true, |p| {
@@ -292,7 +295,7 @@ fn with_scheme(base_url: &str) -> String {
 pub async fn detect_all(app: &AppHandle, only_missing: bool) {
     let models: Vec<crate::config::ModelRef> = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         models_in_use(&cfg)
             .into_iter()
             .filter(|m| !only_missing || caps_for(&cfg, &m.provider_id, &m.model).is_none())
@@ -317,7 +320,7 @@ pub fn spawn_detect_missing(app: &AppHandle) {
 pub fn on_effort_rejected(app: &AppHandle, provider_id: &str, model: &str) {
     {
         let state = app.state::<AppState>();
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cfg.effort_caps.get_mut(&effort_key(provider_id, model)) {
             c.stale = true;
             let _ = crate::config::save(&cfg);
@@ -394,7 +397,7 @@ pub async fn card_effort_options(
 ) -> Result<CardEffort, String> {
     ensure_caps(&app, &provider_id, &model).await;
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     Ok(card_effort(&cfg, &provider_id, &model))
 }
 
@@ -407,7 +410,7 @@ pub async fn redetect_effort(
 ) -> Result<CardEffort, String> {
     detect_model(&app, &provider_id, &model).await;
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     Ok(card_effort(&cfg, &provider_id, &model))
 }
 

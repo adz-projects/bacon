@@ -145,7 +145,7 @@ pub struct ApprovalPrompt {
 pub enum PauseOutcome {
     AutoAllow,
     AutoDeny(String),
-    AskUser(ApprovalPrompt),
+    AskUser(Box<ApprovalPrompt>),
 }
 
 /// Context needed to evaluate one paused tool call.
@@ -191,10 +191,11 @@ pub fn evaluate_pause(ctx: &PauseContext<'_>) -> PauseOutcome {
             Vec::new(),
             ctx.engine_reason.map(str::trim).filter(|s| !s.is_empty()),
         );
-        return PauseOutcome::AskUser(prompt);
+        return PauseOutcome::AskUser(Box::new(prompt));
     }
 
-    let mut all_grants: Vec<PathBuf> = Vec::with_capacity(ctx.granted.len() + ctx.saved_rules.len());
+    let mut all_grants: Vec<PathBuf> =
+        Vec::with_capacity(ctx.granted.len() + ctx.saved_rules.len());
     all_grants.extend_from_slice(ctx.granted);
     all_grants.extend_from_slice(ctx.saved_rules);
 
@@ -210,13 +211,15 @@ pub fn evaluate_pause(ctx: &PauseContext<'_>) -> PauseOutcome {
         Decision::Deny(reason) => {
             let can_ask_read = READ_TOOLS.contains(&ctx.tool_name)
                 && !paths.is_empty()
-                && paths.iter().all(|p| is_absolute_no_escape(p) && !is_private_file(p));
+                && paths
+                    .iter()
+                    .all(|p| is_absolute_no_escape(p) && !is_private_file(p));
             if !can_ask_read {
                 return PauseOutcome::AutoDeny(reason);
             }
             let proposals = proposals_for_call(ctx.tool_name, &paths);
             let prompt = build_prompt(ctx, paths, proposals, None);
-            PauseOutcome::AskUser(prompt)
+            PauseOutcome::AskUser(Box::new(prompt))
         }
     }
 }
@@ -400,7 +403,10 @@ impl ParsedPath {
                 if take == 0 {
                     format!("\\\\{server}\\{share}")
                 } else {
-                    format!("\\\\{server}\\{share}\\{}", self.segments[..take].join("\\"))
+                    format!(
+                        "\\\\{server}\\{share}\\{}",
+                        self.segments[..take].join("\\")
+                    )
                 }
             }
             PathRoot::Unix => {
@@ -467,10 +473,8 @@ fn parse_abs_path(raw: &str) -> Option<ParsedPath> {
             sep: '\\',
             segments,
         });
-    } else if trimmed.starts_with('/') {
-        (PathRoot::Unix, '/', &trimmed[1..])
     } else {
-        return None;
+        (PathRoot::Unix, '/', trimmed.strip_prefix('/')?)
     };
 
     let mut segments = Vec::new();
@@ -484,7 +488,11 @@ fn parse_abs_path(raw: &str) -> Option<ParsedPath> {
             segments.push(seg.to_string());
         }
     }
-    Some(ParsedPath { root, sep, segments })
+    Some(ParsedPath {
+        root,
+        sep,
+        segments,
+    })
 }
 
 fn is_absolute_no_escape(raw: &str) -> bool {
@@ -1131,11 +1139,9 @@ mod tests {
             Path::new(&p1.root_path)
         ));
 
-        let unix = generalize_read_path(
-            "/home/adam/Zotero/storage/AB12CD34/nested/paper.pdf",
-            false,
-        )
-        .unwrap();
+        let unix =
+            generalize_read_path("/home/adam/Zotero/storage/AB12CD34/nested/paper.pdf", false)
+                .unwrap();
         assert_eq!(unix.root_path, "/home/adam/Zotero/storage");
         assert_eq!(unix.label, "Zotero storage");
     }

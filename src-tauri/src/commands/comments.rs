@@ -374,6 +374,7 @@ pub async fn run_comment(
     hits.truncate(COMMENT_PASSAGES);
     let craft_only =
         crate::prompts::is_craft_request(message) && !hits.iter().any(|h| h.score >= 0.025);
+    let passages = crate::note_context::Passages::plan(&session_id, &mut hits);
     let (context, allowed) = if craft_only {
         hits.clear();
         (String::new(), std::collections::HashSet::new())
@@ -417,13 +418,13 @@ pub async fn run_comment(
         .state::<crate::state::AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .web_tools_enabled;
     let named = crate::grants::grant_from_message(app, &pool, &client, &session_id, message).await;
     let sent = crate::note_context::plan(&session_id, crate::note_context::NOTE, &marked);
     let note_block = crate::note_context::note_block(&note.title, &marked, &sent);
-    let persona = comment_persona(web_enabled, true, craft_only);
-    crate::bigtiny::failover::pin_persona(&client, &session_id, &persona).await;
+    let persona = comment_persona(web_enabled);
+    crate::bigtiny::failover::pin_persona(&client, &session_id, &persona).await?;
     let context_used = crate::prompts::ContextUsed {
         sources: hits.len(),
         style_sheet: calibration.sheet.is_some(),
@@ -490,6 +491,9 @@ pub async fn run_comment(
     }
     if let Ok(o) = &outcome {
         author.settle(&session_id, !o.text.trim().is_empty(), o.compacted);
+        if !craft_only {
+            passages.settle(&session_id, !o.text.trim().is_empty(), o.compacted);
+        }
     }
     let outcome = match outcome {
         Ok(outcome) if outcome.stopped => {
@@ -689,12 +693,11 @@ async fn sibling_comments_context(
 
 /// Static system persona for a comment thread (sent via `persona_override`,
 /// never duplicated in every user message).
-fn comment_persona(include_web: bool, shortened_note: bool, craft_only: bool) -> String {
+fn comment_persona(include_web: bool) -> String {
     let sourcing = crate::prompts::sourcing_rules_for(crate::prompts::SourcingOptions {
         fence_exclusion: "never inside an `edit` fence",
         include_web,
-        shortened_note,
-        craft_only,
+        shortened_note: true,
     });
     format!(
         "You are the user's writing partner helping in the margin with a passage in their markdown \
@@ -769,7 +772,7 @@ fn comment_turn_prompt_with(
         .unwrap_or_default();
     let protected_block = format_protected_passages(protected);
     let passages_block = if craft_only {
-        String::new()
+        format!("{}\n\n", crate::prompts::CRAFT_TURN)
     } else {
         let p = if passages.trim().is_empty() {
             "(nothing in the rest of the library matched this comment)\n"
@@ -797,8 +800,19 @@ fn comment_prompt(title: &str, body: &str, quote: &str, passages: &str, message:
     let note = crate::note_context::note_block(title, body, &crate::note_context::Sent::Full);
     format!(
         "{}\n\n{}",
-        comment_persona(true, true, false),
-        comment_turn_prompt_with(&note, quote, passages, false, None, None, "", &[], "", message)
+        comment_persona(true),
+        comment_turn_prompt_with(
+            &note,
+            quote,
+            passages,
+            false,
+            None,
+            None,
+            "",
+            &[],
+            "",
+            message
+        )
     )
 }
 
@@ -816,7 +830,7 @@ fn comment_prompt_with(
 ) -> String {
     format!(
         "{}\n\n{}",
-        comment_persona(true, true, false),
+        comment_persona(true),
         comment_turn_prompt_with(
             note,
             quote,

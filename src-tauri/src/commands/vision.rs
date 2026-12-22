@@ -52,7 +52,7 @@ fn original_file(source_id: &str) -> Result<std::path::PathBuf, String> {
 
 fn require_vision_provider(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     if cfg.providers.is_empty() {
         return Err(
             "No provider is set; reading images needs one (Settings → Providers)".to_string(),

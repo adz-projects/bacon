@@ -120,7 +120,14 @@ pub fn valid_personal_word(word: &str) -> bool {
 /// thread) and reloaded when the locale changes.
 async fn engine(app: &AppHandle) -> Result<Arc<Engine>, String> {
     let state = app.state::<AppState>();
-    let locale = normalize_locale(&state.config.lock().unwrap().spellcheck_locale).to_string();
+    let locale = normalize_locale(
+        &state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spellcheck_locale,
+    )
+    .to_string();
     let mut guard = state.spell.lock().await;
     if let Some(e) = guard.as_ref() {
         if e.locale == locale {

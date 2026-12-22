@@ -33,6 +33,7 @@ import { goBack } from '@/lib/citations';
 import { useNavStore } from '@/stores/navStore';
 import { applyZoom, zoomStep } from '@/lib/zoom';
 import WizardView from '@/components/wizard/WizardView';
+import { installCloseGuard } from '@/lib/closeWindow';
 
 export default function App() {
   const view = useRouteStore((s) => s.view);
@@ -51,17 +52,33 @@ export default function App() {
     if (started.current) return;
     started.current = true;
     void (async () => {
-      await useConfigStore.getState().init();
+      // Each step stands alone: one that fails (a database busy at startup)
+      // must not leave the ones after it without their listeners.
+      const step = async (name: string, run: () => Promise<void>) => {
+        try {
+          await run();
+        } catch (e) {
+          console.error(`${name} did not start:`, e);
+          useToastStore.getState().show(`Part of Bacon did not start (${name}): ${e}`, 'warn');
+        }
+      };
+      await step('settings', useConfigStore.getState().init);
       const config = useConfigStore.getState().config;
       const needsWizard = Boolean(config && !config.setup_completed);
       if (needsWizard) {
         useRouteStore.getState().goto('wizard');
       }
-      await useStackStore.getState().init();
-      await useNotesStore.getState().init(!needsWizard);
-      await usePartnerStore.getState().init();
-      await useVaultStore.getState().init();
+      await step('engine status', useStackStore.getState().init);
+      await step('notes', () => useNotesStore.getState().init(!needsWizard));
+      await step('writing partner', usePartnerStore.getState().init);
+      await step('vault', useVaultStore.getState().init);
     })();
+  }, []);
+
+  // Closing the window saves the open note first.
+  useEffect(() => {
+    const guard = installCloseGuard();
+    return () => void guard.then((off) => off()).catch(() => {});
   }, []);
 
   // The listeners follow the effect's own lifecycle, so StrictMode's

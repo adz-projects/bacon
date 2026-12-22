@@ -82,7 +82,7 @@ export default function StyleCalibrationPanel() {
       const made = await ipc.buildStyleSheet();
       setSheet(made);
       if (useNotesStore.getState().currentNote?.id === made.id) {
-        useNotesStore.setState({ currentNote: made, dirty: false });
+        useNotesStore.getState().adoptNote(made);
       }
       void useNotesStore.getState().refreshLists();
       useToastStore

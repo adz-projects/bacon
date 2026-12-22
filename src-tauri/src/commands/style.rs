@@ -233,7 +233,7 @@ pub async fn build_style_sheet(app: AppHandle) -> Result<notes::Note, String> {
 fn set_sheet(app: &AppHandle, id: Option<String>, built_at: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     let next = {
-        let mut cfg = state.config.lock().unwrap();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.style_sheet_note_id = id;
         cfg.style_sheet_built_at = Some(built_at);
         cfg.clone()
@@ -247,7 +247,7 @@ fn set_sheet(app: &AppHandle, id: Option<String>, built_at: String) -> Result<()
 pub async fn style_evidence_status(app: AppHandle) -> Result<i64, String> {
     let since = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.style_sheet_note_id
             .as_ref()
             .and(cfg.style_sheet_built_at.clone())

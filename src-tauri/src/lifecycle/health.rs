@@ -25,11 +25,16 @@ pub fn spawn_health_loop(app: &AppHandle) {
             interval.tick().await;
             tick = tick.wrapping_add(1);
             let state = app.state::<AppState>();
-            if *state.startup_phase.lock().unwrap() != StartupPhase::Ready {
+            if *state
+                .startup_phase
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                != StartupPhase::Ready
+            {
                 continue;
             }
 
-            let port = state.bigtiny.lock().unwrap().port;
+            let port = state.bigtiny.lock().unwrap_or_else(|e| e.into_inner()).port;
             let up = match port {
                 Some(port) => {
                     crate::lifecycle::bigtiny_proc::probe_health(

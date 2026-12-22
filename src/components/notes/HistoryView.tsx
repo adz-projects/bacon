@@ -136,7 +136,7 @@ export default function HistoryView({ onShowDiff }: HistoryViewProps) {
       await useNotesStore.getState().flushEditor();
       await ipc.restoreVersion(note.id, restoringId);
       const fresh = await ipc.getNote(note.id);
-      useNotesStore.setState({ currentNote: fresh, dirty: false });
+      useNotesStore.getState().adoptNote(fresh);
       await refresh(false);
       setRestoringId(null);
     } catch (e) {

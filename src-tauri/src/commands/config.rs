@@ -10,7 +10,11 @@ use crate::state::AppState;
 #[tauri::command]
 pub async fn get_config(app: AppHandle) -> Result<Config, String> {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap().clone();
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Ok(cfg)
 }
 
@@ -19,7 +23,7 @@ pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String
     let state = app.state::<AppState>();
     let catalog = crate::ai_models::cached_catalog(&app);
     let (next, models_changed) = {
-        let current = state.config.lock().unwrap();
+        let current = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = config::patched(&current, &patch)?;
         // Tagging and organizing also reads images: only such a model.
         for m in [
@@ -45,10 +49,14 @@ pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String
         let changed = next.ai_defaults != current.ai_defaults;
         (next, changed)
     };
-    let prev = state.config.lock().unwrap().clone();
-    *state.config.lock().unwrap() = next.clone();
+    let prev = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    *state.config.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
     if let Err(e) = config::save(&next) {
-        *state.config.lock().unwrap() = prev;
+        *state.config.lock().unwrap_or_else(|e| e.into_inner()) = prev;
         return Err(e);
     }
     if models_changed {

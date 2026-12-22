@@ -23,7 +23,7 @@ pub struct BigTinyClient {
 
 pub fn ensure_client(app: &AppHandle) -> Result<BigTinyClient, String> {
     let state = app.state::<AppState>();
-    let handle = state.bigtiny.lock().unwrap();
+    let handle = state.bigtiny.lock().unwrap_or_else(|e| e.into_inner());
     let port = handle.port.ok_or("The engine isn't running yet.")?;
     Ok(BigTinyClient::new(
         format!("http://127.0.0.1:{port}"),

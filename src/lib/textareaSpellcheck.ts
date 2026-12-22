@@ -26,7 +26,11 @@ export function checkableTextareaWord(token: string): string | null {
 export function matchWordCase(original: string, suggestion: string): string {
   let out = original.includes('’') ? suggestion.replace(/'/g, '’') : suggestion;
   const letters = original.replace(/[^a-zA-Z\p{L}]/gu, '');
-  if (letters.length > 1 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()) {
+  if (
+    letters.length > 1 &&
+    letters === letters.toUpperCase() &&
+    letters !== letters.toLowerCase()
+  ) {
     out = out.toUpperCase();
   } else if (
     original[0] &&

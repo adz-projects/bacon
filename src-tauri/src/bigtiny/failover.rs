@@ -243,7 +243,7 @@ async fn candidates(
 ) -> Result<Vec<Candidate>, String> {
     let (planned, needs_key) = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let planned = plan(&cfg, use_, chosen)?;
         let needs_key: Vec<(bool, String)> = planned
             .iter()
@@ -300,7 +300,7 @@ async fn pin(
         String::new()
     } else {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         crate::effort::level_for(
             &cfg,
             &candidate.provider_id,
@@ -317,6 +317,31 @@ async fn pin(
         .map(|_| ())
 }
 
+/// The models a use may run on, in the order to try them now, for work the
+/// engine runs by itself (a cartridge) rather than as one of our turns.
+pub async fn models_to_try(
+    app: &AppHandle,
+    use_: ModelUse,
+    chosen: Option<&Chosen>,
+) -> Result<Vec<Candidate>, String> {
+    Ok(order(candidates(app, use_, chosen).await?, &cooled_now()))
+}
+
+/// Pin only the provider and model: a cartridge sets its own effort.
+pub async fn pin_model(
+    client: &BigTinyClient,
+    session_id: &str,
+    candidate: &Candidate,
+) -> Result<(), String> {
+    client
+        .patch_json(
+            &format!("/api/chat/{session_id}/config"),
+            &json!({ "provider": candidate.provider_id, "model": candidate.model }),
+        )
+        .await
+        .map(|_| ())
+}
+
 fn pin_body(candidate: &Candidate, level: &str) -> Value {
     json!({
         "provider": candidate.provider_id,
@@ -327,16 +352,25 @@ fn pin_body(candidate: &Candidate, level: &str) -> Value {
 
 /// Pin the session's static system persona before its turn so rules and
 /// editorial guidance are not duplicated in every user message of history.
-pub async fn pin_persona(client: &BigTinyClient, session_id: &str, persona: &str) {
-    if let Err(e) = client
+/// The persona sits ahead of the whole conversation, so changing it makes the
+/// provider read all of it anew: keep it the same from turn to turn and put
+/// what differs in the message. A turn without its rules is not sent.
+pub async fn pin_persona(
+    client: &BigTinyClient,
+    session_id: &str,
+    persona: &str,
+) -> Result<(), String> {
+    client
         .patch_json(
             &format!("/api/chat/{session_id}/config"),
             &json!({ "persona_override": persona }),
         )
         .await
-    {
-        tracing::debug!("could not pin session persona: {e}");
-    }
+        .map(|_| ())
+        .map_err(|e| {
+            tracing::warn!("could not set the instructions of session {session_id}: {e}");
+            "Bacon could not prepare the conversation; try again".to_string()
+        })
 }
 
 /// Pin the session's tool allow-list before its turn. Done on every turn,
@@ -458,7 +492,7 @@ pub async fn send_turn_choosing_with_status(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .provider_timeout();
     let plan = order(candidates(app, use_, chosen).await?, &cooled_now());
     let app2 = app.clone();

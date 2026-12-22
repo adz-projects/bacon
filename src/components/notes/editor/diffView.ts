@@ -1,5 +1,12 @@
-import { StateEffect, StateField, type Range, type Text } from '@codemirror/state';
-import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
+import { StateEffect, StateField, type ChangeDesc, type Range, type Text } from '@codemirror/state';
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view';
 import { computeNoteDiff, diffHunks, type DiffHunk } from '@/lib/noteDiff';
 
 export const setDiffBase = StateEffect.define<string | null>();
@@ -12,8 +19,11 @@ export const REVERT_EVENT = 'revert.diff';
     earlier text again. An ordinary edit, so Ctrl+Z brings the change back. */
 export function revertDiffHunk(view: EditorView, hunk: DiffHunk): void {
   const len = view.state.doc.length;
-  const from = Math.min(hunk.from, len);
-  const to = Math.min(Math.max(hunk.to, from), len);
+  // The marks may be older than the last few keystrokes: where the change is now.
+  const since = view.state.field(diffField, false)?.since ?? null;
+  const now = (pos: number, assoc: number) => (since ? since.mapPos(pos, assoc) : pos);
+  const from = Math.min(now(hunk.from, hunk.to > hunk.from ? -1 : 1), len);
+  const to = Math.min(Math.max(now(hunk.to, 1), from), len);
   view.dispatch({
     changes: { from, to, insert: hunk.insert },
     userEvent: REVERT_EVENT,
@@ -199,32 +209,80 @@ export function buildDiffDecorations(doc: Text, base: string | null): Decoration
 interface DiffState {
   base: string | null;
   decorations: DecorationSet;
+  /** The edits made since `decorations` was worked out (null: it is current). */
+  since: ChangeDesc | null;
 }
 
+/** Comparing two whole texts takes longer than a keystroke should on a long
+    note: past this many characters it waits for a pause, and the marks move
+    along with the text until then. */
+const COMPARE_AT_ONCE = 6_000;
+const COMPARE_PAUSE_MS = 300;
+
+const compareNow = StateEffect.define<null>();
+
 export const diffField = StateField.define<DiffState>({
-  create: () => ({ base: null, decorations: Decoration.none }),
+  create: () => ({ base: null, decorations: Decoration.none, since: null }),
   update(value, tr) {
     let base = value.base;
-    let baseChanged = false;
+    let compare = false;
     for (const effect of tr.effects) {
       if (effect.is(setDiffBase)) {
         base = effect.value;
-        baseChanged = true;
+        compare = true;
+      } else if (effect.is(compareNow)) {
+        compare = true;
       }
     }
-    if (baseChanged || (base !== null && tr.docChanged)) {
-      return { base, decorations: buildDiffDecorations(tr.state.doc, base) };
+    if (base !== null && tr.docChanged && !compare) {
+      if (base.length + tr.state.doc.length > COMPARE_AT_ONCE) {
+        return {
+          base,
+          decorations: value.decorations.map(tr.changes),
+          since: value.since ? value.since.composeDesc(tr.changes.desc) : tr.changes.desc,
+        };
+      }
+      compare = true;
+    }
+    if (compare) {
+      return { base, decorations: buildDiffDecorations(tr.state.doc, base), since: null };
     }
     return value;
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
 
+/** Compares again once the typing pauses. */
+const compareOnPause = ViewPlugin.fromClass(
+  class {
+    timer: ReturnType<typeof setTimeout> | null = null;
+
+    update(update: ViewUpdate) {
+      if (!update.docChanged) return;
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      if (!update.state.field(diffField).since) return;
+      const { view } = update;
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        view.dispatch({ effects: compareNow.of(null) });
+      }, COMPARE_PAUSE_MS);
+    }
+
+    destroy() {
+      if (this.timer !== null) clearTimeout(this.timer);
+    }
+  }
+);
+
 export function diffView(initialBase: string | null = null) {
-  return initialBase === null
-    ? diffField
-    : diffField.init((state) => ({
-        base: initialBase,
-        decorations: buildDiffDecorations(state.doc, initialBase),
-      }));
+  const field =
+    initialBase === null
+      ? diffField
+      : diffField.init((state) => ({
+          base: initialBase,
+          decorations: buildDiffDecorations(state.doc, initialBase),
+          since: null,
+        }));
+  return [field, compareOnPause];
 }

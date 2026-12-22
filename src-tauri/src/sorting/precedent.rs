@@ -305,7 +305,7 @@ pub async fn score_candidates(
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .decision_model
         .clone();
     let decider = if settings.configured() {

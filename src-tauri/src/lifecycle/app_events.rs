@@ -110,8 +110,16 @@ fn handle(app: &AppHandle, event: SSEEvent) {
         SSEEventType::HitlResolved => {
             if let Some(action_id) = event.action_id {
                 let state = app.state::<AppState>();
-                state.pending_approvals.lock().unwrap().remove(&action_id);
-                state.awaiting_approvals.lock().unwrap().remove(&action_id);
+                state
+                    .pending_approvals
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&action_id);
+                state
+                    .awaiting_approvals
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&action_id);
                 let _ = app.emit(
                     "approval://resolved",
                     json!({
@@ -128,7 +136,7 @@ fn handle(app: &AppHandle, event: SSEEvent) {
                     .state::<AppState>()
                     .cartridge_watchers
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .get(&run_id)
                     .cloned();
                 if let Some(tx) = tx {
@@ -157,12 +165,12 @@ async fn on_pause(
         if state
             .pending_approvals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(&action_id)
             || state
                 .awaiting_approvals
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .contains_key(&action_id)
         {
             return;
@@ -188,7 +196,7 @@ async fn on_pause(
                 .state::<AppState>()
                 .config
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .grant_mentioned_paths;
             let granted = if on {
                 crate::grants::for_session(&pool, &session_id)
@@ -264,10 +272,11 @@ async fn on_pause(
             .ok();
         }
         PauseOutcome::AskUser(prompt) => {
+            let prompt = *prompt;
             app.state::<AppState>()
                 .awaiting_approvals
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(action_id.clone(), prompt.clone());
             let _ = app.emit("approval://requested", prompt);
         }
@@ -276,6 +285,7 @@ async fn on_pause(
 
 /// Send an approval decision to the engine, record it so redeliveries are
 /// skipped, and notify open windows.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn answer_and_record(
     app: &AppHandle,
     action_id: &str,
@@ -293,7 +303,7 @@ pub(crate) async fn answer_and_record(
         app.state::<AppState>()
             .pending_approvals
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(
                 action_id.to_string(),
                 crate::state::PendingApproval {
@@ -339,18 +349,77 @@ pub(crate) async fn apply_approval_policy(app: &AppHandle) {
     }
 }
 
+/// Every tool call the engine is holding for a decision. `None` when it could
+/// not say.
+async fn engine_pending(app: &AppHandle) -> Option<Vec<Value>> {
+    let client = crate::bigtiny::client::ensure_client(app).ok()?;
+    let listing = client.get_json("/api/apps/me/pending").await.ok()?;
+    listing.get("pending")?.as_array().cloned()
+}
+
+fn holds(items: &[Value], action_id: &str) -> bool {
+    items
+        .iter()
+        .any(|i| i.get("action_id").and_then(Value::as_str) == Some(action_id))
+}
+
+/// Whether the engine still waits for this decision (`None`: could not ask).
+pub(crate) async fn still_waiting(app: &AppHandle, action_id: &str) -> Option<bool> {
+    Some(holds(&engine_pending(app).await?, action_id))
+}
+
+/// A request that no longer waits for anyone: every window drops its card.
+pub(crate) fn drop_request(app: &AppHandle, action_id: &str, session_id: &str) {
+    let state = app.state::<AppState>();
+    state
+        .pending_approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(action_id);
+    state
+        .awaiting_approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(action_id);
+    let _ = app.emit(
+        "approval://resolved",
+        json!({ "action_id": action_id, "session_id": session_id, "timed_out": true }),
+    );
+}
+
 pub(crate) async fn recover_pending(app: &AppHandle) {
-    let Ok(client) = crate::bigtiny::client::ensure_client(app) else {
+    // Taken before asking: a request that arrives meanwhile is not in the
+    // answer, and must not be taken for a finished one.
+    let known: Vec<(String, String)> = {
+        let state = app.state::<AppState>();
+        let asked = state
+            .awaiting_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let answered = state
+            .pending_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        asked
+            .iter()
+            .map(|(id, p)| (id.clone(), p.session_id.clone()))
+            .chain(
+                answered
+                    .iter()
+                    .map(|(id, p)| (id.clone(), p.session_id.clone())),
+            )
+            .collect()
+    };
+    let Some(items) = engine_pending(app).await else {
         return;
     };
-    let Ok(listing) = client.get_json("/api/apps/me/pending").await else {
-        return;
-    };
-    let items = listing
-        .get("pending")
-        .and_then(|p| p.as_array())
-        .cloned()
-        .unwrap_or_default();
+    // Resolved while the stream was down (or the engine restarted): the
+    // event that would have closed the card never came.
+    for (action_id, session_id) in known {
+        if !holds(&items, &action_id) {
+            drop_request(app, &action_id, &session_id);
+        }
+    }
     for item in items {
         let text = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
         if let (Some(action_id), Some(session_id)) = (text("action_id"), text("session_id")) {
@@ -403,7 +472,7 @@ impl Handling {
     fn claim(action_id: &str) -> Option<Self> {
         handling_set()
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(action_id.to_string())
             .then(|| Self(action_id.to_string()))
     }
@@ -411,6 +480,9 @@ impl Handling {
 
 impl Drop for Handling {
     fn drop(&mut self) {
-        handling_set().lock().unwrap().remove(&self.0);
+        handling_set()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }

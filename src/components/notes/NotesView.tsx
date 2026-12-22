@@ -19,7 +19,14 @@ import { summarizeImport } from '@/lib/importSummary';
 import type { ThreadView, Version } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
-import { setEditorFlush, useNotesStore, GENERAL, VAULT } from '@/stores/notesStore';
+import {
+  noteTyping,
+  setEditorBridge,
+  setEditorFlush,
+  useNotesStore,
+  GENERAL,
+  VAULT,
+} from '@/stores/notesStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useToastStore } from '@/stores/toastStore';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -51,6 +58,10 @@ import ExportNoteDialog from './ExportNoteDialog';
 import { folderPath } from '@/lib/folders';
 
 const SAVE_DELAY_MS = 600;
+/** Someone who never pauses is still saved this often. */
+const SAVE_MAX_WAIT_MS = 5_000;
+/** How long a failed save waits before trying again: longer each time. */
+const SAVE_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 const IDLE_SNAPSHOT_MS = 30_000;
 
 export default function NotesView() {
@@ -302,8 +313,16 @@ function NoteEditorView() {
     observer.observe(dock);
     return () => observer.disconnect();
   }, []);
+  // What is on screen, ahead of the render that will show it: a save or a
+  // change from outside must see the last keystroke.
   const latest = useRef({ title, body });
-  latest.current = { title, body };
+  const typed = useCallback((next: { title?: string; body?: string }) => {
+    noteTyping();
+    latest.current = { ...latest.current, ...next };
+    if (next.title !== undefined) setTitle(next.title);
+    if (next.body !== undefined) setBody(next.body);
+  }, []);
+  const onBodyChange = useCallback((text: string) => typed({ body: text }), [typed]);
 
   // Comment threads: highlighted in the text, listed in the panel.
   const refreshThreads = useCallback(async () => {
@@ -435,11 +454,45 @@ function NoteEditorView() {
       await syncAnchors();
     };
     setEditorFlush(flush);
-    return () => setEditorFlush(null);
+    // Leaving for another window may be the last Bacon hears of this one.
+    const onBlur = () => void flush().catch(() => {});
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      setEditorFlush(null);
+      // Going to Search or Settings takes the editor away with the note still
+      // open: the last words typed go in first.
+      void flush().catch(() => {});
+    };
   }, [note.id, saveCurrent, syncAnchors]);
 
+  // Text that reaches the note from outside goes into the editor in place.
   useEffect(() => {
+    setEditorBridge({
+      noteId: note.id,
+      read: () => ({ title: latest.current.title, body_md: latest.current.body }),
+      apply: (text) => {
+        latest.current = { title: text.title, body: text.body_md };
+        setTitle(text.title);
+        setBody(text.body_md);
+        controllerRef.current?.replaceBody(text.body_md);
+      },
+    });
+    return () => setEditorBridge(null);
+  }, [note.id]);
+
+  // When the oldest unsaved keystroke happened (null: all saved).
+  const unsavedSince = useRef<number | null>(null);
+  useEffect(() => {
+    if (title === note.title && body === note.body_md) {
+      unsavedSince.current = null;
+      return;
+    }
+    unsavedSince.current ??= Date.now();
+    const waited = Date.now() - unsavedSince.current;
+    const delay = Math.max(0, Math.min(SAVE_DELAY_MS, SAVE_MAX_WAIT_MS - waited));
     const timer = setTimeout(() => {
+      unsavedSince.current = null;
       void (async () => {
         // Nothing typed since the last save: no write, no "Saved" flash.
         const stored = useNotesStore.getState().currentNote;
@@ -455,9 +508,27 @@ function NoteEditorView() {
           // Recorded on saveState.
         }
       })();
-    }, SAVE_DELAY_MS);
+    }, delay);
     return () => clearTimeout(timer);
-  }, [title, body, saveCurrent, syncAnchors, note.id]);
+  }, [title, body, note.title, note.body_md, saveCurrent, syncAnchors, note.id]);
+
+  // A save that failed is tried again by itself until it goes through.
+  const saveState = useNotesStore((s) => s.saveState);
+  const retries = useRef(0);
+  useEffect(() => {
+    if (saveState === 'saved') retries.current = 0;
+    if (saveState !== 'error') return;
+    const wait = SAVE_RETRY_MS[Math.min(retries.current, SAVE_RETRY_MS.length - 1)];
+    retries.current += 1;
+    const timer = setTimeout(() => {
+      const stored = useNotesStore.getState().currentNote;
+      if (stored?.id !== note.id) return;
+      void saveCurrent(latest.current.title, latest.current.body)
+        .then(syncAnchors)
+        .catch(() => {});
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [saveState, saveCurrent, syncAnchors, note.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -488,12 +559,14 @@ function NoteEditorView() {
     void ipc
       .suggestTitle(note.id, opening.line)
       .then((suggested) => {
-        if (latest.current.title.trim() === '' && suggested.trim()) setTitle(suggested.trim());
+        if (latest.current.title.trim() === '' && suggested.trim()) {
+          typed({ title: suggested.trim() });
+        }
       })
       .catch(() => {
         titleAsked.current = false;
       });
-  }, [title, body, note.id]);
+  }, [title, body, note.id, typed]);
 
   // Reopen a note where the user left off: at the start of the section they
   // were reading (or the exact place, in a note without headings). Not when
@@ -542,12 +615,10 @@ function NoteEditorView() {
     return () => clearTimeout(timer);
   }, [topPos, note.id]);
 
+  // The text changed from outside (a restore, an accepted suggestion): the
+  // comments were re-found by the backend, so reload them.
   useEffect(() => {
     if (!useNotesStore.getState().dirty) {
-      setTitle(note.title);
-      setBody(note.body_md);
-      // The text changed from outside (a restore, an accepted suggestion):
-      // the comments were re-found by the backend, so reload them.
       lastSyncedAnchors.current = '';
       void refreshThreads();
     }
@@ -659,7 +730,7 @@ function NoteEditorView() {
           ref={titleRef}
           className="note-title-input"
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => typed({ title: e.target.value })}
           placeholder="Untitled"
           aria-label="Note title"
         />
@@ -814,7 +885,7 @@ function NoteEditorView() {
                 noteId={note.id}
                 body={body}
                 controllerRef={controllerRef}
-                onBodyChange={setBody}
+                onBodyChange={onBodyChange}
                 onStyleChange={setStyle}
                 onMarksChange={setMarks}
                 onViewportTop={setTopPos}

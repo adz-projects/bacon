@@ -237,7 +237,7 @@ pub async fn load_calibration(
 /// The tag and style sheet set in the config.
 pub fn settings(app: &AppHandle) -> (Option<String>, Option<String>) {
     let state = app.state::<AppState>();
-    let cfg = state.config.lock().unwrap();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     (
         cfg.effective_author_tag().map(str::to_string),
         cfg.style_sheet_note_id.clone().filter(|id| !id.is_empty()),

@@ -9,6 +9,8 @@ interface ApprovalState {
   hydrate: () => Promise<void>;
   enqueue: (prompt: ApprovalPrompt) => void;
   resolve: (actionId: string) => void;
+  /** Put the card away without an answer (the engine cannot be reached). */
+  dismiss: (actionId: string) => void;
   answer: (
     actionId: string,
     decision: 'allow' | 'always_allow' | 'reject',
@@ -42,6 +44,11 @@ export const useApprovalStore = create<ApprovalState>((set, get) => ({
       error: s.busyId === actionId ? null : s.error,
     }));
   },
+  dismiss: (actionId) =>
+    set((s) => ({
+      pending: s.pending.filter((p) => p.action_id !== actionId),
+      error: null,
+    })),
   answer: async (actionId, decision, message) => {
     if (get().busyId) return;
     set({ busyId: actionId, error: null });

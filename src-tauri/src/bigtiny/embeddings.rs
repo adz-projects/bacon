@@ -156,20 +156,59 @@ fn emit_done(app: &AppHandle, result: Result<Option<Value>, String>) {
     }
 }
 
+/// When the engine last said which embedding model it runs.
+static LAST_PROBE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// How long that answer is trusted.
+const PROBE_TRUST: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn probed_recently() -> bool {
+    LAST_PROBE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < PROBE_TRUST)
+}
+
 /// Returns the embedded count + model, or `None` when embeddings are
 /// unavailable (engine down or no model).
 async fn run_sweep(app: &AppHandle) -> Result<Option<Value>, String> {
     let client = crate::bigtiny::client::ensure_client(app)?;
     let pool = crate::commands::pool(app)?;
 
+    // The model answered not long ago: when every text already has its vector
+    // there is nothing to ask it (each save in a typing session ends here).
+    let known = {
+        let state = app.state::<AppState>();
+        let model = state
+            .embedding_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        model.clone().filter(|_| probed_recently())
+    };
+    if let Some(model) = known {
+        let chunks = vectors::chunks_missing_vectors(&pool, &model, 1).await?;
+        let subjects = crate::db::subjects::subjects_missing_vectors(&pool, &model, 1).await?;
+        if chunks.is_empty() && subjects.is_empty() {
+            return Ok(Some(
+                json!({ "embedded": 0, "model": model, "available": true }),
+            ));
+        }
+    }
+
     // Probe with one short text to learn the current model (and whether
     // embeddings exist at all) before scanning for missing vectors.
     let Some(probe) = embed_texts(&client, &["probe".to_string()]).await? else {
-        *app.state::<AppState>().embedding_model.lock().unwrap() = None;
+        *app.state::<AppState>()
+            .embedding_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(None);
     };
     let model = probe.model.clone();
-    *app.state::<AppState>().embedding_model.lock().unwrap() = Some(model.clone());
+    *LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    *app.state::<AppState>()
+        .embedding_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(model.clone());
 
     let mut embedded = 0usize;
     loop {
@@ -177,7 +216,6 @@ async fn run_sweep(app: &AppHandle) -> Result<Option<Value>, String> {
         if missing.is_empty() {
             break;
         }
-        let ids: Vec<String> = missing.iter().map(|(id, _)| id.clone()).collect();
         let texts: Vec<String> = missing.iter().map(|(_, text)| text.clone()).collect();
         let Some(batch) = embed_texts(&client, &texts).await? else {
             return Ok(None);
@@ -187,8 +225,8 @@ async fn run_sweep(app: &AppHandle) -> Result<Option<Value>, String> {
             // against the new one. Never mix models in one pass.
             break;
         }
-        vectors::store_batch(&pool, &ids, &batch.embeddings, &batch.model, batch.dims).await?;
-        embedded += ids.len();
+        vectors::store_batch(&pool, &missing, &batch.embeddings, &batch.model, batch.dims).await?;
+        embedded += missing.len();
         let _ = app.emit(
             "index://progress",
             json!({ "embedded": embedded, "model": model }),

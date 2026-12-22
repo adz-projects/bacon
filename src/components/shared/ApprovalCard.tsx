@@ -6,6 +6,7 @@ export default function ApprovalCard() {
   const busyId = useApprovalStore((s) => s.busyId);
   const error = useApprovalStore((s) => s.error);
   const answer = useApprovalStore((s) => s.answer);
+  const dismiss = useApprovalStore((s) => s.dismiss);
 
   const [askingReasonFor, setAskingReasonFor] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -124,7 +125,18 @@ export default function ApprovalCard() {
           </form>
         )}
 
-        {error && <p className="form-error">{error}</p>}
+        {error && (
+          <p className="form-error">
+            {error}{' '}
+            <button
+              type="button"
+              className="approval-link-btn"
+              onClick={() => dismiss(current.action_id)}
+            >
+              Dismiss
+            </button>
+          </p>
+        )}
 
         <div className="approval-actions">
           {hasAlways && (

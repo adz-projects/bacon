@@ -136,7 +136,7 @@ pub async fn partner_tools(app: &AppHandle, client: &BigTinyClient) -> PartnerTo
         .state::<AppState>()
         .config
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .partner_mcp_servers
         .clone();
     if chosen.is_empty() {
@@ -273,7 +273,7 @@ pub async fn ensure_builtin_servers(app: &AppHandle) -> Result<(), String> {
 
     let (tools_enabled, web_enabled) = {
         let state = app.state::<AppState>();
-        let cfg = state.config.lock().unwrap();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         (cfg.kitty_tools_enabled, cfg.web_tools_enabled)
     };
     let mut first_err = None;

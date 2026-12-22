@@ -1,6 +1,9 @@
 import { Fragment, type ReactNode } from 'react';
 import { ipc } from '@/lib/ipc';
+import { decodeEntity } from '@/lib/entities';
 import { baconMarkdown, DEF_MARK } from '@/lib/footnotes';
+import { drawnTag } from '@/lib/runs';
+import NoteImage from './NoteImage';
 import type { SyntaxNode } from '@lezer/common';
 
 const md = baconMarkdown;
@@ -24,6 +27,22 @@ const MARKS = new Set([
 
 const SAFE_HREF = /^(https?:|mailto:)/i;
 
+const labelKey = (label: string) => label.trim().toLowerCase();
+
+/** The tag that closes an opening one, among the nodes after it. */
+function closingTag(text: string, open: SyntaxNode, name: string): SyntaxNode | null {
+  let depth = 0;
+  for (let n = open.nextSibling; n; n = n.nextSibling) {
+    if (n.name !== 'HTMLTag') continue;
+    const tag = drawnTag(text.slice(n.from, n.to));
+    if (tag?.name !== name) continue;
+    if (tag.kind === 'open') depth += 1;
+    else if (depth === 0) return n;
+    else depth -= 1;
+  }
+  return null;
+}
+
 interface MarkdownProps {
   text: string;
   /** How plain text runs are drawn (e.g. to put citation chips inside them). */
@@ -39,7 +58,9 @@ interface MarkdownProps {
 }
 
 /** Markdown (GFM) drawn as formatted text: headings, emphasis, lists,
-    quotes, code, links and tables. Raw HTML is shown as text, never run. */
+    quotes, code, links, pictures and tables. A few inline HTML tags (`<sub>`,
+    `<u>`) are drawn as elements of their own; any other HTML is shown as text,
+    never run. */
 export default function Markdown({
   text,
   renderText,
@@ -52,6 +73,18 @@ export default function Markdown({
   let keyN = 0;
   const key = () => `m${keyN++}`;
 
+  /** Where the text's `[label]: address` lines send a link. */
+  let defined: Map<string, string> | null = null;
+  const definitions = () => {
+    if (!defined) {
+      defined = new Map();
+      for (const m of text.matchAll(/^\s{0,3}\[(?!\^)([^\]]+)\]:\s*<?([^\s>]+)/gm)) {
+        if (!defined.has(labelKey(m[1]))) defined.set(labelKey(m[1]), m[2]);
+      }
+    }
+    return defined;
+  };
+
   const children = (node: SyntaxNode): SyntaxNode[] => {
     const out: SyntaxNode[] = [];
     for (let c = node.firstChild; c; c = c.nextSibling) out.push(c);
@@ -63,8 +96,17 @@ export default function Markdown({
     const out: ReactNode[] = [];
     let pos = from;
     for (const child of children(node)) {
-      if (child.to <= from || child.from >= to) continue;
+      // (Text already drawn inside an HTML tag's element is not drawn again.)
+      if (child.to <= from || child.from >= to || child.from < pos) continue;
       if (child.from > pos) out.push(draw(text.slice(pos, child.from), key()));
+      const tag = child.name === 'HTMLTag' ? drawnTag(text.slice(child.from, child.to)) : null;
+      const close = tag?.kind === 'open' ? closingTag(text, child, tag.name) : null;
+      if (tag && close && close.to <= to) {
+        const Tag = tag.name as 'sub';
+        out.push(<Tag key={key()}>{inline(node, child.to, close.from)}</Tag>);
+        pos = close.to;
+        continue;
+      }
       out.push(inlineNode(child));
       pos = child.to;
     }
@@ -107,6 +149,14 @@ export default function Markdown({
         );
       case 'HardBreak':
         return <br key={key()} />;
+      case 'Entity': {
+        const raw = text.slice(node.from, node.to);
+        return draw(decodeEntity(raw) ?? raw, key());
+      }
+      case 'HTMLTag': {
+        const raw = text.slice(node.from, node.to);
+        return drawnTag(raw)?.kind === 'void' ? <br key={key()} /> : draw(raw, key());
+      }
       case 'FootnoteReference':
         return (
           <sup key={key()} className="md-footnote-ref">
@@ -136,12 +186,21 @@ export default function Markdown({
       case 'Image': {
         const marks = children(node).filter((c) => c.name === 'LinkMark');
         const url = children(node).find((c) => c.name === 'URL');
-        if (marks.length < 2 || !url) return draw(text.slice(node.from, node.to), key());
+        const ref = node.getChild('LinkLabel');
+        const target = url
+          ? text.slice(url.from, url.to)
+          : ref
+            ? definitions().get(labelKey(text.slice(ref.from + 1, ref.to - 1)))
+            : undefined;
+        if (marks.length < 2 || !target) return draw(text.slice(node.from, node.to), key());
         const labelFrom = marks[0].to;
         const labelTo = marks[1].from;
         const label = inline(node, labelFrom, labelTo).filter((c) => c !== null);
-        if (name === 'Image') return draw(text.slice(labelFrom, labelTo), key());
-        return link(text.slice(url.from, url.to), label);
+        if (name === 'Image') {
+          const alt = text.slice(labelFrom, labelTo);
+          return <NoteImage key={key()} src={target} alt={alt} forClipboard={linesAsParagraphs} />;
+        }
+        return link(target, label.length > 0 ? label : [target]);
       }
       default:
         return children(node).length > 0 ? (
@@ -161,6 +220,10 @@ export default function Markdown({
       // The heading text starts after the `#`s and the space that follows them.
       const mark = node.getChild('HeaderMark');
       let from = node.from;
+      // A heading made by a row of dashes under it ends above the row.
+      if (mark && mark.from > node.from && name.startsWith('Setext')) {
+        return <H key={key()}>{inline(node, from, mark.from - 1)}</H>;
+      }
       if (mark && mark.from === node.from) {
         from = mark.to;
         while (text[from] === ' ' || text[from] === '\t') from += 1;

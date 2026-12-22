@@ -45,7 +45,8 @@ export function splitTrailingPunctuation(token: string): { core: string; trailin
     so they are percent-encoded. */
 export function markdownLink(label: string, href: string): string {
   const target = href.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
-  const text = label.replace(/\]/g, '\\]').replace(/\[/g, '\\[');
+  // (Brackets already escaped stay as they are.)
+  const text = label.replace(/\\.|[[\]]/g, (m) => (m.length > 1 ? m : `\\${m}`));
   return `[${text}](${target})`;
 }
 

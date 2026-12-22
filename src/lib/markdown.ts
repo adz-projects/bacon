@@ -142,6 +142,9 @@ export function applyStyleToLine(line: string, style: BlockStyle): string {
   }
 }
 
+const LIST_LINE = /^(\s+)(?:[-*+]|\d{1,9}[.)])[ \t]/;
+const TASK_LINE = /^\s*[-*+][ \t]+\[[ xX]\][ \t]/;
+
 /** Turn lines into a list, or back into plain lines when they all already are
     one. Blank lines in a run are left alone — except when every line is
     blank (a list started on an empty line), which then gets its marker. */
@@ -150,14 +153,18 @@ export function toggleListPrefix(lines: string[], ordered: boolean): string[] {
   if (lines.every((l) => l.trim() === '')) {
     return lines.map((_, i) => (ordered ? `${i + 1}. ` : '- '));
   }
-  const allOn = lines.every((l) => re.test(l) || l.trim() === '');
-  let n = 0;
+  const allOn = lines.every((l) => (re.test(l) && !TASK_LINE.test(l)) || l.trim() === '');
+  const numbers = new Map<number, number>();
   return lines.map((l) => {
     if (l.trim() === '') return l;
     if (allOn) return stripBlockPrefix(l);
-    const bare = stripBlockPrefix(l);
-    n += 1;
-    return ordered ? `${n}. ${bare}` : `- ${bare}`;
+    // An item stays as deep as it was; a checklist becomes a plain list.
+    const indent = LIST_LINE.exec(l)?.[1] ?? '';
+    const bare = stripBlockPrefix(l).replace(/^\[[ xX]\][ \t]+/, '');
+    const k = (numbers.get(indent.length) ?? 0) + 1;
+    numbers.set(indent.length, k);
+    for (const deeper of numbers.keys()) if (deeper > indent.length) numbers.delete(deeper);
+    return `${indent}${ordered ? `${k}.` : '-'} ${bare}`;
   });
 }
 
@@ -186,10 +193,13 @@ function blockPrefixLength(line: string): number {
     line's start as typed but kept literal (`literal`, the marker escaped — what
     Ctrl+Z goes back to) and as formatted (`formatted`); null when
     `beforeCursor` (the line up to the cursor, before the space) is not a bare
-    marker. `*`/`+` bullets are written `-`, as the toolbar writes them. */
+    marker. `*`/`+` bullets are written `-`, as the toolbar writes them. A
+    number like `1986.` starts a sentence, not a list, unless the list above
+    has come that far (`next`): it is kept as text (`formatted` null). */
 export function blockAutoformat(
-  beforeCursor: string
-): { literal: string; formatted: string } | null {
+  beforeCursor: string,
+  next: number | null = null
+): { literal: string; formatted: string | null } | null {
   const m = /^(\s*)([-*+]|#{1,6}|>|\d{1,9}[.)])$/.exec(beforeCursor);
   if (!m) return null;
   const [, indent, marker] = m;
@@ -198,21 +208,27 @@ export function blockAutoformat(
   const literal = /^\d/.test(marker)
     ? `${indent}${marker.slice(0, -1)}\\${marker.slice(-1)} `
     : `${indent}\\${marker} `;
+  if (/^\d{3,}/.test(marker) && parseInt(marker, 10) !== next) return { literal, formatted: null };
   const formatted = /^[-*+]$/.test(marker) ? `${indent}- ` : `${indent}${marker} `;
   return { literal, formatted };
 }
 
 /** Whether typing `text` right after a line's bare heading hashes (`##`)
     should put the missing space in first, so the line becomes a heading:
-    `##` + `T` → `## T`. More hashes, a space, or nothing typed: no. */
+    `##` + `T` → `## T`. More hashes, a space, or nothing typed: no; nor a
+    single `#`, which starts `#1` and `#tag` as often as a heading. */
 export function headingNeedsSpace(beforeCursor: string, text: string): boolean {
-  return /^#{1,6}$/.test(beforeCursor) && text.length > 0 && !/^[\s#]/.test(text);
+  return /^#{2,6}$/.test(beforeCursor) && text.length > 0 && !/^[\s#]/.test(text);
 }
 
-/** The length of a line's block markup (`# `, `> `, `- `, `12. `, with any
-    indentation before a list marker); 0 for a plain line. */
+/** The length of a line's block markup (`# `, `> `, `- `, `12. `, `- [ ] `,
+    with any indentation before a list marker, and one inside another as in
+    `> - `); 0 for a plain line. */
 export function blockPrefixEnd(line: string): number {
-  const m = /^(#{1,6}[ \t]+|>[ \t]?|\s*[-*+][ \t]+|\s*\d{1,9}[.)][ \t]+)/.exec(line);
+  const m =
+    /^(?:>[ \t]?)*(?:#{1,6}[ \t]+|\s*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?)?/.exec(
+      line
+    );
   return m ? m[0].length : 0;
 }
 
@@ -426,4 +442,29 @@ export function styleLabel(style: BlockStyle): string {
     case 'body':
       return 'Body';
   }
+}
+
+/** A line of text right under a list or a quote belongs to it in markdown,
+    but the editor shows it as a paragraph of its own. With a blank line put
+    between them, a renderer that reads markdown shows the same. */
+export function separateParagraphs(text: string): string {
+  const out: string[] = [];
+  let fence = '';
+  let inBlock = false;
+  for (const line of text.split('\n')) {
+    const mark = /^\s*(```+|~~~+)/.exec(line)?.[1] ?? '';
+    if (fence) {
+      if (mark.startsWith(fence)) fence = '';
+    } else if (mark) {
+      fence = mark;
+      inBlock = false;
+    } else if (/^\s*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t])/.test(line)) inBlock = true;
+    else if (line.trim() === '') inBlock = false;
+    else if (inBlock && /^\S/.test(line)) {
+      out.push('');
+      inBlock = false;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }

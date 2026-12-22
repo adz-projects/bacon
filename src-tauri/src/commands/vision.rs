@@ -244,7 +244,10 @@ pub struct AltDraft {
 #[tauri::command]
 pub async fn draft_alt_text(app: AppHandle, src: String) -> Result<AltDraft, String> {
     require_vision_provider(&app)?;
-    let path = resolve_image(&src)?;
+    let path = match crate::images::file_name(&src) {
+        Some(name) => crate::images::dir()?.join(name),
+        None => resolve_image(&src)?,
+    };
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         "image/png"

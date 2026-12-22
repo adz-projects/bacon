@@ -4,8 +4,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
 import { defaultKeymap, deleteCharBackward, history, undo } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { Footnotes } from '@/lib/footnotes';
+import { noteMarkdown } from './language';
 import { resolveBindings } from '@/lib/hotkeys';
 import {
   activeMarks,
@@ -35,7 +34,7 @@ function makeView(doc: string, from: number, to = from) {
       doc,
       selection: { anchor: from, head: to },
       extensions: [
-        markdown({ base: markdownLanguage, extensions: Footnotes }),
+        noteMarkdown(),
         keymap.of(defaultKeymap),
         autolink,
         wordProcessorTyping,
@@ -207,7 +206,7 @@ describe('the selection bubble in code', () => {
         doc,
         selection: { anchor: from, head: to },
         extensions: [
-          markdown({ base: markdownLanguage, extensions: Footnotes }),
+          noteMarkdown(),
           selectionBubble(
             { link: () => {}, comment: () => {}, cite: () => {}, canComment: () => true },
             () => resolveBindings(null)
@@ -277,7 +276,14 @@ describe('links', () => {
     const view = makeView(doc, 5);
     expect(activeMarks(view.state).link).toBe(true);
     const ctx = linkContext(view.state);
-    expect(ctx).toEqual({ from: 2, to: 23, text: 'site', url: 'https://x.com', existing: true });
+    expect(ctx).toEqual({
+      from: 2,
+      to: 23,
+      text: 'site',
+      raw: 'site',
+      url: 'https://x.com',
+      existing: true,
+    });
     applyLink(view, ctx, 'https://y.org', 'site');
     expect(view.state.doc.toString()).toBe('a [site](https://y.org) b');
     ensureSyntaxTree(view.state, view.state.doc.length, 1000);
@@ -439,7 +445,7 @@ describe('word-processor typing', () => {
   it('a space at the end of a code run keeps it code and unbroken', () => {
     const view = makeView('a `code`', 7);
     type(view, ' ');
-    expect(view.state.doc.toString()).toBe('a `code` ');
+    expect(view.state.doc.toString()).toBe('a `code `');
     type(view, 'x');
     expect(view.state.doc.toString()).toBe('a `code x`');
     view.destroy();
@@ -612,7 +618,8 @@ describe('smart quotes and ellipses', () => {
     expect(link.state.doc.toString()).toBe('[a ""b"](https://x.y)');
     const escaped = makeView('say \\', 5);
     type(escaped, '"');
-    expect(escaped.state.doc.toString()).toBe('say \\"');
+    // (The backslash the reader sees stays one.)
+    expect(escaped.state.doc.toString()).toBe('say \\\\"');
     const url = makeView('see https://example.com/2026-', 29);
     type(url, '1');
     expect(url.state.doc.toString()).toBe('see https://example.com/2026-1');

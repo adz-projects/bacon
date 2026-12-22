@@ -6,8 +6,7 @@ import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView, keymap, runScopeHandlers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { ensureSyntaxTree } from '@codemirror/language';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { Footnotes } from '@/lib/footnotes';
+import { noteMarkdown } from './language';
 import { livePreview } from './livePreview';
 import { tableEditing } from './tableWidget';
 import { autolink, wordProcessorTyping } from './formatting';
@@ -21,7 +20,7 @@ function make(doc: string, anchor: number, head = anchor, withTables = false) {
       extensions: [
         EditorState.allowMultipleSelections.of(true),
         history(),
-        markdown({ base: markdownLanguage, extensions: Footnotes }),
+        noteMarkdown(),
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         livePreview,
         withTables ? tableEditing : [],
@@ -222,10 +221,11 @@ describe('document structure', () => {
     expect(text(v)).toBe('- one\n- two');
     press(v, 'Ctrl-{');
     expect(text(v)).toBe('- one\ntwo');
-    // Numbered items nest under the parent's text (3 spaces under `1. `).
+    // Numbered items nest under the parent's text (3 spaces under `1. `), and
+    // the new list starts at 1.
     const o = make('1. one\n2. two', 13);
     press(o, 'Tab');
-    expect(text(o)).toBe('1. one\n   2. two');
+    expect(text(o)).toBe('1. one\n   1. two');
     press(o, 'Shift-Tab');
     expect(text(o)).toBe('1. one\n2. two');
   });
@@ -437,8 +437,7 @@ describe('footnote chips', () => {
   it('arrows cross a chip in one press', () => {
     const v = make('see[^1] x', 3);
     press(v, 'ArrowRight');
-    // Over the chip and the space after it, as over any hidden markup.
-    expect(head(v)).toBe(8);
+    expect(head(v)).toBe(7);
   });
 
   it('Backspace at a definition’s start leaves the note as a paragraph', () => {

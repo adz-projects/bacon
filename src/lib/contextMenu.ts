@@ -38,7 +38,15 @@ export type MenuEntry =
       disabled?: boolean;
       danger?: boolean;
     }
-  | { kind: 'native'; commandId: number; label: string; shortcut?: string; disabled?: boolean };
+  | {
+      kind: 'native';
+      commandId: number;
+      /** WebView2's name for the item. */
+      name?: string;
+      label: string;
+      shortcut?: string;
+      disabled?: boolean;
+    };
 
 /** What a surface offers: its groups (separated by rules), and whether the
     native editing items join them. */
@@ -88,6 +96,7 @@ function native(item: NativeItem): MenuEntry {
   return {
     kind: 'native',
     commandId: item.command_id,
+    name: item.name,
     // Bacon's own wording; spelling suggestions keep theirs (the word).
     label: LABELS[item.name] ?? item.label,
     shortcut: SHORTCUTS[item.name],

@@ -9,6 +9,7 @@ import {
   type WheelEvent as ReactWheelEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { quoteText, shorten } from '@/lib/clipboardText';
 import {
   applyDeltaEvent,
   applyStatusEvent,
@@ -631,10 +632,7 @@ export default function ThreadPanel({
         style={{ margin: '0.5rem', ...place }}
       >
         <div className="thread-head">
-          <span className="thread-quote">
-            “{draftComment.quote.slice(0, 120)}
-            {draftComment.quote.length > 120 ? '…' : ''}”
-          </span>
+          <span className="thread-quote">“{shorten(quoteText(draftComment.quote))}”</span>
           <span className="thread-actions">
             <button
               className="icon-btn thread-delete"
@@ -724,8 +722,7 @@ export default function ThreadPanel({
             onClick={() => onFocusThread(thread.id)}
             title={isResolved ? 'This comment is resolved' : 'Show this passage in the note'}
           >
-            “{thread.anchor_quote.slice(0, 120)}
-            {thread.anchor_quote.length > 120 ? '…' : ''}”
+            “{shorten(quoteText(thread.anchor_quote))}”
             {thread.status === 'detached' && (
               <span
                 className="badge badge-warn"

@@ -11,6 +11,7 @@ import {
   type NativeItem,
   type Provider,
 } from '@/lib/contextMenu';
+import { expectPlainPaste } from '@/lib/pastePlain';
 import { isAndroid } from '@/lib/platform';
 
 interface OpenMenu {
@@ -194,6 +195,7 @@ export default function ContextMenu() {
     if (entry.kind === 'native') {
       // WebView2 runs it, where the user right-clicked.
       useContextMenuStore.setState({ menu: null });
+      if (entry.name === 'pasteAndMatchStyle') expectPlainPaste();
       void ipc.contextMenuChoose(entry.commandId).catch(() => {});
     } else {
       close();

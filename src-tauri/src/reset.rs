@@ -87,6 +87,7 @@ fn files_to_remove(dir: &Path, kind: ResetKind) -> Vec<std::path::PathBuf> {
         "bacon.db-shm",
         "bacon.db-journal",
         "sources",
+        crate::images::DIR,
         // Copies of the notes made before updates.
         crate::db::BACKUPS,
     ]

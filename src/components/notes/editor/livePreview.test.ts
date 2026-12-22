@@ -3,8 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { ensureSyntaxTree } from '@codemirror/language';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { Footnotes } from '@/lib/footnotes';
+import { noteMarkdown } from './language';
 import { livePreview } from './livePreview';
 
 interface Seen {
@@ -19,7 +18,7 @@ function decorations(doc: string, cursor: number): Seen[] {
     state: EditorState.create({
       doc,
       selection: { anchor: cursor },
-      extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+      extensions: [noteMarkdown(), livePreview],
     }),
     parent: document.body,
   });
@@ -94,7 +93,7 @@ describe('live preview: paragraph spacing', () => {
     const view = new EditorView({
       state: EditorState.create({
         doc,
-        extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+        extensions: [noteMarkdown(), livePreview],
       }),
       parent: document.body,
     });
@@ -156,7 +155,7 @@ function render(doc: string, cursor = 0): EditorView {
     state: EditorState.create({
       doc,
       selection: { anchor: cursor },
-      extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+      extensions: [noteMarkdown(), livePreview],
     }),
     parent: document.body,
   });
@@ -232,7 +231,7 @@ describe('a note opened before the parser finishes', () => {
       state: EditorState.create({
         doc,
         selection: { anchor: 0 },
-        extensions: [markdown({ base: markdownLanguage, extensions: Footnotes }), livePreview],
+        extensions: [noteMarkdown(), livePreview],
       }),
       parent: document.body,
     });

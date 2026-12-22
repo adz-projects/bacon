@@ -1,12 +1,12 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { EditorState, StateField } from '@codemirror/state';
 import { Decoration, EditorView, panels, type DecorationSet } from '@codemirror/view';
-import { openSearchPanel, search } from '@codemirror/search';
+import { openSearchPanel } from '@codemirror/search';
 import { registerContextMenu, type MenuEntry } from '@/lib/contextMenu';
 import { registerFindTarget } from '@/lib/findTarget';
 import { ipc } from '@/lib/ipc';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { Footnotes } from '@/lib/footnotes';
+import { noteMarkdown } from './editor/language';
+import { visibleSearch } from './editor/visibleSearch';
 import { livePreview } from './editor/livePreview';
 import { tableEditing } from './editor/tableWidget';
 import { linkCardAt, linkClicks } from './editor/formatting';
@@ -83,12 +83,12 @@ export default function MarkdownView({
         extensions: [
           EditorView.editable.of(false),
           EditorView.lineWrapping,
-          markdown({ base: markdownLanguage, extensions: Footnotes }),
+          noteMarkdown(),
           livePreview,
           pageMarkers,
           tableEditing,
           linkClicks(),
-          search(),
+          visibleSearch(),
           findDockRef?.current ? panels({ bottomContainer: findDockRef.current }) : [],
           annotating
             ? sourceNotes(

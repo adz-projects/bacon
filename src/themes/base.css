@@ -885,6 +885,13 @@ button.tree-toggle:hover {
   padding: 0;
 }
 
+/* CodeMirror puts an empty image beside hidden markup, and a line may break at
+   an image: a comma after a link went to the next line by itself. Taken out of
+   the line, it no longer counts. */
+.cm-editor .cm-widgetBuffer {
+  position: absolute !important;
+}
+
 /* A paragraph line followed by a single line break: space it like a paragraph. */
 .cm-editor .cm-line.cm-para-gap {
   padding-bottom: 0.7em;
@@ -1104,8 +1111,86 @@ button.tree-toggle:hover {
   text-indent: 0;
 }
 
-.cm-image-label {
+.cm-image,
+.md-image {
+  display: inline-block;
+  max-width: 100%;
+  text-indent: 0;
+}
+
+.cm-image img,
+.md-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  border-radius: var(--radius-chip);
+}
+
+.cm-image-missing {
+  color: var(--text-muted);
   font-style: italic;
+}
+
+.cm-image-show {
+  font-family: var(--font-family);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  padding: 0.3rem 0.6rem;
+  cursor: pointer;
+}
+
+.cm-image-show:hover,
+.cm-image-show:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Formats that only imported text has, written as HTML tags. */
+.cm-tag-sub,
+.cm-tag-sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: -0.2em;
+}
+
+.cm-tag-sup {
+  vertical-align: super;
+}
+
+.cm-tag-u {
+  text-decoration: underline;
+}
+
+.cm-tag-mark {
+  background: var(--highlight);
+}
+
+.cm-tag-small {
+  font-size: 0.85em;
+}
+
+.cm-tag-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.78em;
+}
+
+/* A row with nothing on it to read: the dashes under a heading. */
+.cm-editor .cm-line.cm-no-row {
+  height: 0;
+  overflow: hidden;
+}
+
+/* A code block's closing fence: its bottom margin, not a line of its own. */
+.cm-editor .cm-line.cm-fence-end {
+  line-height: 0.6;
+}
+
+.cm-editor .cm-line.cm-link-def {
+  color: var(--text-muted);
+  font-size: 0.8em;
 }
 
 .cm-hr {

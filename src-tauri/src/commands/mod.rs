@@ -6,6 +6,7 @@ pub mod decision_model;
 pub mod diagnostics;
 pub mod export;
 pub mod filing;
+pub mod images;
 pub mod links;
 pub mod mcp_servers;
 pub mod models;

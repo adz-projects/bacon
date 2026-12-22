@@ -2,9 +2,14 @@
 // definitions. @lezer/markdown's GFM has no footnote syntax, so this is a
 // small parser extension shared by the editor, the renderer and the
 // clipboard, keeping one reading of the text everywhere.
+//
+// The same goes for the few places where Bacon reads markdown more kindly
+// than CommonMark does (`Lenient`): what a word processor lets you format
+// must not fall back to showing asterisks.
 
 import {
   GFM,
+  InlineContext,
   parser,
   type BlockContext,
   type Element,
@@ -83,5 +88,64 @@ export const Footnotes: MarkdownConfig = {
   ],
 };
 
-/** The app's markdown parser: GFM plus footnotes. */
-export const baconMarkdown = parser.configure([GFM, Footnotes]);
+const PUNCT = /[\p{S}\p{P}]/u;
+/** Punctuation that a single `*` may sit against inside a word. Brackets,
+    operators and the like are left out: `a*(b+c)*d` is arithmetic. */
+const PROSE_PUNCT = /[.,;:!?…"'“”‘’«»—–`~-]/;
+const SPACE = /^$|\s/;
+
+const StrikeDelimiter = { resolve: 'Strikethrough', mark: 'StrikethroughMark' };
+
+/** Emphasis that may touch punctuation inside a word. CommonMark refuses
+    `**Note:**this` and `say**“hi”**now`, showing the asterisks; here `**`
+    and `~~` open before anything but a space and close after anything but a
+    space, and a single `*` does so beside prose punctuation. `_` keeps
+    CommonMark's rule (it must never format inside snake_case). Indented code
+    and raw HTML blocks are not read as such: four spaces at the start of a
+    line are spaces, and text between tags is text. */
+export const Lenient: MarkdownConfig = {
+  remove: ['IndentedCode', 'HTMLBlock'],
+  parseInline: [
+    {
+      name: 'Emphasis',
+      parse(cx, next, start) {
+        if (next !== 95 /* _ */ && next !== 42 /* * */) return -1;
+        let pos = start + 1;
+        while (cx.char(pos) === next) pos++;
+        const before = cx.slice(start - 1, start);
+        const after = cx.slice(pos, pos + 1);
+        const sBefore = SPACE.test(before);
+        const sAfter = SPACE.test(after);
+        const pBefore = PUNCT.test(before);
+        const pAfter = PUNCT.test(after);
+        let left = !sAfter && (!pAfter || sBefore || pBefore);
+        let right = !sBefore && (!pBefore || sAfter || pAfter);
+        if (next === 42) {
+          const wide = pos - start > 1;
+          if (!sAfter && (wide || PROSE_PUNCT.test(after))) left = true;
+          if (!sBefore && (wide || PROSE_PUNCT.test(before))) right = true;
+          return cx.addDelimiter(InlineContext.emphasisAsterisk, start, pos, left, right);
+        }
+        return cx.addDelimiter(
+          InlineContext.emphasisUnderscore,
+          start,
+          pos,
+          left && (!right || pBefore),
+          right && (!left || pAfter)
+        );
+      },
+    },
+    {
+      name: 'Strikethrough',
+      parse(cx, next, pos) {
+        if (next !== 126 || cx.char(pos + 1) !== 126 || cx.char(pos + 2) === 126) return -1;
+        const open = !SPACE.test(cx.slice(pos + 2, pos + 3));
+        const close = !SPACE.test(cx.slice(pos - 1, pos));
+        return cx.addDelimiter(StrikeDelimiter, pos, pos + 2, open, close);
+      },
+    },
+  ],
+};
+
+/** The app's markdown parser: GFM plus footnotes, read leniently. */
+export const baconMarkdown = parser.configure([GFM, Footnotes, Lenient]);

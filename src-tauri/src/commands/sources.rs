@@ -780,7 +780,7 @@ const MAX_PAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
 
 /// The response body, refusing anything over `cap` bytes.
-async fn read_capped(resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_capped(resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
     use futures_util::StreamExt;
     if resp.content_length().is_some_and(|n| n as usize > cap) {
         return Err("the page is too large to import".to_string());

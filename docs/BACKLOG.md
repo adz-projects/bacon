@@ -89,6 +89,18 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
 - A finding whose quote the model bent beyond whitespace and quote marks (dropped markup, an ellipsis)
   is not marked; the memo still lists it and the toast counts it.
 
+## Leftovers from the editor polish
+
+- Pictures no note uses any more stay in `%APPDATA%/Bacon/images` (undo and version history may still
+  want them). A sweep should drop those in no note body and no kept version.
+- Moving a note with pictures into an encrypted vault encrypts its text, not the picture files. (New
+  pictures are refused there.)
+- Word export writes every numbered list with one `numId`, so a second list carries on from the first.
+  Needs a change in kitty-doc's writer (Kitty repo).
+- A picture's description (alt text) can be set only by editing the note outside Bacon.
+- Undoing "code block" on formatted text is the only way back to its formatting: the block takes the
+  text as it reads.
+
 ## Phase 9 — Android (skipped)
 
 - `gen/android` scaffold (com.bacon.app, minSdk 26, SecretStore.kt, BaconPlugin,

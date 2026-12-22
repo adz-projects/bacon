@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { quoteText, shorten } from '@/lib/clipboardText';
 import { ipc } from '@/lib/ipc';
 import type { SourceNote } from '@/lib/types';
 
@@ -144,8 +145,7 @@ export default function SourceNotesPanel({
           onClick={() => onFocusNote(n.id)}
           title={tops.has(n.id) ? 'Show this passage' : 'This passage is no longer in the source'}
         >
-          “{n.anchor_quote.slice(0, 120)}
-          {n.anchor_quote.length > 120 ? '…' : ''}”
+          “{shorten(quoteText(n.anchor_quote))}”
         </button>
         <span className="thread-actions">
           <button
@@ -162,7 +162,7 @@ export default function SourceNotesPanel({
         className="source-note-body"
         value={drafts[n.id] ?? n.body}
         placeholder="Your note…"
-        aria-label={`Note on “${n.anchor_quote.slice(0, 40)}”`}
+        aria-label={`Note on “${quoteText(n.anchor_quote).slice(0, 40)}”`}
         autoFocus={n.id === focusId}
         rows={Math.min(12, Math.max(2, (drafts[n.id] ?? n.body).split('\n').length + 1))}
         onFocus={() => onFocusNote(n.id)}

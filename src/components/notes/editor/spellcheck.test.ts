@@ -2,8 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { ensureSyntaxTree } from '@codemirror/language';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { Footnotes } from '@/lib/footnotes';
+import { noteMarkdown } from './language';
 import { EditorView } from '@codemirror/view';
 import { checkableWord, matchCase, proseWordRanges, spellcheck } from './spellcheck';
 
@@ -11,7 +10,7 @@ import { checkableWord, matchCase, proseWordRanges, spellcheck } from './spellch
 function words(doc: string): string[] {
   const state = EditorState.create({
     doc,
-    extensions: [markdown({ base: markdownLanguage, extensions: Footnotes })],
+    extensions: [noteMarkdown()],
   });
   ensureSyntaxTree(state, doc.length, 1000);
   return proseWordRanges(state).map((r) => r.word);
@@ -21,7 +20,7 @@ describe('spellcheck: prose extraction', () => {
   it('pulls words from plain prose with their ranges', () => {
     const state = EditorState.create({
       doc: 'Hello world',
-      extensions: [markdown({ base: markdownLanguage, extensions: Footnotes })],
+      extensions: [noteMarkdown()],
     });
     ensureSyntaxTree(state, state.doc.length, 1000);
     expect(proseWordRanges(state)).toEqual([
@@ -33,7 +32,12 @@ describe('spellcheck: prose extraction', () => {
   it('never checks code of any kind', () => {
     expect(words('see `inlinecode` now')).toEqual(['see', 'now']);
     expect(words('before\n\n```\nfencedword\n```\n\nafter')).toEqual(['before', 'after']);
-    expect(words('before\n\n    indentedword\n\nafter')).toEqual(['before', 'after']);
+    // Four leading spaces are an indented line of prose here, not code.
+    expect(words('before\n\n    indentedword\n\nafter')).toEqual([
+      'before',
+      'indentedword',
+      'after',
+    ]);
   });
 
   it('checks link labels but never addresses, emails, reference ids or titles', () => {
@@ -58,8 +62,8 @@ describe('spellcheck: prose extraction', () => {
     ]);
   });
 
-  it('skips HTML blocks and escapes', () => {
-    expect(words('alpha\n\n<div>\nhtmlword\n</div>\n\nbeta')).toEqual(['alpha', 'beta']);
+  it('skips HTML tags (not the prose between them) and escapes', () => {
+    expect(words('alpha\n\n<div>\nprose\n</div>\n\nbeta')).toEqual(['alpha', 'prose', 'beta']);
     expect(words('see \\*escaped\\* now')).toEqual(['see', 'escaped', 'now']);
   });
 

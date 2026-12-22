@@ -42,6 +42,7 @@ import {
   PartnerIcon,
 } from './editor/icons';
 import NoteMoreMenu from './NoteMoreMenu';
+import { keepImage } from '@/lib/images';
 import { NO_MARKS, type CiteContext, type LinkContext, type MarkState } from './editor/formatting';
 import CiteDialog from './CiteDialog';
 import LinkDialog from './LinkDialog';
@@ -893,6 +894,8 @@ function NoteEditorView() {
                 canComment={note.folder_id !== VAULT}
                 onRequestLink={requestLink}
                 onRequestCite={requestCite}
+                onKeepImage={(picture) => keepImage(note.id, picture)}
+                onPasteProblem={(message) => useToastStore.getState().show(message)}
                 onOpenSource={(id) => void openSource(id)}
                 threads={threads}
                 activeThreadId={activeThreadId}

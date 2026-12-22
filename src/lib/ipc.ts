@@ -285,6 +285,10 @@ export const ipc = {
     invoke<void>('export_note_docx', { noteId, dest }),
   exportNoteMd: (noteId: string, dest: string) => invoke<void>('export_note_md', { noteId, dest }),
   /** Print the calling window's print layout (`PrintView`) to `dest`. */
+  /** Keep a pasted picture (base64); returns the address to write in the note. */
+  saveImage: (noteId: string, data: string) => invoke<string>('save_image', { noteId, data }),
+  /** A picture as a data URL (a web one is fetched by Rust, on request). */
+  loadImage: (url: string) => invoke<string>('load_image', { url }),
   exportPdf: (dest: string, options: PdfOptions) => invoke<void>('export_pdf', { dest, options }),
   exportNoteCsv: (noteId: string, destDir: string) =>
     invoke<string[]>('export_note_csv', { noteId, destDir }),

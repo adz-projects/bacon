@@ -7,16 +7,22 @@ import {
   WidgetType,
   type DecorationSet,
 } from '@codemirror/view';
-import type { Range } from '@codemirror/state';
+import type { Range, Text } from '@codemirror/state';
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>;
 import { hrefFor } from '@/lib/linkify';
 import { DEF_MARK } from '@/lib/footnotes';
+import { decodeEntity } from '@/lib/entities';
+import { imageKind, imageLabel, knownImage, loadImage } from '@/lib/images';
+import { drawnTag } from '@/lib/runs';
+import { linkTarget } from './wholeRuns';
 
 interface Pending {
   from: number;
   to: number;
   deco: Decoration;
+  /** A whole line's decoration, which covers no text of its own. */
+  line?: boolean;
 }
 
 const HEADING_NODES = new Set([
@@ -280,6 +286,137 @@ class TaskWidget extends WidgetType {
   }
 }
 
+/// A character written as a code (`&nbsp;`), or a line break written as a
+/// tag (`<br>`): drawn as what it stands for.
+class TextWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    if (this.text === '\n') span.appendChild(document.createElement('br'));
+    else span.textContent = this.text;
+    return span;
+  }
+
+  get lineBreaks(): number {
+    return this.text === '\n' ? 1 : 0;
+  }
+
+  eq(other: TextWidget): boolean {
+    return other.text === this.text;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/// A link with no words of its own (`[](address)`): its address.
+class AddressWidget extends WidgetType {
+  constructor(readonly href: string) {
+    super();
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-link-label';
+    span.dataset.href = this.href;
+    span.textContent = this.href;
+    return span;
+  }
+
+  eq(other: AddressWidget): boolean {
+    return other.href === this.href;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/// A picture. One kept by Bacon shows by itself; one on the web is a button
+/// that fetches it, so opening a note asks no site for anything.
+class ImageWidget extends WidgetType {
+  constructor(
+    readonly src: string,
+    readonly alt: string
+  ) {
+    super();
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const box = document.createElement('span');
+    box.className = 'cm-image';
+    const show = (url: string) => {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = this.alt;
+      if (this.alt) img.title = this.alt;
+      img.addEventListener('load', () => view.requestMeasure());
+      box.replaceChildren(img);
+    };
+    const note = (text: string) => {
+      const span = document.createElement('span');
+      span.className = 'cm-image-missing';
+      span.textContent = text;
+      box.replaceChildren(span);
+    };
+    const load = () => {
+      loadImage(this.src).then(show, (e: unknown) => {
+        note(`${this.alt.trim() || 'Picture'} (${String(e)})`);
+        view.requestMeasure();
+      });
+    };
+    const known = knownImage(this.src);
+    const kind = imageKind(this.src);
+    if (known) show(known);
+    else if (kind === 'web') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cm-image-show';
+      button.textContent = imageLabel(this.alt, this.src);
+      button.addEventListener('mousedown', (e) => e.preventDefault());
+      button.addEventListener('click', (e) => {
+        e.preventDefault();
+        load();
+      });
+      box.replaceChildren(button);
+    } else {
+      note(imageLabel(this.alt, this.src));
+      if (kind === 'own') load();
+    }
+    return box;
+  }
+
+  eq(other: ImageWidget): boolean {
+    return other.src === this.src && other.alt === this.alt;
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return (event.target as HTMLElement | null)?.tagName === 'BUTTON';
+  }
+}
+
+/** How each HTML tag that imported text may hold is drawn. */
+const TAG_CLASSES: Record<string, string> = {
+  b: 'cm-strong',
+  strong: 'cm-strong',
+  i: 'cm-emphasis',
+  em: 'cm-emphasis',
+  s: 'cm-strike',
+  del: 'cm-strike',
+  strike: 'cm-strike',
+  sub: 'cm-tag-sub',
+  sup: 'cm-tag-sup',
+  u: 'cm-tag-u',
+  ins: 'cm-tag-u',
+  mark: 'cm-tag-mark',
+  small: 'cm-tag-small',
+  kbd: 'cm-tag-kbd',
+};
+
 /** Widths (em) of the list marker boxes: the text's hanging indent. */
 const BULLET_WIDTH = 1.25;
 function numberWidth(label: string): number {
@@ -295,6 +432,20 @@ const LONE_BULLET = /^(\s*)([-*+])(\s+)$/;
 /** The hover hint for a link: where it goes, and how to follow it. */
 function linkTitle(href: string): string {
   return href.startsWith('bacon-source:') ? 'Open source' : `${href} (Ctrl+click to open)`;
+}
+
+/** The tag that closes an opening one, among what follows it in its text. */
+function closingTag(doc: Text, open: SyntaxNode, name: string): SyntaxNode | null {
+  let depth = 0;
+  for (let n = open.nextSibling; n; n = n.nextSibling) {
+    if (n.name !== 'HTMLTag') continue;
+    const tag = drawnTag(doc.sliceString(n.from, n.to));
+    if (tag?.name !== name) continue;
+    if (tag.kind === 'open') depth += 1;
+    else if (depth === 0) return n;
+    else depth -= 1;
+  }
+  return null;
 }
 
 function build(view: EditorView): DecorationSet {
@@ -321,22 +472,34 @@ function build(view: EditorView): DecorationSet {
   const lazyLines = new Set<number>();
   const topLists: { first: number; last: number }[] = [];
   // Each numbered list's items, read once however many of them are drawn.
-  const numbered = new Map<number, { index: Map<number, number>; base: number }>();
+  const numbered = new Map<number, { number: Map<number, number>; widest: number }>();
   const numberedList = (list: SyntaxNode) => {
     let known = numbered.get(list.from);
     if (!known) {
-      const index = new Map<number, number>();
-      let base = 1;
+      const number = new Map<number, number>();
+      let next: number | null = null;
+      let widest = 1;
+      let above = 0;
       for (let c = list.firstChild; c; c = c.nextSibling) {
         const m = c.firstChild;
         if (m?.name !== 'ListMark') continue;
-        if (index.size === 0) {
-          const start = parseInt(doc.sliceString(m.from, m.to), 10);
-          base = Number.isFinite(start) ? start : 1;
+        const line = doc.lineAt(m.from);
+        // A paragraph between two items (flush left, so not part of either to
+        // the reader) ends the list: the item after it starts another.
+        if (next !== null && line.number > above + 1) {
+          const before = doc.line(line.number - 1).text;
+          if (/^\S/.test(before) && m.from === line.from) next = null;
         }
-        index.set(m.from, index.size);
+        if (next === null) {
+          const start = parseInt(doc.sliceString(m.from, m.to), 10);
+          next = Number.isFinite(start) ? start : 1;
+        }
+        number.set(m.from, next);
+        widest = Math.max(widest, next);
+        next += 1;
+        above = line.number;
       }
-      known = { index, base };
+      known = { number, widest };
       numbered.set(list.from, known);
     }
     return known;
@@ -391,10 +554,18 @@ function build(view: EditorView): DecorationSet {
           const level = Number(name.slice(-1));
           addLineClass(node.from, node.to, `cm-heading cm-heading${level}`);
         } else if (name === 'HeaderMark') {
-          // A line of `-` or `=` under a paragraph (a "setext" heading
-          // underline) is never hidden: it is what the user typed — a dash, or
-          // a list being started (drawn as a bullet below).
-          if ((node.node.parent?.name ?? '').startsWith('SetextHeading')) return;
+          // A row of `-` or `=` under a line makes it a heading, in imported
+          // text (typed ones are kept literal): the row itself is not drawn. A
+          // single one is a dash, or a list being started (a bullet, below).
+          const over = node.node.parent;
+          if (over?.name.startsWith('SetextHeading')) {
+            if (node.to - node.from < 2) return;
+            const text = doc.lineAt(node.from).from - 1;
+            addLineClass(over.from, text, `cm-heading cm-heading${over.name.slice(-1)}`);
+            addLineClass(node.from, node.to, 'cm-no-row');
+            hideAlways(node.from, node.to);
+            return;
+          }
           // The # and the space after it, so the heading text does not start
           // indented.
           const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
@@ -429,7 +600,43 @@ function build(view: EditorView): DecorationSet {
           const parent = node.node.parent;
           if (!(parent?.name === 'FencedCode' && parent.firstChild?.from === node.from)) {
             hideAlways(node.from, node.to);
+            if (parent?.name === 'FencedCode') addLineClass(node.from, node.to, 'cm-fence-end');
           }
+        } else if (name === 'Entity') {
+          const text = decodeEntity(doc.sliceString(node.from, node.to));
+          if (text !== null) {
+            ranges.push({
+              from: node.from,
+              to: node.to,
+              deco: Decoration.replace({ widget: new TextWidget(text) }),
+            });
+          }
+        } else if (name === 'HTMLTag') {
+          const tag = drawnTag(doc.sliceString(node.from, node.to));
+          if (tag?.kind === 'void') {
+            ranges.push({
+              from: node.from,
+              to: node.to,
+              deco: Decoration.replace({ widget: new TextWidget(tag.name === 'br' ? '\n' : '') }),
+            });
+          } else if (tag?.kind === 'open') {
+            const close = closingTag(doc, node.node, tag.name);
+            if (!close) return;
+            hideAlways(node.from, node.to);
+            ranges.push({
+              from: node.to,
+              to: close.from,
+              deco: Decoration.mark({ class: TAG_CLASSES[tag.name] ?? '' }),
+            });
+            hideAlways(close.from, close.to);
+          }
+        } else if (name === 'HardBreak') {
+          // A `\` at the end of a line: markdown's own line break.
+          if (doc.sliceString(node.from, node.from + 1) === '\\') {
+            hideAlways(node.from, node.from + 1);
+          }
+        } else if (name === 'LinkReference') {
+          addLineClass(node.from, node.to, 'cm-link-def');
         } else if (name === 'CodeInfo') {
           hideAlways(node.from, node.to);
         } else if (name === 'Escape') {
@@ -437,9 +644,11 @@ function build(view: EditorView): DecorationSet {
           hideAlways(node.from, node.from + 1);
         } else if (name === 'TaskMarker') {
           const checked = /x/i.test(doc.sliceString(node.from, node.to));
+          // With the space after it: the box brings its own.
+          const end = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
           ranges.push({
             from: node.from,
-            to: node.to,
+            to: end,
             deco: Decoration.replace({ widget: new TaskWidget(checked, node.from) }),
           });
         } else if (name === 'FootnoteReference') {
@@ -534,9 +743,9 @@ function build(view: EditorView): DecorationSet {
           let width = BULLET_WIDTH;
           let numberLabel = doc.sliceString(mark.from, mark.to);
           if (ordered && item.parent) {
-            const { index, base } = numberedList(item.parent);
-            numberLabel = String(base + (index.get(mark.from) ?? 0)) + numberLabel.slice(-1);
-            width = Math.max(BULLET_WIDTH, numberWidth(String(base + index.size - 1)));
+            const { number, widest } = numberedList(item.parent);
+            numberLabel = String(number.get(mark.from) ?? 1) + numberLabel.slice(-1);
+            width = Math.max(BULLET_WIDTH, numberWidth(String(widest)));
           }
           const markLine = doc.lineAt(mark.from);
           const lastLine = doc.lineAt(Math.max(mark.from, item.to - 1));
@@ -599,7 +808,22 @@ function build(view: EditorView): DecorationSet {
           while (child) {
             if (child.name === 'LinkMark') marks.push({ from: child.from, to: child.to });
             else if (child.name === 'URL') target = doc.sliceString(child.from, child.to);
+            else if (child.name === 'LinkLabel' && !target) {
+              target = linkTarget(doc, doc.sliceString(child.from + 1, child.to - 1)) ?? '';
+            }
             child = child.nextSibling;
+          }
+          if (marks.length >= 2 && target && (name === 'Image' || marks[0].to >= marks[1].from)) {
+            const label = doc.sliceString(marks[0].to, marks[1].from);
+            ranges.push({
+              from: node.from,
+              to: node.to,
+              deco: Decoration.replace({
+                widget:
+                  name === 'Image' ? new ImageWidget(target, label) : new AddressWidget(target),
+              }),
+            });
+            return false;
           }
           if (marks.length >= 2 && target) {
             const open = marks[0];
@@ -608,7 +832,7 @@ function build(view: EditorView): DecorationSet {
               from: open.to,
               to: close.from,
               deco: Decoration.mark({
-                class: name === 'Image' ? 'cm-link-label cm-image-label' : 'cm-link-label',
+                class: 'cm-link-label',
                 attributes: {
                   'data-href': target,
                   // While editing, the hover card shows the target; a native
@@ -708,6 +932,7 @@ function build(view: EditorView): DecorationSet {
     ranges.push({
       from: line.from,
       to: line.from,
+      line: true,
       deco: Decoration.line({
         class: [...classes].join(' '),
         ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
@@ -717,7 +942,8 @@ function build(view: EditorView): DecorationSet {
 
   ranges.sort((a, b) => a.from - b.from || a.to - b.to);
   return Decoration.set(
-    ranges.map((r) => r.deco.range(r.from, r.to)),
+    // (Only a line's own decoration may cover nothing.)
+    ranges.filter((r) => r.to > r.from || r.line).map((r) => r.deco.range(r.from, r.to)),
     true
   );
 }

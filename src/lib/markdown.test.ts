@@ -3,6 +3,7 @@ import {
   applyStyleToLine,
   stripBlockPrefix,
   styleAtLine,
+  separateParagraphs,
   toggleListPrefix,
   cursorAfterRestyle,
   blockAutoformat,
@@ -137,7 +138,9 @@ describe('starting a style on an empty line', () => {
 
   it('adds the missing space after heading hashes when text is typed', () => {
     expect(headingNeedsSpace('##', 'T')).toBe(true);
-    expect(headingNeedsSpace('#', 'a')).toBe(true);
+    // `#1` and `#tag` are text.
+    expect(headingNeedsSpace('#', 'a')).toBe(false);
+    expect(headingNeedsSpace('#', '1')).toBe(false);
     expect(headingNeedsSpace('######', '1')).toBe(true);
     expect(headingNeedsSpace('##', '#')).toBe(false);
     expect(headingNeedsSpace('##', ' ')).toBe(false);
@@ -153,5 +156,28 @@ describe('starting a style on an empty line', () => {
     expect(blockPrefixEnd('  - item')).toBe(4);
     expect(blockPrefixEnd('12. item')).toBe(4);
     expect(blockPrefixEnd('plain')).toBe(0);
+  });
+});
+
+describe('switching a list keeps its shape', () => {
+  it('nested items stay nested, numbered on their own', () => {
+    expect(toggleListPrefix(['- a', '  - b', '  - c', '- d'], true)).toEqual([
+      '1. a',
+      '  1. b',
+      '  2. c',
+      '2. d',
+    ]);
+  });
+  it('a checklist becomes a plain list, never a visible box', () => {
+    expect(toggleListPrefix(['- [ ] one', '- [x] two'], false)).toEqual(['- one', '- two']);
+  });
+});
+
+describe('paragraphs right under a list', () => {
+  it('stand on their own for a renderer, and code is left alone', () => {
+    expect(separateParagraphs('1. a\n2. b\npara\n1. c')).toBe('1. a\n2. b\n\npara\n1. c');
+    expect(separateParagraphs('> q\ntext')).toBe('> q\n\ntext');
+    expect(separateParagraphs('- a\n  more')).toBe('- a\n  more');
+    expect(separateParagraphs('```\n- a\nb\n```')).toBe('```\n- a\nb\n```');
   });
 });

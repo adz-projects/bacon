@@ -193,7 +193,9 @@ pub async fn export_note_md(app: AppHandle, note_id: String, dest: String) -> Re
     let title = note.title.clone();
     let body = note.body_md.clone();
     tokio::task::spawn_blocking(move || {
-        std::fs::write(&dest, export::note_markdown(&title, &body)).map_err(|e| e.to_string())
+        let text = export::note_markdown(&title, &body);
+        let text = crate::images::beside(&crate::images::dir()?, &text, &dest)?;
+        std::fs::write(&dest, text).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("export task panicked: {e}"))?
@@ -297,6 +299,7 @@ pub async fn export_folder_md(
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
+            let content = crate::images::beside(&crate::images::dir()?, &content, &path)?;
             std::fs::write(&path, content).map_err(|e| e.to_string())?;
         }
         Ok(())

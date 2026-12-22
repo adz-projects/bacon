@@ -21,6 +21,7 @@ mod fatal;
 mod filing;
 mod folder_rules;
 mod grants;
+mod images;
 mod import;
 mod library;
 mod lifecycle;
@@ -169,6 +170,8 @@ macro_rules! command_list {
             commands::sources::update_source_note,
             commands::sources::delete_source_note,
             commands::links::open_link,
+            commands::images::save_image,
+            commands::images::load_image,
             commands::links::new_window,
             commands::models::remove_embedding_model,
             commands::config::reset_app,

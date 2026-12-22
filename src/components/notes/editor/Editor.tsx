@@ -9,8 +9,9 @@ import {
   placeholder,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { openSearchPanel, searchKeymap } from '@codemirror/search';
+import { noteMarkdown } from './language';
+import { visibleSearch } from './visibleSearch';
 import {
   applyStyleToLine,
   cursorAfterRestyle,
@@ -24,7 +25,6 @@ import {
 import { changedSpan } from '@/lib/mergeText';
 import { fromByteOffset, toByteOffset } from '@/lib/offsets';
 import { findHumanSlotRange } from '@/lib/critiqueSlots';
-import { Footnotes } from '@/lib/footnotes';
 import { resolveBindings } from '@/lib/hotkeys';
 import { useConfigStore } from '@/stores/configStore';
 import { registerContextMenu } from '@/lib/contextMenu';
@@ -32,7 +32,14 @@ import { registerFindTarget } from '@/lib/findTarget';
 import { noteTextMenu } from './contextMenu';
 import type { AnchorSync, CommentThread } from '@/lib/types';
 import { livePreview } from './livePreview';
-import { insertTableAt, tableEditing } from './tableWidget';
+import {
+  cellLink,
+  cellLinkRequest,
+  insertTableAt,
+  setCellLink,
+  tableEditing,
+  toggleCellMark,
+} from './tableWidget';
 import {
   activeMarks,
   applyLink,
@@ -68,6 +75,7 @@ import {
 import { diffView, setDiffBase } from './diffView';
 import { seamlessEditing } from './seamless';
 import { richClipboard } from './clipboard';
+import { lineAsRead } from './wholeRuns';
 import { recheckSpelling, spellcheck } from './spellcheck';
 import { onSpellcheckChanged } from '@/lib/ipc';
 import { isAndroid } from '@/lib/platform';
@@ -130,6 +138,10 @@ interface EditorProps {
   canComment?: boolean;
   onRequestLink?: () => void;
   onRequestCite?: () => void;
+  /** Keep a pasted picture; resolves to the address the note uses for it. */
+  onKeepImage?: (picture: Blob) => Promise<string>;
+  /** Something in a paste could not be taken. */
+  onPasteProblem?: (message: string) => void;
   /** The document position at the top of the visible page, as it scrolls. */
   onViewportTop?: (pos: number) => void;
   /** Lines moved or changed height (an edit, a resize, wrapping), so anything
@@ -193,6 +205,8 @@ export default function Editor({
   canComment = true,
   onRequestLink,
   onRequestCite,
+  onKeepImage,
+  onPasteProblem,
   onViewportTop,
   onLayoutChange,
   onOpenSource,
@@ -213,6 +227,8 @@ export default function Editor({
     onComment,
     onRequestLink,
     onRequestCite,
+    onKeepImage,
+    onPasteProblem,
     onViewportTop,
     onLayoutChange,
     onOpenSource,
@@ -226,6 +242,8 @@ export default function Editor({
     onComment,
     onRequestLink,
     onRequestCite,
+    onKeepImage,
+    onPasteProblem,
     onViewportTop,
     onLayoutChange,
     onOpenSource,
@@ -329,9 +347,9 @@ export default function Editor({
           EditorView.lineWrapping,
           // GFM: strikethrough, tables and bare web/email addresses as links;
           // plus the app's footnote syntax.
-          markdown({ base: markdownLanguage, extensions: Footnotes }),
+          noteMarkdown(),
           placeholder('Start writing…'),
-          search(),
+          visibleSearch(),
           dockRef?.current ? panels({ bottomContainer: dockRef.current }) : [],
           keymapCompartment.current.of(
             formattingKeymap(
@@ -351,7 +369,13 @@ export default function Editor({
           autolink,
           wordProcessorTyping,
           seamlessEditing,
-          richClipboard,
+          cellLinkRequest.of(() => callbacks.current.onRequestLink?.()),
+          richClipboard({
+            keepImage: (picture) =>
+              callbacks.current.onKeepImage?.(picture) ??
+              Promise.reject(new Error('Pictures can’t be pasted here')),
+            onProblem: (message) => callbacks.current.onPasteProblem?.(message),
+          }),
           linkClicks((id) => callbacks.current.onOpenSource?.(id)),
           linkHoverCard(
             (id) => callbacks.current.onOpenSource?.(id),
@@ -470,12 +494,23 @@ export default function Editor({
         const at = Math.min(offset, view.state.doc.length);
         view.dispatch({ effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 24 }) });
       },
-      toggleMark: (mark) => toggleMark(view, mark),
+      toggleMark: (mark) => {
+        if (!toggleCellMark(view, mark)) toggleMark(view, mark);
+      },
       toggleQuote: () => toggleQuote(view),
       toggleCodeBlock: () => controllerRef.current?.applyStyle({ kind: 'code' }),
-      getLinkContext: () => linkContext(view.state),
-      applyLink: (ctx, url, text) => applyLink(view, ctx, url, text),
-      removeLink: (ctx) => removeLink(view, ctx),
+      getLinkContext: () => {
+        const cell = cellLink(view);
+        return cell ? { ...cell, raw: cell.text, cell } : linkContext(view.state);
+      },
+      applyLink: (ctx, url, text) => {
+        if (ctx.cell) setCellLink(view, ctx.cell, url, text);
+        else applyLink(view, ctx, url, text);
+      },
+      removeLink: (ctx) => {
+        if (ctx.cell) setCellLink(view, ctx.cell, null, ctx.text);
+        else removeLink(view, ctx);
+      },
       getCiteContext: () => citeContext(view.state),
       replaceRange: (from, to, text) => replaceRange(view, from, to, text),
       insertBelow: (lineEnd, text) => insertBelow(view, lineEnd, text),
@@ -557,8 +592,10 @@ export default function Editor({
           } else {
             const from = view.state.doc.line(first).from;
             const to = view.state.doc.line(last).to;
+            // Code has no formatting: the text goes in as it reads.
+            const shown = lines.map((l, i) => lineAsRead(view.state, first + i, l));
             view.dispatch({
-              changes: { from, to, insert: '```\n' + lines.join('\n') + '\n```' },
+              changes: { from, to, insert: '```\n' + shown.join('\n') + '\n```' },
             });
           }
         } else {

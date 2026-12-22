@@ -21,9 +21,21 @@ import {
   INLINE_MARKERS,
   blockAutoformat,
   headingNeedsSpace,
-  toggleInline,
   type InlineMark,
 } from '@/lib/markdown';
+import {
+  MARK_BITS,
+  keepRunsWhole,
+  pendingField,
+  selectedFormat,
+  toggleFormat,
+  typeFormatted,
+  writtenFormat,
+  type PendingMarks,
+} from './wholeRuns';
+import { plainPasteExpected } from '@/lib/pastePlain';
+import type { CellLink } from './tableWidget';
+import { readRuns, runsToMarkdown, charOf, visibleOf } from '@/lib/runs';
 import { hrefFor, markdownLink, normalizeHref, trailingAddress } from '@/lib/linkify';
 import { guessReference, type ReferenceGuess } from '@/lib/reference';
 import type { HotkeyId } from '@/lib/hotkeys';
@@ -67,15 +79,15 @@ function ancestorNames(state: EditorState, pos: number, side: -1 | 1): Set<strin
 }
 
 /** Which formats the selection (or the cursor) is inside, as written in the
-    text. A format counts only if both ends are inside it, so typing at its
-    very edge reads as outside, matching where the text would land. */
+    text. Over a selection a format counts when every selected word has it. */
 function writtenMarks(state: EditorState): MarkState {
   const { from, to, empty, head } = state.selection.main;
+  const fmt = empty ? writtenFormat(state, head) : selectedFormat(state, from, to);
   const a = ancestorNames(state, empty ? head : from, 1);
   const b = ancestorNames(state, empty ? head : to, -1);
-  const out = { ...NO_MARKS };
-  for (const key of Object.keys(NODE_FOR_MARK) as (keyof MarkState)[]) {
-    out[key] = a.has(NODE_FOR_MARK[key]) && b.has(NODE_FOR_MARK[key]);
+  const out = { ...NO_MARKS, link: a.has('Link') && b.has('Link') };
+  for (const mark of Object.keys(MARK_BITS) as InlineMark[]) {
+    out[mark] = (fmt & MARK_BITS[mark]) !== 0;
   }
   return out;
 }
@@ -96,25 +108,8 @@ export function activeMarks(state: EditorState): MarkState {
 // Formatting behaves as in a word processor, never by showing markup:
 // Ctrl+B with nothing selected switches bold on (or off) for what is typed
 // next; Enter at the end of a bold line puts the line break after the
-// closing `**`; a space typed at the end of a bold run stays bold without
-// breaking it.
-
-type PendingMarks = Partial<Record<InlineMark, boolean>>;
-
-const setPending = StateEffect.define<PendingMarks>();
-
-/** Formats switched on (true) or off (false) for the next text typed at the
-    cursor. Forgotten as soon as the cursor moves or the text changes some
-    other way. */
-const pendingField = StateField.define<PendingMarks>({
-  create: () => ({}),
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setPending)) return effect.value;
-    return tr.docChanged || tr.selection ? {} : value;
-  },
-});
-
-const WORD = /[\p{L}\p{N}_]/u;
+// closing `**`. What keeps the markup right after any edit is in
+// `wholeRuns.ts`.
 
 /** The `mark` node around `pos` (strictly containing it or touching its
     content), if any. */
@@ -156,84 +151,56 @@ export function lineBreakPoint(state: EditorState, pos: number): number | null {
   return line.to;
 }
 
+/** Type with the formats that were switched on or off (`pendingField`). */
 function insertPending(view: EditorView, from: number, text: string, pending: PendingMarks) {
   const state = view.state;
-  const ons = EMPHASIS_MARKS.concat('code').filter((m) => pending[m] === true);
-  const off = (Object.keys(pending) as InlineMark[]).find((m) => pending[m] === false);
-
-  // Spaces cannot open or close a format: type them plainly and keep waiting.
-  if (/^\s+$/.test(text)) {
-    view.dispatch({
-      changes: { from, insert: text },
-      selection: EditorSelection.cursor(from + text.length),
-      effects: setPending.of(pending),
-      userEvent: 'input.type',
-    });
-    return;
+  let fmt = writtenFormat(state, from);
+  for (const mark of Object.keys(pending) as InlineMark[]) {
+    fmt = pending[mark] ? fmt | MARK_BITS[mark] : fmt & ~MARK_BITS[mark];
   }
-
-  // Curly quotes apply inside a pending format too (`Ctrl+B` then `"` → `**“**`),
-  // except when the pending mark itself is inline code.
+  // Curly quotes apply inside a pending format too, except inline code.
   const cfg = useConfigStore.getState().config;
   let typed = text;
   if (
     cfg?.smart_quotes !== false &&
-    pending.code !== true &&
+    !(fmt & MARK_BITS.code) &&
     (text === '"' || text === "'") &&
     isPlainText(state, from)
   ) {
     const lineBefore = state.sliceDoc(state.doc.lineAt(from).from, from);
     typed = smartTypography(lineBefore, text, { quotes: true, ellipses: false })?.text ?? text;
   }
+  typeFormatted(view, from, typed, fmt);
+}
 
-  let at = from;
-  let before = '';
-  let after = '';
-  if (off) {
-    const node = markNodeAt(state, from, off);
-    const m = INLINE_MARKERS[off];
-    if (node && from >= node.to - m.length) at = node.to;
-    else if (node && from <= node.from + m.length) at = node.from;
-    else if (node) {
-      // In the middle of the run: close it here, reopen it after.
-      before = m;
-      after = m;
-    }
-  }
-
-  const changes: { from: number; to?: number; insert: string }[] = [];
-
-  // Typing on after a space at the end of a run (`**bold** |`): carry the run
-  // on over the space instead of starting a new one.
-  if (ons.length === 1 && !before) {
-    const m = INLINE_MARKERS[ons[0]];
-    const ws = /\s+$/.exec(state.sliceDoc(state.doc.lineAt(at).from, at))?.[0] ?? '';
-    const close = at - ws.length - m.length;
-    // Probe the closing marker's last character: for a one-character marker
-    // (`_`, `` ` ``) `close + 1` would sit at the run's end, outside it.
-    const node = ws && close >= 0 ? markNodeAt(state, close + m.length - 1, ons[0]) : null;
-    if (node && node.to === at - ws.length) {
-      changes.push({ from: close, to: close + m.length, insert: '' });
-      changes.push({ from: at, insert: typed + m });
-      view.dispatch({
-        changes,
-        selection: EditorSelection.cursor(at - m.length + typed.length),
-        userEvent: 'input.type',
-      });
-      return;
-    }
-  }
-  const opens = ons.map((m) => INLINE_MARKERS[m]).join('');
-  const closes = [...ons]
-    .reverse()
-    .map((m) => INLINE_MARKERS[m])
-    .join('');
-  const insert = before + opens + typed + closes + after;
-  const cursorShift = before.length + opens.length + typed.length;
+/** Type `text`, then replace it and the `back` characters before it (or just
+    those, when the typed character stays) with `made`, as an undo step of its
+    own: Ctrl+Z right after gives back exactly what was typed. */
+function typeThenConvert(
+  view: EditorView,
+  from: number,
+  to: number,
+  text: string,
+  conversion: { back: number; withTyped: boolean; made: string }
+) {
+  const { back, withTyped, made } = conversion;
+  const typed = view.state.sliceDoc(from - back, from) + (withTyped ? text : '');
   view.dispatch({
-    changes: { from: at, insert },
-    selection: EditorSelection.cursor(at + cursorShift),
+    changes: { from, to, insert: text },
+    selection: EditorSelection.cursor(from + text.length),
     userEvent: 'input.type',
+  });
+  // Typing can move the character (off the end of a link), so the rest goes
+  // by where the caret is now.
+  const head = view.state.selection.main.head;
+  const end = withTyped ? head : head - text.length;
+  const at = head - text.length - back;
+  if (view.state.sliceDoc(at, end) !== typed) return;
+  view.dispatch({
+    changes: { from: at, to: end, insert: made },
+    selection: EditorSelection.cursor(at + made.length + (withTyped ? 0 : text.length)),
+    userEvent: 'input.autoformat',
+    annotations: isolateHistory.of('full'),
   });
 }
 
@@ -341,71 +308,40 @@ function isDelimiterRow(lineText: string): boolean {
   return /^[\s|:-]+$/.test(stripped) && stripped.includes('|') && stripped.includes('-');
 }
 
-/** Characters markdown lets a backslash escape. */
-const ESCAPABLE = /[!-/:-@[-`{-~]/;
-
-/** Deleting a character that a hidden backslash escapes (a dash kept literal,
-    `\-`) takes the backslash with it — otherwise the stranded `\` escapes
-    nothing and shows. */
-const deleteEscapes = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('delete')) return tr;
-  const doc = tr.startState.doc;
-  const extra: { from: number; to: number }[] = [];
-  tr.changes.iterChanges((fromA, toA) => {
-    if (toA <= fromA || fromA < 1) return;
-    // One backslash right before the deleted character (two would be an
-    // escaped backslash, which is text).
-    const before = doc.sliceString(Math.max(0, fromA - 2), fromA);
-    const escaped = before.endsWith('\\') && before !== '\\\\';
-    if (escaped && ESCAPABLE.test(doc.sliceString(fromA, fromA + 1))) {
-      // Its place after this transaction (it sits before the deletion).
-      const at = tr.changes.mapPos(fromA - 1, -1);
-      extra.push({ from: at, to: at + 1 });
-    }
-  });
-  if (extra.length === 0) return tr;
-  return [tr, { changes: extra, sequential: true }];
-});
-
-/** A space typed at the end of a bold (italic, struck, code) run would break it:
-    markdown does not close a run after a space, so `**One. **` shows its
-    asterisks. The space goes after the closing marker instead, and the format
-    stays on for the next word, which then joins the run (see insertPending).
-    A transaction filter rather than an input handler, so it applies however
-    the browser delivers the keystroke (input events, EditContext,
-    composition) — as an input handler it was skipped on some of them. */
-const spaceAtRunEnd = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || !tr.isUserEvent('input.type')) return tr;
-  let single: { from: number; to: number; text: string } | null = null;
-  let count = 0;
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    count += 1;
-    single = { from: fromA, to: toA, text: inserted.toString() };
-  });
-  const change = single as { from: number; to: number; text: string } | null;
-  if (count !== 1 || !change || change.from !== change.to || !/^\s+$/.test(change.text)) {
-    return tr;
+/** The number a list item on `lineNo` would carry on from the list above it,
+    or null when no numbered item is there. */
+function continuesList(state: EditorState, lineNo: number): number | null {
+  for (let n = lineNo - 1; n >= 1 && n >= lineNo - 3; n--) {
+    const text = state.doc.line(n).text;
+    const m = /^\s*(\d{1,9})[.)]\s/.exec(text);
+    if (m) return Number(m[1]) + 1;
+    if (text.trim() !== '') return null;
   }
-  const state = tr.startState;
-  ensureSyntaxTree(state, Math.min(state.doc.length, change.from + 3), 50);
-  for (const mark of EMPHASIS_MARKS.concat('code')) {
-    const node = markNodeAt(state, change.from, mark);
-    const m = INLINE_MARKERS[mark];
-    if (node && change.from === node.to - m.length && state.sliceDoc(change.from, node.to) === m) {
-      return {
-        changes: { from: node.to, insert: change.text },
-        selection: EditorSelection.cursor(node.to + change.text.length),
-        effects: setPending.of({ [mark]: true }),
-        userEvent: 'input.type',
-      };
-    }
-  }
-  return tr;
-});
+  return null;
+}
+
+/** Enter after a line of nothing but `---`, `***` or `___` draws a divider. */
+function makeDivider(view: EditorView, lineNo: number): boolean {
+  const { state } = view;
+  const line = state.doc.line(lineNo);
+  if (state.selection.main.head !== line.to) return false;
+  if (!/^\\(-{3,}|\*{3,}|_{3,})$/.test(line.text) || !isPlainText(state, line.from)) return false;
+  // Under a line of text `---` would underline it as a heading.
+  const under = lineNo > 1 && state.doc.line(lineNo - 1).text.trim() !== '';
+  const insert = (under ? '***' : '---') + '\n';
+  view.dispatch({
+    changes: { from: line.from, to: line.to, insert },
+    selection: EditorSelection.cursor(line.from + insert.length),
+    scrollIntoView: true,
+    userEvent: 'input.autoformat',
+    annotations: isolateHistory.of('full'),
+  });
+  return true;
+}
 
 export const wordProcessorTyping: Extension = [
   pendingField,
-  deleteEscapes,
+  keepRunsWhole,
   EditorView.inputHandler.of((view, from, to, text) => {
     if (from !== to) return false;
     // Several carets type plainly at once (the default insert); the pending
@@ -424,13 +360,14 @@ export const wordProcessorTyping: Extension = [
       // formats the line — as an autoformat of its own in the undo history:
       // Ctrl+Z right after it leaves the characters as typed, kept literal
       // (escaped, so they never turn back into markup).
-      const auto = blockAutoformat(before);
+      const auto = blockAutoformat(before, continuesList(state, line.number));
       if (auto && isPlainText(state, line.from)) {
         view.dispatch({
           changes: { from: line.from, to: from, insert: auto.literal },
           selection: EditorSelection.cursor(line.from + auto.literal.length),
           userEvent: 'input.type',
         });
+        if (auto.formatted === null) return true;
         view.dispatch({
           changes: {
             from: line.from,
@@ -466,23 +403,7 @@ export const wordProcessorTyping: Extension = [
     const inAddress = inTypedAddress(before);
     const smart = cfg?.smart_dashes === false || inAddress ? null : smartDash(before, text);
     if (smart && !/^\s*\|/.test(line.text) && isPlainText(state, from)) {
-      // As typed first, then the dash as its own undo step: Ctrl+Z right
-      // after it gives back exactly what was typed.
-      view.dispatch({
-        changes: { from, to, insert: text },
-        selection: EditorSelection.cursor(from + text.length),
-        userEvent: 'input.type',
-      });
-      const at = from - smart.back;
-      const end = smart.withTyped ? from + text.length : from;
-      view.dispatch({
-        changes: { from: at, to: end, insert: smart.dash },
-        selection: EditorSelection.cursor(
-          at + smart.dash.length + (smart.withTyped ? 0 : text.length)
-        ),
-        userEvent: 'input.autoformat',
-        annotations: isolateHistory.of('full'),
-      });
+      typeThenConvert(view, from, to, text, { ...smart, made: smart.dash });
       return true;
     }
     const typo = inAddress
@@ -492,22 +413,30 @@ export const wordProcessorTyping: Extension = [
           ellipses: cfg?.smart_ellipses !== false,
         });
     if (typo && !isDelimiterRow(line.text) && isPlainText(state, from)) {
-      // Same two steps as the dashes: typed first, conversion its own undo
-      // step, so Ctrl+Z gives back exactly what was typed.
+      typeThenConvert(view, from, to, text, { ...typo, made: typo.text });
+      return true;
+    }
+    if ((text === '*' || text === '_') && from === line.to && before === text + text) {
+      // The third `*` would turn the line into a divider at once: it is kept
+      // as typed, and Enter makes the divider (as for `---`).
+      if (isPlainText(state, line.from)) {
+        view.dispatch({
+          changes: { from: line.from, to: from, insert: `\\${before}${text}` },
+          selection: EditorSelection.cursor(from + 2),
+          userEvent: 'input.type',
+        });
+        return true;
+      }
+    }
+    if (/^\\(\*\*\*|___)$/.test(before) && /^[^\s*_]/.test(text)) {
+      // …unless it goes on as `***text***`.
       view.dispatch({
-        changes: { from, to, insert: text },
-        selection: EditorSelection.cursor(from + text.length),
+        changes: [
+          { from: line.from, to: line.from + 1 },
+          { from, insert: text },
+        ],
+        selection: EditorSelection.cursor(from - 1 + text.length),
         userEvent: 'input.type',
-      });
-      const at = from - typo.back;
-      const end = typo.withTyped ? from + text.length : from;
-      view.dispatch({
-        changes: { from: at, to: end, insert: typo.text },
-        selection: EditorSelection.cursor(
-          at + typo.text.length + (typo.withTyped ? 0 : text.length)
-        ),
-        userEvent: 'input.autoformat',
-        annotations: isolateHistory.of('full'),
       });
       return true;
     }
@@ -527,7 +456,6 @@ export const wordProcessorTyping: Extension = [
     }
     return false;
   }),
-  spaceAtRunEnd,
   Prec.highest(
     keymap.of([
       {
@@ -538,6 +466,7 @@ export const wordProcessorTyping: Extension = [
           // A lone `-` or `=` would make the line above a heading (or the
           // dash an empty list item): keep it the character typed.
           const line = view.state.doc.lineAt(sel.head);
+          if (makeDivider(view, line.number)) return true;
           const lone = /^(\s*)([-=])$/.exec(line.text);
           if (lone && sel.head === line.to && isPlainText(view.state, line.from)) {
             const at = line.from + lone[1].length;
@@ -580,226 +509,8 @@ export const wordProcessorTyping: Extension = [
   ),
 ];
 
-/** The `mark` node whose text holds the selection, read off the syntax tree
-    (so a selection that takes in a hidden `**`, or stops short of one,
-    still counts as inside the bold run). */
-function markNodeHolding(
-  state: EditorState,
-  from: number,
-  to: number,
-  mark: InlineMark
-): SyntaxNode | null {
-  const n = INLINE_MARKERS[mark].length;
-  const probes = [from, to, Math.floor((from + to) / 2)];
-  for (const pos of probes) {
-    for (const side of [-1, 1] as const) {
-      for (
-        let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
-        node;
-        node = node.parent
-      ) {
-        if (node.name !== NODE_FOR_MARK[mark]) continue;
-        // The selection's text (without the markers) must lie inside this run.
-        if (Math.max(from, node.from + n) >= Math.min(to, node.to - n)) continue;
-        if (from >= node.from && to <= node.to) return node;
-      }
-    }
-  }
-  return null;
-}
-
-/** Take a format off the selected text, as a word processor does: the whole
-    run when all of it is selected, else just the selected part (the run is
-    closed before it and reopened after). False when the selection is not
-    inside a run of that format. */
-function unformatSelection(view: EditorView, mark: InlineMark): boolean {
-  const state = view.state;
-  const { from, to } = state.selection.main;
-  return unformatRange(view, from, to, mark, null);
-}
-
-/** Takes `mark` off `from..to` (inside one run of it). The run is closed
-    before the range and reopened after it; a closing marker never follows a
-    space and an opening one never precedes one (`**one **` would not close,
-    and its asterisks would show), so the split moves past the spaces, and a
-    side left with only spaces loses its markers. `cursor`, when given, is
-    where the caret goes (else the range is selected). */
-function unformatRange(
-  view: EditorView,
-  from: number,
-  to: number,
-  mark: InlineMark,
-  cursor: number | null
-): boolean {
-  const state = view.state;
-  const node = markNodeHolding(state, from, to, mark);
-  if (!node) return false;
-  const m = INLINE_MARKERS[mark];
-  const start = node.from + m.length;
-  const end = node.to - m.length;
-  const a = Math.max(from, start);
-  const b = Math.min(to, end);
-  const space = (pos: number) => /\s/.test(state.sliceDoc(pos, pos + 1));
-  let close = a;
-  while (close > start && space(close - 1)) close -= 1;
-  let open = b;
-  while (open < end && space(open)) open += 1;
-  const changes = state.changes([
-    close <= start ? { from: node.from, to: start, insert: '' } : { from: close, insert: m },
-    open >= end ? { from: end, to: node.to, insert: '' } : { from: open, insert: m },
-  ]);
-  view.dispatch({
-    changes,
-    selection:
-      cursor === null
-        ? EditorSelection.range(changes.mapPos(a, 1), changes.mapPos(b, -1))
-        : EditorSelection.cursor(changes.mapPos(cursor, 1)),
-    scrollIntoView: true,
-    userEvent: 'input.format',
-  });
-  return true;
-}
-
-/** Formats a one-line selection that overlaps runs of `mark` without lying
-    inside one: the selection and those runs become one run, the way a word
-    processor bolds a half-bold selection (and never `**a **b****`). False
-    when no run overlaps, or the selection spans lines. */
-function mergeIntoRun(view: EditorView, mark: InlineMark): boolean {
-  if (mark === 'code') return false;
-  const state = view.state;
-  const { from, to } = state.selection.main;
-  if (from === to || state.sliceDoc(from, to).includes('\n')) return false;
-  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
-  const n = INLINE_MARKERS[mark].length;
-  const runs: { from: number; to: number }[] = [];
-  syntaxTree(state).iterate({
-    from,
-    to,
-    enter: (node) => {
-      if (node.name !== NODE_FOR_MARK[mark]) return;
-      if (node.to <= from || node.from >= to) return;
-      runs.push({ from: node.from, to: node.to });
-      return false;
-    },
-  });
-  if (runs.length === 0) return false;
-  let a = Math.min(from, ...runs.map((r) => r.from));
-  let b = Math.max(to, ...runs.map((r) => r.to));
-  const line = state.doc.lineAt(a);
-  if (b > line.to) return false;
-  while (a < b && /\s/.test(state.sliceDoc(a, a + 1))) a += 1;
-  while (b > a && /\s/.test(state.sliceDoc(b - 1, b))) b -= 1;
-  const m = INLINE_MARKERS[mark];
-  const edits: { from: number; to?: number; insert: string }[] = [];
-  for (const r of runs) {
-    edits.push(
-      { from: r.from, to: r.from + n, insert: '' },
-      { from: r.to - n, to: r.to, insert: '' }
-    );
-  }
-  const outerStart = runs.some((r) => r.from === a);
-  const outerEnd = runs.some((r) => r.to === b);
-  // A run already starting/ending the union keeps its marker there.
-  const kept = edits.filter((e) => !(outerStart && e.from === a) && !(outerEnd && e.to === b));
-  if (!outerStart) kept.push({ from: a, insert: m });
-  if (!outerEnd) kept.push({ from: b, insert: m });
-  const changes = state.changes(kept);
-  view.dispatch({
-    changes,
-    selection: EditorSelection.range(changes.mapPos(from, 1), changes.mapPos(to, -1)),
-    scrollIntoView: true,
-    userEvent: 'input.format',
-  });
-  return true;
-}
-
-/** Widens `from..to` so that it never cuts through a link's hidden syntax:
-    a selection that takes in the whole label, or reaches into the `[` or the
-    `](url)`, takes in the whole link (`**[x](u)**`, not `**[x**](u)`, which
-    shows its markup). A selection strictly inside the label stays put. */
-export function widenOverLinks(
-  state: EditorState,
-  from: number,
-  to: number
-): { from: number; to: number } {
-  if (from === to) return { from, to };
-  ensureSyntaxTree(state, Math.min(state.doc.length, to + 1), 50);
-  let a = from;
-  let b = to;
-  syntaxTree(state).iterate({
-    from,
-    to,
-    enter: (node) => {
-      if (node.name !== 'Link' && node.name !== 'Autolink') return;
-      if (node.to <= from || node.from >= to) return false;
-      const marks = node.node.getChildren('LinkMark');
-      if (node.name === 'Link' && marks.length >= 2) {
-        const la = marks[0].to;
-        const lb = marks[1].from;
-        const inside = from >= la && to <= lb && !(from === la && to === lb);
-        if (inside) return false;
-      }
-      if (from > node.from && from < node.to) a = Math.min(a, node.from);
-      if (to > node.from && to < node.to) b = Math.max(b, node.to);
-      return false;
-    },
-  });
-  return { from: a, to: b };
-}
-
-export function toggleMark(view: EditorView, mark: InlineMark): void {
-  {
-    const { from, to } = view.state.selection.main;
-    const wide = widenOverLinks(view.state, from, to);
-    if (wide.from !== from || wide.to !== to) {
-      view.dispatch({ selection: EditorSelection.range(wide.from, wide.to) });
-    }
-  }
-  const sel = view.state.selection.main;
-  if (sel.empty) {
-    const h = sel.head;
-    const inWord =
-      WORD.test(view.state.sliceDoc(h - 1, h)) && WORD.test(view.state.sliceDoc(h, h + 1));
-    if (inWord && mark !== 'code') {
-      // The caret in a word of a run: just that word comes out of it.
-      let a = h;
-      let b = h;
-      while (a > 0 && WORD.test(view.state.sliceDoc(a - 1, a))) a -= 1;
-      while (b < view.state.doc.length && WORD.test(view.state.sliceDoc(b, b + 1))) b += 1;
-      if (unformatRange(view, a, b, mark, h)) {
-        view.focus();
-        return;
-      }
-    }
-    if (!inWord) {
-      // Nothing to format yet: the format is switched for what comes next.
-      const pending = { ...(view.state.field(pendingField, false) ?? {}) };
-      const written = writtenMarks(view.state)[mark];
-      const next = !(pending[mark] ?? written);
-      if (next === written) delete pending[mark];
-      else pending[mark] = next;
-      view.dispatch({ effects: setPending.of(pending) });
-      view.focus();
-      return;
-    }
-  }
-  if (!view.state.selection.main.empty && unformatSelection(view, mark)) {
-    view.focus();
-    return;
-  }
-  if (mergeIntoRun(view, mark)) {
-    view.focus();
-    return;
-  }
-  const { from, to } = view.state.selection.main;
-  const edit = toggleInline(view.state.doc.toString(), from, to, mark);
-  const changes = view.state.changes(edit.changes);
-  const selection = edit.select
-    ? EditorSelection.range(changes.mapPos(edit.select.from, 1), changes.mapPos(edit.select.to, -1))
-    : EditorSelection.cursor(edit.cursor ?? from);
-  view.dispatch({ changes, selection, scrollIntoView: true, userEvent: 'input.format' });
-  view.focus();
-}
+/** Bold, italic, strikethrough or code on or off (see `toggleFormat`). */
+export const toggleMark = toggleFormat;
 
 /** Whether the selection sits in code (a block or a span), where inline
     formats would be literal characters, not formatting. */
@@ -866,6 +577,10 @@ export interface LinkContext {
   to: number;
   /** Visible text: the existing label, or the selected text. */
   text: string;
+  /** The same as written, with its formatting. */
+  raw: string;
+  /** Set when the link is in a table cell (`setCellLink`). */
+  cell?: CellLink;
   /** The current target, or '' for a new link. */
   url: string;
   /** True when this edits a `[label](url)` already in the note. */
@@ -900,6 +615,10 @@ function enclosing(state: EditorState, pos: number, side: -1 | 1, name: string) 
   return node;
 }
 
+function labelText(raw: string): { text: string; raw: string } {
+  return { raw, text: visibleOf(readRuns(raw).chars).replace(/\ufffc/g, '') };
+}
+
 /** What the link dialog should start from, for the current selection. */
 export function linkContext(state: EditorState): LinkContext {
   const sel = state.selection.main;
@@ -915,7 +634,7 @@ export function linkContext(state: EditorState): LinkContext {
       return {
         from: link.from,
         to: link.to,
-        text: state.sliceDoc(marks[0].to, marks[1].from),
+        ...labelText(state.sliceDoc(marks[0].to, marks[1].from)),
         url,
         existing: true,
       };
@@ -925,13 +644,20 @@ export function linkContext(state: EditorState): LinkContext {
     const bare = enclosing(state, sel.head, 1, 'URL') ?? enclosing(state, sel.head, -1, 'URL');
     if (bare) {
       const text = state.sliceDoc(bare.from, bare.to);
-      return { from: bare.from, to: bare.to, text, url: hrefFor(text) ?? text, existing: false };
+      return {
+        from: bare.from,
+        to: bare.to,
+        text,
+        raw: text,
+        url: hrefFor(text) ?? text,
+        existing: false,
+      };
     }
   }
   return {
     from: sel.from,
     to: sel.to,
-    text: state.sliceDoc(sel.from, sel.to),
+    ...labelText(state.sliceDoc(sel.from, sel.to)),
     url: '',
     existing: false,
   };
@@ -1029,7 +755,10 @@ export function applyLink(view: EditorView, ctx: LinkContext, url: string, text:
     !ctx.existing && ctx.to > ctx.from && text === ctx.text
       ? linkOverRuns(view.state, ctx.from, ctx.to, href)
       : (() => {
-          const insert = markdownLink(text.trim() || href, href);
+          // A label left as it was keeps its formatting; a new one is text.
+          const typed = [...text.trim()].map((ch) => charOf(ch));
+          const label = text === ctx.text ? ctx.raw : runsToMarkdown(typed);
+          const insert = markdownLink(label || href, href);
           return {
             changes: [{ from: ctx.from, to: ctx.to, insert }],
             end: ctx.from + insert.length,
@@ -1047,8 +776,8 @@ export function applyLink(view: EditorView, ctx: LinkContext, url: string, text:
 /** Drop the link, keep its text. */
 export function removeLink(view: EditorView, ctx: LinkContext): void {
   view.dispatch({
-    changes: { from: ctx.from, to: ctx.to, insert: ctx.text },
-    selection: EditorSelection.cursor(ctx.from + ctx.text.length),
+    changes: { from: ctx.from, to: ctx.to, insert: ctx.raw },
+    selection: EditorSelection.cursor(ctx.from + ctx.raw.length),
     userEvent: 'input.format',
   });
   view.focus();
@@ -1088,7 +817,7 @@ export function linkCardAt(state: EditorState, pos: number): LinkCard | null {
           remove: {
             from: n.from,
             to: n.to,
-            text: state.sliceDoc(marks[0].to, marks[1].from),
+            ...labelText(state.sliceDoc(marks[0].to, marks[1].from)),
             url,
             existing: true,
           },
@@ -1281,12 +1010,10 @@ export const autolink: Extension = [
     if (view.state.selection.ranges.length > 1) return false;
     const change = pendingLink(view.state, from);
     if (!change) return false;
-    view.dispatch({
-      changes: [change, { from, to, insert: ' ' }],
-      selection: EditorSelection.cursor(
-        from + (change.insert.length - (change.to - change.from)) + 1
-      ),
-      userEvent: 'input.type',
+    typeThenConvert(view, from, to, text, {
+      back: from - change.from,
+      withTyped: false,
+      made: change.insert + view.state.sliceDoc(change.to, from),
     });
     return true;
   }),
@@ -1307,15 +1034,19 @@ export const autolink: Extension = [
   ),
   EditorView.domEventHandlers({
     paste: (event, view) => {
-      if (view.state.selection.ranges.length > 1) return false;
+      if (view.state.selection.ranges.length > 1 || plainPasteExpected()) return false;
       const pasted = event.clipboardData?.getData('text/plain').trim() ?? '';
       const href = hrefFor(pasted);
       if (!href || /\s/.test(pasted)) return false;
       const sel = view.state.selection.main;
       if (!isPlainText(view.state, sel.from)) return false;
-      const label = sel.empty ? pasted : view.state.sliceDoc(sel.from, sel.to);
-      const insert = markdownLink(label, href);
       event.preventDefault();
+      if (!sel.empty) {
+        const ctx = linkContext(view.state);
+        applyLink(view, ctx, href, ctx.text);
+        return true;
+      }
+      const insert = markdownLink(pasted, href);
       view.dispatch({
         changes: { from: sel.from, to: sel.to, insert },
         selection: EditorSelection.cursor(sel.from + insert.length),

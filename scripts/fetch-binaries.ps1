@@ -40,10 +40,13 @@ foreach ($f in $files) {
     Write-Output "copied $($f.src)"
 }
 
-$baconMcpExe = Join-Path $bacon "crates\bacon-mcp\target\release\bacon-mcp.exe"
+$baconMcpTarget = Join-Path $bacon "crates\bacon-mcp\target\bundle"
+$baconMcpExe = Join-Path $baconMcpTarget "release\bacon-mcp.exe"
 # Always built: cargo does nothing when it is current, and an exe left from an
-# earlier release would otherwise ship again without its later fixes.
-cargo build --release --manifest-path (Join-Path $bacon "crates\bacon-mcp\Cargo.toml")
+# earlier release would otherwise ship again without its later fixes. It has a
+# target folder of its own because an assistant may be running the exe in
+# target\release, which cannot be replaced while it runs.
+cargo build --release --target-dir $baconMcpTarget --manifest-path (Join-Path $bacon "crates\bacon-mcp\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "Failed to build crates/bacon-mcp" }
 Copy-Item $baconMcpExe (Join-Path $dest "bacon-mcp-x86_64-pc-windows-msvc.exe") -Force
 Write-Output "copied bacon-mcp-x86_64-pc-windows-msvc.exe"

@@ -133,6 +133,30 @@ pub async fn set_web_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), 
     mcp::ensure_builtin_servers(&app).await
 }
 
+#[tauri::command]
+pub async fn get_library_tools_enabled(app: AppHandle) -> Result<bool, String> {
+    Ok(app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .library_tools_enabled)
+}
+
+/// The bacon-library row: Ask everything, folder chat, comments and the partner
+/// searching the library while they answer. A folder chat searches only its own
+/// folder, and no chat the vault.
+#[tauri::command]
+pub async fn set_library_tools_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.library_tools_enabled = enabled;
+        config::save(&cfg)?;
+    }
+    mcp::ensure_builtin_servers(&app).await
+}
+
 /// Whether a Brave Search key is stored (never the key itself).
 #[tauri::command]
 pub async fn get_brave_key_set() -> Result<bool, String> {

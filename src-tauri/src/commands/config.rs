@@ -46,7 +46,8 @@ pub async fn patch_config(app: AppHandle, patch: Value) -> Result<Config, String
         }
         next.drop_missing_models();
         next.refresh_app_default();
-        let changed = next.ai_defaults != current.ai_defaults;
+        let changed =
+            next.ai_defaults != current.ai_defaults || next.summary_model != current.summary_model;
         (next, changed)
     };
     let prev = state

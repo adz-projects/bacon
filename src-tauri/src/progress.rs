@@ -222,6 +222,20 @@ pub fn describe_tool(
             None => "Searching the web…".to_string(),
         },
         "lean_web_search_read_chunk" => "Reading search results…".to_string(),
+        "lean_web_find_document" => match str_arg(tool_args, "title") {
+            Some(t) => format!("Looking for “{}”…", clip_chars(t, 42)),
+            None => "Looking for a document…".to_string(),
+        },
+        "bacon_search" => match str_arg(tool_args, "query") {
+            Some(q) => format!("Searching your library for “{}”…", clip_chars(q, 38)),
+            None => "Searching your library…".to_string(),
+        },
+        "bacon_read_note" | "bacon_read_passage" => "Reading from your library…".to_string(),
+        name if name.starts_with("bacon_") => "Looking through your library…".to_string(),
+        "plan" => match str_arg(tool_args, "action") {
+            Some("set") => "Planning the steps…".to_string(),
+            _ => "Following the plan…".to_string(),
+        },
         "lean_web_scrape" => match str_arg(tool_args, "url").and_then(extract_domain) {
             Some(domain) => format!("Reading {domain}…"),
             None => "Reading web page…".to_string(),
@@ -250,14 +264,15 @@ pub fn describe_tool(
             Some(q) => format!("Searching document for “{}”…", clip_chars(q, 38)),
             None => "Searching document…".to_string(),
         },
-        "lean_doc_read_chunk" | "lean_cache_view" | "lean_cache_list" => {
-            "Reading document passage…".to_string()
-        }
+        "lean_file_search" => match str_arg(tool_args, "pattern") {
+            Some(p) => format!("Searching files for “{}”…", clip_chars(p, 38)),
+            None => "Searching files…".to_string(),
+        },
+        "lean_doc_read_chunk" | "lean_cache_list" => "Reading document passage…".to_string(),
         "lean_analyze_workspace" => match path_arg_filename(tool_args) {
             Some(file) => format!("Inspecting {file}…"),
             None => "Inspecting folder…".to_string(),
         },
-        "lean_scratchpad_get" | "lean_scratchpad_list" => "Checking notes cache…".to_string(),
         "request_more_steps" => "Continuing work…".to_string(),
         other => {
             if let Some(prefix) = other.split(['_', '-']).next().filter(|p| !p.is_empty()) {

@@ -3,6 +3,7 @@
 //! concurrent send is 409.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use bigtiny2_client::sse::{drain_complete_frames, parse_frame};
@@ -34,10 +35,26 @@ pub struct TurnOutcome {
     /// no queue, no write.
     pub stopped: bool,
     /// The engine compacted the session's history during this turn, so
-    /// material sent in earlier turns may now be summarised
-    /// (`crate::note_context` sends the whole note again next time).
+    /// material sent in earlier turns may now be summarised. Engines up to
+    /// 3.1 never say so, so `crate::note_context::refresh` works it out before
+    /// each turn; this is honoured if one does.
     pub compacted: bool,
+    /// The model has searched or read the library itself (`bacon_*` tools), in
+    /// this turn or an earlier one of the session, so it may cite passages
+    /// Bacon did not put in the prompt.
+    pub searched_library: bool,
 }
+
+impl TurnOutcome {
+    /// The passages this reply may cite: those it was given, or any there is
+    /// once the model has looked for itself.
+    pub fn citable<'a>(&self, given: &'a HashSet<String>) -> Option<&'a HashSet<String>> {
+        (!self.searched_library).then_some(given)
+    }
+}
+
+/// Sessions whose model has used the library tools.
+static SEARCHED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryMessage {
@@ -52,11 +69,26 @@ pub struct HistoryMessage {
 pub(crate) const USER_OPEN: &str = "<user_message>";
 const USER_CLOSE: &str = "</user_message>";
 
+/// The tag's name, for the engine: it makes its summaries of a chat from the
+/// text inside it alone (`failover::pin_tools`, the engine's `user_text_tag`).
+pub(crate) const USER_TAG: &str = "user_message";
+
 /// Every prompt Bacon sends wraps what the user actually typed in this tag
 /// and puts it last; the engine stores the whole prompt (guide, passages and
-/// all) as the user's message, so history display unwraps it again.
+/// all) as the user's message, so history display unwraps it again. The date
+/// goes just before it, never in the standing instructions: those have to stay
+/// the same from turn to turn.
 pub fn wrap_user_message(message: &str) -> String {
-    format!("{USER_OPEN}\n{message}\n{USER_CLOSE}")
+    format!(
+        "{}\n{USER_OPEN}\n{message}\n{USER_CLOSE}",
+        today(chrono::Local::now().date_naive())
+    )
+}
+
+/// The date for a prompt. A model knows none of its own, and answers questions
+/// about "last week" or "recent" from its training date.
+fn today(date: chrono::NaiveDate) -> String {
+    date.format("Today is %A, %-d %B %Y.").to_string()
 }
 
 /// What to show for a stored message: for the user, only the typed text.
@@ -279,6 +311,13 @@ pub async fn stream_send_with_status(
             }
         }
     }
+    let mut searched = SEARCHED.lock().unwrap_or_else(|p| p.into_inner());
+    if outcome.searched_library {
+        searched.insert(session_id.to_string());
+    } else {
+        outcome.searched_library = searched.contains(session_id);
+    }
+    drop(searched);
     // Nothing came back and it ended badly: another provider may do better.
     outcome.failover = outcome.error.is_some() && outcome.text.is_empty();
     Ok(outcome)
@@ -296,6 +335,12 @@ fn handle_event(event: &SSEEvent, outcome: &mut TurnOutcome, on_delta: &mut impl
             }
         }
         SSEEventType::Compaction => outcome.compacted = true,
+        SSEEventType::ToolStart => {
+            let name = event.tool_name.as_deref().unwrap_or("");
+            if crate::approvals::LIBRARY_TOOLS.contains(&name) {
+                outcome.searched_library = true;
+            }
+        }
         SSEEventType::Error | SSEEventType::ProviderError => {
             let message = event
                 .error_message
@@ -421,6 +466,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_prompt_says_what_day_it_is_outside_the_users_words() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(today(date), "Today is Saturday, 5 December 2026.");
+        let prompt = wrap_user_message("What changed last week?");
+        assert!(prompt.starts_with("Today is "));
+        assert_eq!(display_text("user", &prompt), "What changed last week?");
+        assert_eq!(USER_OPEN, format!("<{USER_TAG}>"));
+        assert_eq!(USER_CLOSE, format!("</{USER_TAG}>"));
+    }
+
+    #[test]
+    fn only_a_library_tool_counts_as_searching_the_library() {
+        for (tool, searched) in [("bacon_search", true), ("lean_web_search", false)] {
+            let event = serde_json::from_value::<SSEEvent>(
+                json!({"type": "tool_start", "tool_call_id": "c", "tool_name": tool}),
+            )
+            .unwrap();
+            let mut outcome = TurnOutcome::default();
+            handle_event(&event, &mut outcome, &mut |_| {});
+            assert_eq!(outcome.searched_library, searched, "{tool}");
+        }
+    }
 
     #[test]
     fn only_true_silence_counts_against_a_model() {

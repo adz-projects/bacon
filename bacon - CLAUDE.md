@@ -207,7 +207,10 @@ filing_log(id, note_id, from_folder, to_folder, tags_added, at, undone)
   anchors. Retrieval and
   citations are the shared comment/ask path; the vault is excluded.
 - **Folder chat and compile.** One session per chat, scoped to a folder and
-  its subfolders. Compile writes a **new** note in that folder, marked
+  its subfolders; a folder can have several chats (New chat, History). The
+  model searches and reads only that folder. Compile answers in the chat, the
+  ticked items sharing the room and the request saying what did not fit;
+  saving the answer makes a **new** note in that folder, marked
   `placed_by = 'user'` because the user asked for it there.
 - **Ask everything.** The same retrieval and citation path as folder chat,
   with the scope set to the whole library; folder chat is this component
@@ -432,6 +435,18 @@ Each phase compiles, lints clean and passes its checks before the next.
   allows a web tool only for a session that belongs to a comment thread or a
   partner. Web material is labelled "From the web:" with a link. Settings →
   MCP servers has an on/off toggle.
+  **Amended (2026-12-25):** searches now go to Firecrawl and Wikipedia (or
+  Brave with a key), other engines only when those give nothing. Two more rows:
+  `bacon-library` (`bacon-mcp`'s read tools, desktop only, on/off in Settings)
+  and `plan` (the engine's in-process task plan). Ask everything gets the
+  first, comment threads and partner mode get both, folder chat and compile get
+  the first's search and reading held to their folder, and filing and vision get
+  neither. The gate no longer opens Bacon's data dir as a whole: only the
+  imported originals (a folder chat's own folder's), what the chat itself
+  downloaded, and paths the user names. The vault stays invisible. Partner mode can
+  also run the engine's `deepresearch` cartridge, whose report is saved as a
+  new note. Shell, SSH and file-writing tools, memory plugins and Python are not
+  offered.
 - **How Kitty sees the Bacon tools (phase 10).** MCP rows are per app. A
   shared row is visible to every app but cannot be modified by anyone,
   including its creator, so a path that changes on update would be stuck.

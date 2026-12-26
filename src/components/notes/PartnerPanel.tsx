@@ -24,6 +24,7 @@ import {
   isCritiqueRequestText,
   type CritiqueOptions,
 } from '@/lib/critiqueOptions';
+import { isResearchRequestText, RESEARCH_PREFIX } from '@/lib/research';
 import type {
   AskContext,
   HistoryMessage,
@@ -85,7 +86,8 @@ interface PartnerPanelProps {
     reject, one by one or all at once. Critique has the partner read the note
     as an editor: the card sets genre, stage and checks, the partner proposes
     a brief, and Run critique returns the memo here and marks the findings in
-    the note as comment threads (`critique.rs`). */
+    the note as comment threads (`critique.rs`). Deep research looks a question
+    up on the web and saves its report as a note beside this one. */
 export default function PartnerPanel({
   noteId,
   noteBody,
@@ -109,6 +111,8 @@ export default function PartnerPanel({
   const [menuOpen, setMenuOpen] = useState(false);
   const [critiqueOpen, setCritiqueOpen] = useState(false);
   const [critiqueOptions, setCritiqueOptions] = useState<CritiqueOptions>(DEFAULT_CRITIQUE_OPTIONS);
+  const [researchOpen, setResearchOpen] = useState(false);
+  const [thorough, setThorough] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const menuAnchorRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -126,6 +130,7 @@ export default function PartnerPanel({
   const doneSeq = usePartnerStore((s) => s.doneSeq[noteId] ?? 0);
   const lastVersionId = usePartnerStore((s) => s.lastVersionId[noteId] ?? null);
   const lastContext = usePartnerStore((s) => s.lastContext[noteId] ?? null);
+  const webEnabled = useConfigStore((s) => s.config?.web_tools_enabled ?? true);
   const setVisibleNote = usePartnerStore((s) => s.setVisibleNote);
   const setBusy = usePartnerStore((s) => s.setBusy);
   const setError = usePartnerStore((s) => s.setError);
@@ -400,6 +405,34 @@ export default function PartnerPanel({
     }
   };
 
+  /** Research the typed question on the web. The note itself is not sent. */
+  const research = async () => {
+    const target = noteId;
+    const question = input.trim();
+    if (busy || degraded || !question) return;
+    setError(target, null);
+    stickyBottomRef.current = true;
+    setBusy(target, 'research', 'Starting the research…');
+    setInput(target, '');
+    const optimistic: HistoryMessage = {
+      role: 'user',
+      text: `${RESEARCH_PREFIX}${question}`,
+      citations: [],
+    };
+    setMessages((prev) => [...prev, optimistic]);
+    setResearchOpen(false);
+    try {
+      await ipc.researchWithPartner(target, question, thorough);
+    } catch (e) {
+      setBusy(target, null);
+      setError(target, String(e));
+      if (!usePartnerStore.getState().input[target]) setInput(target, question);
+      if (noteRef.current === target) {
+        setMessages((prev) => (prev[prev.length - 1] === optimistic ? prev.slice(0, -1) : prev));
+      }
+    }
+  };
+
   const stop = () => {
     void ipc.stopTurn('partner', noteId).catch(() => {});
   };
@@ -502,6 +535,9 @@ export default function PartnerPanel({
   const falseWriteIdx = useMemo(() => {
     const i = messages.length - 1;
     const m = messages[i];
+    // A research report is not a reply about the note, whatever it says.
+    const asked = messages[i - 1];
+    if (asked?.role === 'user' && isResearchRequestText(asked.text)) return -1;
     return m && m.role === 'assistant' && claimsNoteWritten(m.text) ? i : -1;
   }, [messages]);
 
@@ -664,7 +700,10 @@ export default function PartnerPanel({
           const alreadyWrote = segs.some(
             (s) => s.kind === 'draft' || s.kind === 'newnote' || s.kind === 'critique'
           );
-          const isCrit = Boolean(prev?.role === 'user' && isCritiqueRequestText(prev.text));
+          const isCrit = Boolean(
+            prev?.role === 'user' &&
+            (isCritiqueRequestText(prev.text) || isResearchRequestText(prev.text))
+          );
           const pointsToRevise = /\b(press|click|use)\s+(revise|write)\b/i.test(m.text);
           if (alreadyWrote || isCrit || !pointsToRevise || prev?.role !== 'user') return null;
           return (
@@ -796,7 +835,8 @@ export default function PartnerPanel({
           <p className="hint partner-hint">
             Talk through what you want to write — its purpose, its audience, the claim you want to
             make. When the plan is ready, ask for a draft. Once there is text, Critique has the
-            partner read it as an editor.
+            partner read it as an editor. Deep research, in the menu beside Send, looks a question
+            up on the web and saves the report as a note.
           </p>
         )}
         {messages.map((m, i) =>
@@ -893,6 +933,41 @@ export default function PartnerPanel({
             </div>
           </div>
         )}
+        {researchOpen && (
+          <div className="partner-critique-card" role="group" aria-label="Deep research">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={thorough}
+                onChange={(e) => setThorough(e.target.checked)}
+              />
+              Search in two rounds (more thorough, takes longer)
+            </label>
+            <p className="hint">
+              {webEnabled
+                ? 'Searches the web for several minutes and saves a report with its sources as a new note. Only the question you type is sent, not this note, so write it to stand on its own.'
+                : 'This needs web search, which is switched off in Settings → MCP servers.'}
+            </p>
+            <div className="form-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                disabled={busy !== null || degraded || !webEnabled || !input.trim()}
+                onClick={() => void research()}
+              >
+                Start research
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={busy !== null}
+                onClick={() => setResearchOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {activeSelection && (
           <div className="partner-selection-chip">
             <span>
@@ -931,13 +1006,19 @@ export default function PartnerPanel({
           maxLines={4}
           value={input}
           onValueChange={(v) => setInput(noteId, v)}
-          onSubmit={() => void send()}
+          onSubmit={() => {
+            // With the research card open, what is typed is the question.
+            if (!researchOpen) void send();
+            else if (webEnabled) void research();
+          }}
           placeholder={
-            critiqueOpen
-              ? 'What to focus on, or ask to verify sources / fact-check (optional)…'
-              : activeSelection
-                ? 'Ask about the selected passage, or choose Revise to change it…'
-                : 'Talk through your plan… @ brings in a note'
+            researchOpen
+              ? 'What to research…'
+              : critiqueOpen
+                ? 'What to focus on, or ask to verify sources / fact-check (optional)…'
+                : activeSelection
+                  ? 'Ask about the selected passage, or choose Revise to change it…'
+                  : 'Talk through your plan… @ brings in a note'
           }
           aria-label="Message the writing partner"
           disabled={busy !== null || degraded}
@@ -951,8 +1032,8 @@ export default function PartnerPanel({
               className="primary-btn split-btn-toggle"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              aria-label="More: write, revise, save as a new note, critique"
-              title="Write, revise, save as a new note, critique"
+              aria-label="More: write, revise, save as a new note, critique, deep research"
+              title="Write, revise, save as a new note, critique, deep research"
               disabled={busy !== null || degraded}
               onClick={() => setMenuOpen((v) => !v)}
             >
@@ -984,10 +1065,22 @@ export default function PartnerPanel({
                       {
                         label: 'Critique…',
                         hint: 'Run a one-shot editorial critique (mention fact-checking to verify sources)',
-                        run: () => setCritiqueOpen(true),
+                        run: () => {
+                          setResearchOpen(false);
+                          setCritiqueOpen(true);
+                        },
                       },
                     ]
                   : []),
+                {
+                  label: 'Deep research…',
+                  hint: 'Looks a question up on the web and saves the report as a new note',
+                  run: () => {
+                    setCritiqueOpen(false);
+                    setResearchOpen(true);
+                    inputRef.current?.focus();
+                  },
+                },
               ]}
             />
           )}

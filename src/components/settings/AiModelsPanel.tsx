@@ -120,6 +120,11 @@ export default function AiModelsPanel() {
               onChange={(next) => update(use.key, next)}
             />
           ))}
+          <SummaryModelCard
+            models={models}
+            value={draft.summary_model}
+            onChange={(next) => set('summary_model', next)}
+          />
         </>
       )}
       {error && <p className="form-error">{error}</p>}
@@ -190,6 +195,56 @@ function UseCard({
           + Add fallback model
         </button>
       )}
+    </div>
+  );
+}
+
+/** Which model shortens long chats. No effort or fallback: the engine sets
+    its own, and goes back to the automatic order when the model fails. */
+function SummaryModelCard({
+  models,
+  value,
+  onChange,
+}: {
+  models: ModelInfo[];
+  value: ModelRef | null;
+  onChange: (next: ModelRef | null) => void;
+}) {
+  const chosen = models.find((m) => sameModel(m, value)) ?? null;
+  const hint = chosen ? priceHint(chosen) : null;
+  return (
+    <div className="card ai-use">
+      <h3 style={{ marginTop: 0 }}>Summarizing long chats</h3>
+      <p className="hint">
+        When a chat grows long, its older part is replaced by a summary. A small, cheap model does
+        this well.
+      </p>
+      <div className="field">
+        <label htmlFor="summary-model">Model</label>
+        <select
+          id="summary-model"
+          value={value ? modelKey(value) : ''}
+          onChange={(e) => onChange(parseModelKey(e.target.value))}
+        >
+          <option value="">Automatic</option>
+          {value && !chosen && (
+            <option value={modelKey(value)}>{value.model} (not available)</option>
+          )}
+          {groupByProvider(models).map((g) => (
+            <optgroup key={g.provider} label={g.provider}>
+              {g.models.map((m) => (
+                <option key={modelKey(m)} value={modelKey(m)}>
+                  {modelLabel(m)}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <p className="hint">
+          {hint ??
+            'Automatic uses a small model on this computer when Kitty has one loaded, and otherwise the chat’s own model.'}
+        </p>
+      </div>
     </div>
   );
 }

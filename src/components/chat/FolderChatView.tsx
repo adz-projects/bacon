@@ -1,137 +1,103 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  applyDeltaEvent,
-  applyStatusEvent,
-  initialStatus,
-  type StatusTracker,
-} from '@/lib/chatStatus';
-import { ipc, onAskDelta, onAskDone, onAskStatus } from '@/lib/ipc';
+import { useEffect, useState } from 'react';
+import { initialStatus } from '@/lib/chatStatus';
+import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
-import type { Conversation, HistoryMessage } from '@/lib/types';
+import { isCompileRequest } from '@/lib/conversations';
+import { useChatStore } from '@/stores/chatStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
+import { useStackStore } from '@/stores/stackStore';
+import { useToastStore } from '@/stores/toastStore';
 import Dialog from '@/components/shared/Dialog';
-import ChatTranscript from './ChatTranscript';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
 import NotePickerDialog from '@/components/shared/NotePickerDialog';
 import SendButton from '@/components/shared/SendButton';
-import { useToastStore } from '@/stores/toastStore';
+import type { Folder } from '@/lib/types';
+import ChatTranscript from './ChatTranscript';
+import ConversationHistory from './ConversationHistory';
+import { useConversations } from './useConversations';
 
 export default function FolderChatView() {
   const folderId = useRouteStore((s) => s.chatFolderId);
-  const folders = useNotesStore((s) => s.folders);
-  const notes = useNotesStore((s) => s.notes);
-  const sources = useNotesStore((s) => s.sources);
-  const goto = useRouteStore((s) => s.goto);
-  const openNote = useNotesStore((s) => s.openNote);
+  const folder = useNotesStore((s) => s.folders.find((f) => f.id === folderId));
 
-  const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<HistoryMessage[]>([]);
-  const [question, setQuestion] = useState('');
-  const [streaming, setStreaming] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [statusTracker, setStatusTracker] = useState<StatusTracker | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [compiling, setCompiling] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [adding, setAdding] = useState<string | null>(null);
-  const convRef = useRef<string | null>(null);
-
-  const folder = folders.find((f) => f.id === folderId);
-
-  const loadConversation = useCallback(async () => {
-    if (!folderId) return;
-    const existing = await ipc.listConversations(folderId);
-    const conv = existing[0] ?? (await ipc.startConversation(folderId, folder?.name ?? 'Chat'));
-    setConversation(conv);
-    convRef.current = conv.id;
-    setMessages(await ipc.conversationHistory(conv.id));
-  }, [folderId, folder?.name]);
-
-  useEffect(() => {
-    void loadConversation();
-  }, [loadConversation]);
-
-  useEffect(() => {
-    const un1 = onAskDelta((p) => {
-      if (p.conversation_id === convRef.current) {
-        setStreaming((prev) => prev + p.text);
-        setStatusTracker((prev) => applyDeltaEvent(prev));
-      }
-    });
-    const un2 = onAskStatus((p) => {
-      if (p.conversation_id !== convRef.current) return;
-      setStatusTracker((prev) => applyStatusEvent(prev, p.status, p.phase));
-    });
-    const un3 = onAskDone((p) => {
-      if (p.conversation_id !== convRef.current) return;
-      setBusy(false);
-      setStreaming('');
-      setStatusTracker(undefined);
-      if (p.error) setError(p.error);
-      // The engine holds the transcript; re-fetching it brings the citations
-      // with it, so they are still there after a reload.
-      if (convRef.current) {
-        void ipc.conversationHistory(convRef.current).then(setMessages);
-      }
-    });
-    return () => {
-      void un1.then((f) => f());
-      void un2.then((f) => f());
-      void un3.then((f) => f());
-    };
-  }, []);
-
-  if (!folderId || !folder) {
+  if (!folder) {
     return (
       <div className="content">
         <div className="empty-state">No folder selected for chat.</div>
       </div>
     );
   }
+  return <FolderChat key={folder.id} folder={folder} />;
+}
 
-  const send = async () => {
-    const q = question.trim();
-    if (!q || busy || !conversation) return;
-    setBusy(true);
+function FolderChat({ folder }: { folder: Folder }) {
+  const notes = useNotesStore((s) => s.notes);
+  const sources = useNotesStore((s) => s.sources);
+  const goto = useRouteStore((s) => s.goto);
+  const openNote = useNotesStore((s) => s.openNote);
+  const stack = useStackStore((s) => s.status);
+
+  const {
+    id: conversationId,
+    chat,
+    conversations,
+    open,
+    ensure,
+  } = useConversations(folder.id, folder.name);
+  const [question, setQuestion] = useState('');
+  // Between pressing Send and the question being on its way.
+  const [sending, setSending] = useState(false);
+  const busy = chat.busy || sending;
+  const [error, setError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [compiling, setCompiling] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState<string | null>(null);
+  const preparing = `Getting context from ${folder.name}…`;
+  const engineUp = stack === 'ok';
+
+  // What went wrong belongs to the conversation it went wrong in.
+  useEffect(() => setError(null), [conversationId]);
+
+  /** Run a turn on the conversation on screen; false when it was not taken. */
+  const start = async (run: (id: string) => Promise<boolean>) => {
+    setSending(true);
     setError(null);
-    setStreaming('');
-    setStatusTracker(initialStatus(`Getting context from ${folder.name}…`));
-    setQuestion('');
-    setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
     try {
-      await ipc.askSend(conversation.id, q);
+      return await run(await ensure());
     } catch (e) {
-      setBusy(false);
-      setStatusTracker(undefined);
       setError(String(e));
+      return false;
+    } finally {
+      setSending(false);
     }
   };
 
+  const send = async () => {
+    const q = question.trim();
+    if (!q || busy || !engineUp) return;
+    setQuestion('');
+    const taken = await start((id) => useChatStore.getState().ask(id, q, preparing));
+    // A question that was not taken goes back in the box.
+    if (!taken) setQuestion((now) => now || q);
+  };
+
   const startCompile = async () => {
-    if (selected.size === 0 || !conversation) return;
+    if (selected.size === 0 || busy) return;
     setCompiling(false);
-    setBusy(true);
-    setError(null);
-    setStreaming('');
-    setStatusTracker(
-      initialStatus(
-        selected.size === 1 ? 'Reading selected item…' : `Reading ${selected.size} selected items…`
-      )
-    );
-    try {
-      await ipc.compileSend(conversation.id, [...selected]);
-    } catch (e) {
-      setBusy(false);
-      setStatusTracker(undefined);
-      setError(String(e));
-    }
+    const items = [...selected];
+    const label =
+      items.length === 1 ? 'Reading selected item…' : `Reading ${items.length} selected items…`;
+    await start((id) => useChatStore.getState().compile(id, items, label));
   };
 
   const saveAnswer = async (text: string, asked: string) => {
     try {
-      const title = asked.trim() ? asked.trim() : `Compiled: ${folder.name}`;
-      const note = await ipc.saveAnswer(title, text, folderId);
+      // A compiled note is titled by its own heading; this is for one without.
+      const title =
+        !asked.trim() || isCompileRequest(asked) ? `Compiled: ${folder.name}` : asked.trim();
+      const note = await ipc.saveAnswer(title, text, folder.id);
       await useNotesStore.getState().refreshLists();
       await openNote(note.id);
       goto('notes');
@@ -158,10 +124,6 @@ export default function FolderChatView() {
     }
   };
 
-  const stop = () => {
-    if (conversation) void ipc.stopTurn('ask', conversation.id).catch(() => {});
-  };
-
   const toggleSelected = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -170,31 +132,97 @@ export default function FolderChatView() {
       return next;
     });
 
+  const saveLabel = `Save as note in ${folder.name}`;
+
   return (
     <div className="content chat-view">
       <div className="list-header">
         <h2>Chat: {folder.name}</h2>
-        <button className="ghost-btn" onClick={() => setCompiling(true)}>
+        {conversations.length > 0 && (
+          <button
+            className="ghost-btn"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="Earlier conversations about this folder"
+          >
+            History
+          </button>
+        )}
+        {(chat.messages.length > 0 || chat.busy) && (
+          <button
+            className="ghost-btn"
+            disabled={sending}
+            onClick={() => {
+              setHistoryOpen(false);
+              open(null);
+            }}
+            title="Start again with an empty chat; this one stays in History"
+          >
+            New chat
+          </button>
+        )}
+        <button
+          className="ghost-btn"
+          onClick={() => setCompiling(true)}
+          disabled={busy || !engineUp}
+        >
           Compile into note
         </button>
         <button className="icon-btn" onClick={() => goto('notes')} aria-label="Back to notes">
           ✕
         </button>
       </div>
+      {historyOpen && (
+        <div className="chat-history">
+          <ConversationHistory
+            conversations={conversations}
+            currentId={conversationId}
+            unnamed={folder.name}
+            onOpen={(id) => {
+              setHistoryOpen(false);
+              open(id);
+            }}
+          />
+        </div>
+      )}
+      {!engineUp && (
+        <p className="chat-notice" role="status">
+          {stack === 'starting'
+            ? 'The engine is still starting. This chat opens as soon as it is ready.'
+            : 'The engine is not running, so this chat cannot show its messages or answer. Your notes and files are not affected. The chat opens again when the engine is back.'}
+        </p>
+      )}
+      {engineUp && chat.loadError && !busy && (
+        <p className="chat-notice" role="status">
+          The earlier messages could not be shown. {chat.loadError}{' '}
+          <button
+            className="link-btn"
+            onClick={() => conversationId && void useChatStore.getState().load(conversationId)}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+      {engineUp && !chat.loadError && chat.messages.length === 0 && !busy && (
+        <p className="chat-notice">
+          Ask anything about the notes and files in {folder.name} and its subfolders. Answers come
+          only from there and cite where each part came from.
+        </p>
+      )}
       <ChatTranscript
-        messages={messages}
-        streaming={streaming}
+        messages={chat.messages}
+        streaming={chat.streaming}
         busy={busy}
-        tracker={statusTracker}
-        fallbackStatus={`Getting context from ${folder.name}…`}
+        tracker={chat.busy ? chat.tracker : initialStatus(preparing)}
+        fallbackStatus={preparing}
         onCite={(c) => void openCitation(c)}
         onSave={(text, asked) => void saveAnswer(text, asked)}
-        saveLabel={`Save as note in ${folder.name}`}
+        saveLabel={saveLabel}
         onAddToNote={(text) => setAdding(text)}
       />
-      {error && (
+      {(error ?? chat.error) && (
         <p className="form-error" style={{ padding: '0 1rem' }}>
-          {error}
+          {error ?? chat.error}
         </p>
       )}
       <form
@@ -213,7 +241,11 @@ export default function FolderChatView() {
           style={{ flex: 1 }}
           disabled={busy}
         />
-        <SendButton busy={busy} onStop={stop} disabled={!question.trim()} />
+        <SendButton
+          busy={busy}
+          onStop={() => conversationId && useChatStore.getState().stop(conversationId)}
+          disabled={!question.trim() || !engineUp}
+        />
       </form>
       {adding !== null && (
         <NotePickerDialog
@@ -228,8 +260,9 @@ export default function FolderChatView() {
       {compiling && (
         <Dialog title="Compile into a new note" onClose={() => setCompiling(false)}>
           <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
-            Select the notes and sources to compile. The result is saved as a new note in this
-            folder, placed by you.
+            Tick the notes and sources to write one note from. It appears in this chat as an answer;
+            to keep it, choose “{saveLabel}” under it. The items you tick share about 5,000 words of
+            room, each read from its start, and the chat says what did not fit.
           </p>
           <div style={{ maxHeight: '40vh', overflowY: 'auto' }}>
             {notes.map((n) => (

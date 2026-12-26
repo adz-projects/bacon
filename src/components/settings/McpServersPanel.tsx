@@ -4,7 +4,8 @@ import type { McpServer } from '@/lib/types';
 import Dialog from '@/components/shared/Dialog';
 import InstallBaconMcpSection from './InstallBaconMcpSection';
 
-const BUILTIN_NAMES = new Set(['kitty-tools', 'kitty-web']);
+/** The rows Bacon registers itself (`bigtiny/mcp.rs`). */
+const BUILTIN_NAMES = new Set(['kitty-tools', 'kitty-web', 'bacon-library', 'plan']);
 
 function statusBadge(server: McpServer) {
   if (!server.enabled) return <span className="badge">off</span>;
@@ -16,6 +17,7 @@ export default function McpServersPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [toolsEnabled, setToolsEnabled] = useState(true);
   const [webEnabled, setWebEnabled] = useState(true);
+  const [libraryEnabled, setLibraryEnabled] = useState(true);
   const [partnerIds, setPartnerIds] = useState<string[]>([]);
   const [braveSet, setBraveSet] = useState(false);
   const [braveKey, setBraveKey] = useState('');
@@ -28,15 +30,17 @@ export default function McpServersPanel() {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, enabled, web, partner] = await Promise.all([
+      const [list, enabled, web, library, partner] = await Promise.all([
         ipc.listMcpServers(),
         ipc.getKittyToolsEnabled(),
         ipc.getWebToolsEnabled(),
+        ipc.getLibraryToolsEnabled(),
         ipc.getPartnerMcpServers(),
       ]);
       setServers(list);
       setToolsEnabled(enabled);
       setWebEnabled(web);
+      setLibraryEnabled(library);
       setPartnerIds(partner);
       setBraveSet(await ipc.getBraveKeySet().catch(() => false));
     } catch {
@@ -52,6 +56,7 @@ export default function McpServersPanel() {
 
   const builtin = servers.find((s) => s.name === 'kitty-tools');
   const web = servers.find((s) => s.name === 'kitty-web');
+  const library = servers.find((s) => s.name === 'bacon-library');
   const remote = servers.filter((s) => !BUILTIN_NAMES.has(s.name));
 
   const toggleTools = async (enabled: boolean) => {
@@ -68,6 +73,16 @@ export default function McpServersPanel() {
     setError(null);
     try {
       await ipc.setWebToolsEnabled(enabled);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const toggleLibrary = async (enabled: boolean) => {
+    setError(null);
+    try {
+      await ipc.setLibraryToolsEnabled(enabled);
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -124,7 +139,7 @@ export default function McpServersPanel() {
     <>
       <h2>MCP servers</h2>
       <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: 0 }}>
-        Bacon offers its sessions read-only file tools, scoped to its own data directory. Web search
+        Bacon offers its chats read-only file tools, limited to the files you imported. Web search
         and the servers you add below are used only in comments and the writing partner — never in
         Ask, folder chat, auto-filing or image reading. Anything else is denied automatically and
         shown as a notice.
@@ -134,9 +149,9 @@ export default function McpServersPanel() {
         <div className="card-row">
           <div className="grow">
             <div className="card-title">kitty-tools (read-only)</div>
-            <div className="card-sub">
-              Read PDFs, Word, Excel and text inside Bacon's data directory. Writes and shell are
-              denied.
+            <div className="card-sub wrap">
+              Read the PDFs, Word, Excel and text files you imported, and files you name in a chat.
+              A folder chat reads only its own folder&apos;s. Writes and shell are denied.
             </div>
           </div>
           {builtin && statusBadge(builtin)}
@@ -158,13 +173,47 @@ export default function McpServersPanel() {
           )}
         </div>
       </div>
+      {library && (
+        <div className="card">
+          <div className="card-row">
+            <div className="grow">
+              <div className="card-title">bacon-library (search your library)</div>
+              <div className="card-sub wrap">
+                Lets Ask everything, folder chat, comments and the writing partner search and read
+                your notes and sources while they answer, on top of the passages Bacon finds for
+                them. A folder chat searches only its own folder. Never the vault. What the model
+                reads goes to that chat&apos;s provider.
+              </div>
+            </div>
+            {statusBadge(library)}
+            <label className="field-row" style={{ fontSize: '0.85rem' }}>
+              <input
+                type="checkbox"
+                checked={libraryEnabled}
+                onChange={(e) => void toggleLibrary(e.target.checked)}
+              />
+              Enabled
+            </label>
+            {library.enabled && library.status !== 'connected' && (
+              <button
+                className="ghost-btn"
+                onClick={() => void ipc.connectMcpServer(library.id).then(refresh)}
+              >
+                Reconnect
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="card">
         <div className="card-row">
           <div className="grow">
             <div className="card-title">kitty-web (web search)</div>
-            <div className="card-sub">
-              Search the web and read pages, for comments and the writing partner only — never for
-              Ask, folder chat or filing. Search queries go to DuckDuckGo and Bing.
+            <div className="card-sub wrap">
+              Search the web and read pages, for comments, the writing partner and its deep research
+              only — never for Ask, folder chat or filing. Searches go to Firecrawl and Wikipedia,
+              or to Brave when you add a key below. If those give nothing, other search engines such
+              as DuckDuckGo and Bing are asked.
             </div>
           </div>
           {web && statusBadge(web)}
@@ -198,7 +247,7 @@ export default function McpServersPanel() {
               Brave Search API key (optional) —{' '}
               {braveSet
                 ? 'set; searches prefer Brave.'
-                : 'not set; searches use DuckDuckGo and Bing.'}
+                : 'not set; searches use Firecrawl and Wikipedia.'}
             </span>
             <input
               type="password"

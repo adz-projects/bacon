@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::bigtiny::cartridges::{self, Command};
 use crate::bigtiny::{chat, failover};
 use crate::db::{comments, notes, partners, versions};
 use crate::library::{self, Citation};
@@ -65,6 +66,9 @@ restructure anything unrequested; list such observations outside the block inste
 /// so history can tell the two apart.
 const NEW_NOTE_FENCE: &str = "newnote";
 
+/// How the chat keeps a research question (the frontend tells its report from
+/// a reply by it).
+const RESEARCH_PREFIX: &str = "Research: ";
 /// What a Critique / Run critique click says when nothing was typed.
 const CRITIQUE_MESSAGE: &str = "Critique this note.";
 const RUN_CRITIQUE_MESSAGE: &str = "Run the critique.";
@@ -317,6 +321,103 @@ pub async fn critique_with_partner(
     Ok(())
 }
 
+/// Deep research (the engine's `deepresearch` cartridge): a sourced report on
+/// `question` from the web, shown in the partner chat and saved as a note
+/// beside this one. It takes minutes; Stop ends it. Only the question is sent,
+/// never the note: it becomes web searches. `thorough` searches in two rounds.
+#[tauri::command]
+pub async fn research_with_partner(
+    app: AppHandle,
+    note_id: String,
+    question: String,
+    thorough: bool,
+) -> Result<(), String> {
+    let question = question.trim().to_string();
+    if question.is_empty() {
+        return Err("Write what to research first".to_string());
+    }
+    let pool = pool(&app)?;
+    refuse_in_vault(&pool, &note_id).await?;
+    let web = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .web_tools_enabled;
+    if !web {
+        return Err(
+            "Deep research needs the web, which is switched off. Switch kitty-web on in \
+             Settings → MCP servers."
+                .to_string(),
+        );
+    }
+    crate::bigtiny::client::ensure_client(&app)?;
+    crate::turns::begin(&crate::turns::partner_key(&note_id), None);
+    emit_partner_status(&app, &note_id, "Starting the research…", StatusPhase::Prep);
+    tauri::async_runtime::spawn(async move {
+        let key = crate::turns::partner_key(&note_id);
+        let reply = match run_research(&app, &note_id, &question, thorough).await {
+            Ok(r) => r,
+            Err(e) => PartnerReply::failed(e),
+        };
+        crate::turns::finish(&key);
+        emit_done(&app, &note_id, &reply);
+    });
+    Ok(())
+}
+
+async fn run_research(
+    app: &AppHandle,
+    note_id: &str,
+    question: &str,
+    thorough: bool,
+) -> Result<PartnerReply, String> {
+    let mut reply = run_cartridge(
+        app,
+        note_id,
+        RunRequest {
+            command: Command::DeepResearch,
+            text: question,
+            stored_message: &format!("{RESEARCH_PREFIX}{question}"),
+            documents: &[],
+            variant: Some(if thorough {
+                cartridges::THOROUGH_VARIANT
+            } else {
+                cartridges::ONE_ROUND_VARIANT
+            }),
+        },
+    )
+    .await?;
+    if reply.stopped || reply.error.is_some() || reply.text.trim().is_empty() {
+        return Ok(reply);
+    }
+    emit_partner_status(app, note_id, "Saving the report…", StatusPhase::Post);
+    let pool = pool(app)?;
+    let note = notes::get(&pool, note_id).await?;
+    match save_as_new_note(&pool, &note, &report_note(question, &reply.text)).await {
+        Ok(made) => {
+            reindex_in_background(app, &made.id);
+            reply.new_note = Some(made);
+        }
+        // The report is in the chat either way.
+        Err(e) => reply.error = Some(format!("The report could not be saved as a note: {e}")),
+    }
+    Ok(reply)
+}
+
+/// A report as a note: under its own title, or the question's when it has none.
+fn report_note(question: &str, report: &str) -> String {
+    let (title, body) = split_title(report);
+    if !title.is_empty() {
+        return format!("# {title}\n\n{body}");
+    }
+    let mut name: String = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > 80 {
+        name = format!("{}…", name.chars().take(79).collect::<String>().trim_end());
+    }
+    format!("# Research - {name}\n\n{body}")
+}
+
 /// Run the engine's built-in `critique` cartridge on the note, streaming live
 /// status and text from `cartridge_progress` (with a fallback poll in case the
 /// app event stream reconnects mid-run).
@@ -331,6 +432,51 @@ async fn run_critique_cartridge(
     if note.body_md.trim().is_empty() {
         return Err("The note is empty - write something to critique first".to_string());
     }
+    let doc = if note.title.trim().is_empty() {
+        note.body_md.clone()
+    } else {
+        format!("# {}\n\n{}", note.title.trim(), note.body_md)
+    };
+    let stored_message = if message.eq_ignore_ascii_case(CRITIQUE_MESSAGE)
+        || message.to_ascii_lowercase().starts_with("critique:")
+    {
+        message.to_string()
+    } else {
+        format!("Critique: {message}")
+    };
+    run_cartridge(
+        app,
+        note_id,
+        RunRequest {
+            command: Command::Critique,
+            text: message,
+            stored_message: &stored_message,
+            documents: &[doc],
+            variant: cartridges::wants_factcheck(message).then_some(cartridges::FACTCHECK_VARIANT),
+        },
+    )
+    .await
+}
+
+/// What a cartridge is asked.
+#[derive(Clone, Copy)]
+struct RunRequest<'a> {
+    command: Command,
+    text: &'a str,
+    /// The request as the chat keeps it.
+    stored_message: &'a str,
+    documents: &'a [String],
+    variant: Option<&'a str>,
+}
+
+/// Run a cartridge in the note's partner chat, on the partner's model and then
+/// its fallback.
+async fn run_cartridge(
+    app: &AppHandle,
+    note_id: &str,
+    request: RunRequest<'_>,
+) -> Result<PartnerReply, String> {
+    let pool = pool(app)?;
     let client = crate::bigtiny::client::ensure_client(app)?;
     let partner = partners::ensure(&pool, note_id).await?;
     let session_id = match partner.session_id.clone() {
@@ -353,28 +499,13 @@ async fn run_critique_cartridge(
     let models =
         failover::models_to_try(app, crate::config::ModelUse::Partner, Some(&chosen)).await?;
 
-    let doc = if note.title.trim().is_empty() {
-        note.body_md.clone()
-    } else {
-        format!("# {}\n\n{}", note.title.trim(), note.body_md)
-    };
-    let stored_message = if message.eq_ignore_ascii_case(CRITIQUE_MESSAGE)
-        || message.to_ascii_lowercase().starts_with("critique:")
-    {
-        message.to_string()
-    } else {
-        format!("Critique: {message}")
-    };
-    let documents = [doc];
-    let run = CritiqueRun {
+    let run = CartridgeRun {
         app,
         client: &client,
         note_id,
         session_id: &session_id,
         key: &key,
-        message,
-        stored_message: &stored_message,
-        documents: &documents,
+        request,
     };
     failover::run_ranked(
         &models,
@@ -397,57 +528,54 @@ async fn run_critique_cartridge(
     .await
 }
 
-/// How long the engine may go without answering before a critique is given up.
+/// How long the engine may go without answering before a run is given up.
 const RUN_UNREACHABLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One critique, ready to be run on whichever model is pinned.
-struct CritiqueRun<'a> {
+/// One critique or research run, ready to be run on whichever model is pinned.
+struct CartridgeRun<'a> {
     app: &'a AppHandle,
     client: &'a crate::bigtiny::client::BigTinyClient,
     note_id: &'a str,
     session_id: &'a str,
     /// The turn's key: Stop marks it.
     key: &'a str,
-    message: &'a str,
-    stored_message: &'a str,
-    documents: &'a [String],
+    request: RunRequest<'a>,
 }
 
-impl CritiqueRun<'_> {
+impl CartridgeRun<'_> {
     /// Start the run and follow it to its end. A model that failed without
     /// writing anything is a `Failover`: the fallback may do better.
     async fn attempt(&self) -> Result<failover::Step<PartnerReply>, String> {
-        use crate::bigtiny::cartridges;
         use failover::Step;
 
-        let CritiqueRun {
+        let CartridgeRun {
             app,
             client,
             note_id,
             session_id,
             key,
-            ..
+            request,
         } = *self;
+        let command = request.command;
+        let what = command.noun();
         if crate::turns::stopped(key) {
             return Ok(Step::Done(PartnerReply::stopped(String::new())));
         }
-        let variant =
-            cartridges::wants_factcheck(self.message).then_some(cartridges::FACTCHECK_VARIANT);
         let initial = cartridges::start(
             client,
             session_id,
-            cartridges::CRITIQUE_COMMAND,
-            self.message,
-            self.documents,
-            variant,
-            Some(self.stored_message),
+            command,
+            request.text,
+            request.documents,
+            request.variant,
+            Some(request.stored_message),
         )
         .await?;
 
         let run_id = initial
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| "The engine did not return a critique run id.".to_string())?
+            .ok_or_else(|| "The engine did not return a run id.".to_string())?
             .to_string();
         crate::turns::attach_run(key, session_id, &run_id);
 
@@ -507,20 +635,19 @@ impl CritiqueRun<'_> {
                     match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
                         Ok(Some(v)) => v,
                         Ok(None) => {
-                            return Err("The critique lost its connection. Try again.".to_string())
+                            return Err(format!("The {what} lost its connection. Try again."))
                         }
                         Err(_) => match cartridges::get_run(client, &run_id).await {
                             Ok(v) => v,
                             Err(e) if last_heard.elapsed() < RUN_UNREACHABLE => {
-                                tracing::debug!("critique run {run_id} could not be read: {e}");
+                                tracing::debug!("{what} run {run_id} could not be read: {e}");
                                 continue;
                             }
                             Err(e) => {
-                                tracing::warn!("critique run {run_id} given up: {e}");
-                                return Err(
-                            "Bacon's engine stopped answering during the critique. Try again."
-                                .to_string(),
-                        );
+                                tracing::warn!("{what} run {run_id} given up: {e}");
+                                return Err(format!(
+                                    "Bacon's engine stopped answering during the {what}. Try again."
+                                ));
                             }
                         },
                     }
@@ -533,16 +660,18 @@ impl CritiqueRun<'_> {
                 .and_then(Value::as_str)
                 .unwrap_or("running");
             if status == "running" {
-                let (line, phase) = cartridges::status_line(&view);
+                let (line, phase) = cartridges::status_line(command, &view);
                 if line != last_status {
                     last_status = line.clone();
                     emit_partner_status(app, note_id, line, phase);
                 }
-                if let Some(cur_text) = view
-                    .get("current")
-                    .and_then(|c| c.get("text"))
-                    .and_then(Value::as_str)
-                {
+                // A research run writes working notes between its searches;
+                // only the finished report is shown.
+                let live = match command {
+                    Command::Critique => view["current"]["text"].as_str(),
+                    Command::DeepResearch => None,
+                };
+                if let Some(cur_text) = live {
                     if cur_text.len() > streamed.len() && cur_text.starts_with(&streamed) {
                         let delta = &cur_text[streamed.len()..];
                         streamed.push_str(delta);
@@ -570,6 +699,12 @@ impl CritiqueRun<'_> {
                         .get("variant")
                         .and_then(Value::as_str)
                         .is_some_and(|v| v == cartridges::FACTCHECK_VARIANT);
+                    if command == Command::DeepResearch {
+                        return Ok(Step::Done(PartnerReply {
+                            text,
+                            ..Default::default()
+                        }));
+                    }
                     Ok(Step::Done(PartnerReply {
                         text,
                         context_used: Some(crate::prompts::ContextUsed {
@@ -586,15 +721,15 @@ impl CritiqueRun<'_> {
                     }))
                 }
                 "cancelled" => Ok(Step::Done(PartnerReply::stopped(streamed))),
-                "interrupted" => {
-                    Err("The critique was interrupted before it finished. Try again.".to_string())
-                }
+                "interrupted" => Err(format!(
+                    "The {what} was interrupted before it finished. Try again."
+                )),
                 _ => {
                     let err = view
                         .get("error")
                         .and_then(Value::as_str)
-                        .unwrap_or("The critique could not finish.")
-                        .to_string();
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("The {what} could not finish."));
                     if streamed.trim().is_empty() {
                         Ok(Step::Failover(err))
                     } else {
@@ -838,6 +973,28 @@ async fn partner_turn(
     };
     crate::turns::attach(&crate::turns::partner_key(note_id), &session_id);
 
+    // The chat's own model — else the Writing partner model from Settings →
+    // AI models — then that use's fallback. Its effort is pinned every turn
+    // (checked against the model's own ladder).
+    // A revision applies changes already agreed: it needs no long deliberation,
+    // so it runs at low effort whatever the chat's planning turns use.
+    let chosen = failover::Chosen {
+        model: partner.chosen_model(),
+        effort: if turn == Turn::Revise {
+            Some(REVISE_EFFORT.to_string())
+        } else {
+            partner.effort.clone()
+        },
+    };
+    failover::refresh_context(
+        app,
+        &client,
+        &session_id,
+        crate::config::ModelUse::Partner,
+        Some(&chosen),
+    )
+    .await;
+
     // The library first, as for comments: the note itself goes in whole, so
     // its own passages are left out. A retrieval failure degrades to a
     // note-only prompt. A bare Write/Revise click retrieves with the last
@@ -1040,19 +1197,6 @@ async fn partner_turn(
         Turn::CritiqueBrief => "Reading note to scope critique…",
         Turn::CritiqueRun => "Evaluating note as an editor…",
     };
-    // The chat's own model — else the Writing partner model from Settings →
-    // AI models — then that use's fallback. Its effort is pinned every turn
-    // (checked against the model's own ladder).
-    // A revision applies changes already agreed: it needs no long deliberation,
-    // so it runs at low effort whatever the chat's planning turns use.
-    let chosen = failover::Chosen {
-        model: partner.chosen_model(),
-        effort: if turn == Turn::Revise {
-            Some(REVISE_EFFORT.to_string())
-        } else {
-            partner.effort.clone()
-        },
-    };
     let mut outcome = failover::send_turn_choosing_with_status(
         app,
         &client,
@@ -1142,7 +1286,7 @@ async fn partner_turn(
             if turn.needs_block() {
                 None
             } else {
-                Some(&allowed)
+                outcome.citable(&allowed)
             },
         )
         .await
@@ -1614,7 +1758,7 @@ fn block_reminder(turn: Turn) -> &'static str {
 }
 
 /// A draft's opening `# ` heading as the title, and the rest as the body.
-fn split_title(body: &str) -> (String, String) {
+pub(super) fn split_title(body: &str) -> (String, String) {
     let trimmed = body.trim_start_matches(['\n', '\r']);
     let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
     match first.strip_prefix("# ") {
@@ -2085,6 +2229,20 @@ mod tests {
         let prompt = partner_write_prompt(Turn::WriteNew, "T", "BODY", "P", NEW_NOTE_MESSAGE);
         assert!(prompt.contains("labelled `newnote`"));
         assert!(prompt.contains("stays exactly as it is"));
+    }
+
+    #[test]
+    fn a_report_becomes_a_note_under_its_own_title() {
+        assert_eq!(
+            report_note("tides", "# How tides work\n\nText."),
+            "# How tides work\n\nText."
+        );
+        assert_eq!(
+            report_note("how do  tides\nwork?", "Text."),
+            "# Research - how do tides work?\n\nText."
+        );
+        let (title, _) = split_title(&report_note(&"long ".repeat(60), "Text."));
+        assert!(title.chars().count() <= 91 && title.ends_with('…'));
     }
 
     #[test]

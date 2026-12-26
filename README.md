@@ -21,9 +21,9 @@ Bacon is AI platform-agnostic and makes it as easy as possible to configure your
 ### AI as an editor and writing partner
 
 - **Comment threads:** highlight any passage to start a grounded thread. The model checks your other notes and sources first, cites passages inline, and can propose targeted edits you accept or reject one by one.
-- **Writing partner:** plan a piece in conversation beside your note, draft or apply scoped revisions (reviewed as pending suggestions or accepted together), save spin-off drafts as new notes, or run a structured **Critique** that marks specific passages in the margin while leaving judgment calls to you.
+- **Writing partner:** plan a piece in conversation beside your note, draft or apply scoped revisions (reviewed as pending suggestions or accepted together), save spin-off drafts as new notes, run a structured **Critique** that leaves the judgment calls to you, or send a question to **Deep research**, which searches the web for several minutes and saves a report with its sources as a new note.
 - **Style Calibration:** tag examples of your own writing to build a personal style sheet—an editable note in your library—that incorporates recurring patterns from the edits you accept, revise, or reject.
-- **Ask everything & Folder chat:** open a docked panel to query your entire library or a single folder, jump directly to cited passages, compile sources into a new note, or ask Bacon to organize folders and notes (with one-click undo).
+- **Ask everything & Folder chat:** open a docked panel to query your entire library, or chat with a single folder that never looks outside it, jump directly to cited passages, compile sources into a new note, or ask Bacon to organize folders and notes (with one-click undo).
 - **Platform-agnostic models:** bring your own API key for Anthropic, OpenAI, OpenRouter, Ollama, or self-hosted OpenAI-compatible endpoints, choose models and reasoning effort per task (Comments, Writing partner, Ask, Organizing), and set automatic fallbacks.
 
 ### Ambient organization, sources & hybrid search
@@ -37,7 +37,7 @@ Bacon is AI platform-agnostic and makes it as easy as possible to configure your
 
 ### Private by design: The Vault
 
-- Move sensitive notes into the **Vault** to keep them structurally invisible to every AI feature, search index, auto-filer, and MCP tool.
+- Move sensitive notes into the **Vault** to keep them structurally invisible to every AI feature, search index, auto-filer, and MCP tool. Bacon lists earlier chats that were sent the note's text, so you can delete them too.
 - Optionally encrypt Vault notes at rest with a passphrase (**Argon2id + AES-256-GCM**) and configurable auto-lock.
 
 ### Export

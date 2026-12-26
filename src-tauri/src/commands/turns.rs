@@ -25,3 +25,12 @@ pub async fn stop_turn(app: AppHandle, kind: String, id: String) -> Result<(), S
     }
     Ok(())
 }
+
+/// Whether an answer is on its way in this Ask or folder conversation, for a
+/// view that opens on one it did not see begin.
+#[tauri::command]
+pub fn ask_running(conversation_id: String) -> Result<bool, String> {
+    Ok(crate::turns::running(&crate::turns::ask_key(
+        &conversation_id,
+    )))
+}

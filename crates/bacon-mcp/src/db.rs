@@ -67,18 +67,84 @@ pub struct SearchHit {
     pub subjects: Vec<String>,
 }
 
-/// FTS5 keyword search over notes and sources, best first. The query is
-/// sanitized to quoted tokens so user input cannot inject match syntax.
+/// Words that say nothing about what is being looked for.
+const COMMON: &[&str] = &[
+    "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "did", "do", "does", "for",
+    "from", "has", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "that",
+    "the", "their", "this", "to", "was", "were", "what", "when", "where", "which", "who", "why",
+    "with", "you", "your",
+];
+
+/// A folder and everything below it, as the JSON list the searches take. The
+/// vault is no folder here, and neither is an id nothing has: a search that
+/// asked for one folder must not quietly cover them all.
+pub async fn folder_scope(pool: &SqlitePool, folder_id: &str) -> Result<String, String> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE subtree AS (
+             SELECT id FROM folders WHERE id = ?1 AND id <> ?2
+             UNION
+             SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id WHERE f.id <> ?2
+         )
+         SELECT id FROM subtree",
+    )
+    .bind(folder_id)
+    .bind(VAULT)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Err("folder not found".to_string());
+    }
+    serde_json::to_string(&ids).map_err(|e| e.to_string())
+}
+
+/// FTS5 keyword search over notes and sources, best first. Passages with
+/// every word come first; when they do not fill `limit`, those with any of
+/// its telling words follow. A model asks in phrases, and few passages hold
+/// all of one. `scope` holds the search to some folders (`folder_scope`).
 pub async fn search_keyword(
     pool: &SqlitePool,
     query: &str,
+    scope: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    let match_query: String = query
-        .split_whitespace()
-        .map(|t| format!("\"{}\"", t.replace('"', "")))
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Quoted tokens only, so user input cannot inject match syntax.
+    let quoted = |words: Vec<&str>, join: &str| {
+        words
+            .into_iter()
+            .map(|t| format!("\"{t}\""))
+            .collect::<Vec<_>>()
+            .join(join)
+    };
+    let words: Vec<&str> = query
+        .split(|c: char| c.is_whitespace() || c == '"')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut hits = match_keyword(pool, &quoted(words.clone(), " "), scope, limit).await?;
+    let telling: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| w.chars().count() > 1 && !COMMON.contains(&w.to_lowercase().as_str()))
+        .collect();
+    if hits.len() < limit && words.len() > 1 && !telling.is_empty() {
+        for hit in match_keyword(pool, &quoted(telling, " OR "), scope, limit).await? {
+            if hits.len() == limit {
+                break;
+            }
+            if !hits.iter().any(|h| h.chunk_id == hit.chunk_id) {
+                hits.push(hit);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+async fn match_keyword(
+    pool: &SqlitePool,
+    match_query: &str,
+    scope: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
     if match_query.is_empty() {
         return Ok(Vec::new());
     }
@@ -88,13 +154,16 @@ pub async fn search_keyword(
          JOIN chunks c ON c.rowid = chunks_fts.rowid
          LEFT JOIN notes n ON n.id = c.note_id
          LEFT JOIN sources s ON s.id = c.source_id
-         WHERE chunks_fts MATCH ?
-           AND COALESCE(n.folder_id, s.folder_id, '') <> ?
+         WHERE chunks_fts MATCH ?1
+           AND COALESCE(n.folder_id, s.folder_id, '') <> ?2
+           AND (?3 IS NULL
+                OR COALESCE(n.folder_id, s.folder_id, '') IN (SELECT value FROM json_each(?3)))
          ORDER BY bm25(chunks_fts)
-         LIMIT ?",
+         LIMIT ?4",
     )
-    .bind(&match_query)
+    .bind(match_query)
     .bind(VAULT)
+    .bind(scope)
     .bind(limit as i64)
     .fetch_all(pool)
     .await
@@ -689,22 +758,30 @@ pub async fn append_note(pool: &SqlitePool, note_id: &str, text: &str) -> Result
     Ok(())
 }
 
-/// Vectors for one model, for the engine-assisted vector search.
+/// Vectors for one model, for the engine-assisted vector search. `scope` as in
+/// `search_keyword`.
 pub async fn vectors_for_model(
     pool: &SqlitePool,
     model: &str,
+    scope: Option<&str>,
 ) -> Result<Vec<(String, Vec<f32>)>, String> {
     let rows = sqlx::query_as::<_, (String, Vec<u8>)>(
-        "SELECT chunk_id, vector FROM chunk_vectors WHERE model = ?
+        "SELECT chunk_id, vector FROM chunk_vectors WHERE model = ?1
            AND chunk_id NOT IN (
                SELECT c.id FROM chunks c
                LEFT JOIN notes n ON n.id = c.note_id
                LEFT JOIN sources s ON s.id = c.source_id
-               WHERE n.folder_id = ? OR s.folder_id = ?)",
+               WHERE n.folder_id = ?2 OR s.folder_id = ?2)
+           AND (?3 IS NULL OR chunk_id IN (
+               SELECT c.id FROM chunks c
+               LEFT JOIN notes n ON n.id = c.note_id
+               LEFT JOIN sources s ON s.id = c.source_id
+               WHERE COALESCE(n.folder_id, s.folder_id, '')
+                     IN (SELECT value FROM json_each(?3))))",
     )
     .bind(model)
     .bind(VAULT)
-    .bind(VAULT)
+    .bind(scope)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -841,7 +918,17 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let raw = search_keyword(&pool, "fox", 10).await.unwrap();
+        // A phrase finds what holds only some of its words; one that shares
+        // nothing but common words finds nothing.
+        for (query, found) in [
+            ("what does the quick zebra do", 1),
+            ("what about the zebra", 0),
+            ("fox\" OR \"zebra", 1),
+        ] {
+            let hits = search_keyword(&pool, query, None, 10).await.unwrap();
+            assert_eq!(hits.len(), found, "{query}");
+        }
+        let raw = search_keyword(&pool, "fox", None, 10).await.unwrap();
         // Ancestor filter "Article" matches child schema type "ScholarlyArticle"
         let hits = enrich_and_filter_hits(
             &pool,
@@ -898,11 +985,23 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(search_keyword(&pool, "fox", 10).await.unwrap().is_empty());
+        assert!(search_keyword(&pool, "fox", None, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        // Nor when only some of the words match.
+        assert!(search_keyword(&pool, "fox zebra", None, 10)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(read_note(&pool, &id).await.is_err());
         assert!(read_passage(&pool, &chunk).await.is_err());
-        assert!(vectors_for_model(&pool, "m").await.unwrap().is_empty());
+        assert!(vectors_for_model(&pool, "m", None)
+            .await
+            .unwrap()
+            .is_empty());
         assert!(append_note(&pool, &id, "more").await.is_err());
+        assert!(folder_scope(&pool, VAULT).await.is_err());
         assert!(list_folders(&pool)
             .await
             .unwrap()
@@ -918,6 +1017,57 @@ mod tests {
             .unwrap()
             .iter()
             .all(|s| s.count == 0));
+    }
+
+    /// A search held to a folder covers it and what is below it, by words and
+    /// by meaning, and never falls back to the whole library.
+    #[tokio::test]
+    async fn a_search_can_be_held_to_one_folder() {
+        let pool = test_pool().await;
+        for (id, parent) in [("top", None), ("sub", Some("top")), ("other", None)] {
+            sqlx::query("INSERT INTO folders VALUES (?, ?, ?, 0)")
+                .bind(id)
+                .bind(parent)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for folder in ["top", "sub", "other"] {
+            let id = create_note(&pool, folder, "", None, &[]).await.unwrap();
+            sqlx::query("UPDATE notes SET folder_id = ? WHERE id = ?")
+                .bind(folder)
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let chunk = format!("note:{id}:0");
+            sqlx::query("INSERT INTO chunks (id, note_id, ordinal, text) VALUES (?, ?, 0, 'fox')")
+                .bind(&chunk)
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO chunk_vectors VALUES (?, 'm', 2, x'0000803f00000000')")
+                .bind(&chunk)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (folder, found) in [("top", 2), ("sub", 1), ("other", 1)] {
+            let scope = folder_scope(&pool, folder).await.unwrap();
+            let hits = search_keyword(&pool, "fox", Some(&scope), 10)
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), found, "{folder}");
+            let vectors = vectors_for_model(&pool, "m", Some(&scope)).await.unwrap();
+            assert_eq!(vectors.len(), found, "{folder}");
+        }
+        assert_eq!(
+            search_keyword(&pool, "fox", None, 10).await.unwrap().len(),
+            3
+        );
+        assert!(folder_scope(&pool, "gone").await.is_err());
     }
 
     #[test]

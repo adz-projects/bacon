@@ -7,8 +7,38 @@ use serde_json::{json, Value};
 use crate::bigtiny::client::BigTinyClient;
 use crate::progress::StatusPhase;
 
-pub const CRITIQUE_COMMAND: &str = "critique";
 pub const FACTCHECK_VARIANT: &str = "factcheck";
+/// Deep research in two rounds of searching and a write-up of its own.
+pub const THOROUGH_VARIANT: &str = "multishot";
+pub const ONE_ROUND_VARIANT: &str = "oneshot";
+
+/// The engine's commands Bacon runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Critique,
+    /// A sourced report on a question, from the web. The engine gives a
+    /// research session only the web tools and the readers for what it
+    /// downloads: it has no folder, so it reaches nothing else on the
+    /// computer.
+    DeepResearch,
+}
+
+impl Command {
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::Critique => "critique",
+            Command::DeepResearch => "deepresearch",
+        }
+    }
+
+    /// What messages to the user call it, after "the".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Command::Critique => "critique",
+            Command::DeepResearch => "research",
+        }
+    }
+}
 
 /// Whether the user's words ask for facts, sources, citations, figures, dates
 /// or quotes to be checked on the web.
@@ -110,14 +140,14 @@ pub fn wants_factcheck(text: &str) -> bool {
 pub async fn start(
     client: &BigTinyClient,
     session_id: &str,
-    command: &str,
+    command: Command,
     text: &str,
     documents: &[String],
     variant: Option<&str>,
     message: Option<&str>,
 ) -> Result<Value, String> {
     let mut body = json!({
-        "command": command,
+        "command": command.name(),
         "text": text,
         "documents": documents,
     });
@@ -150,24 +180,33 @@ pub async fn start(
 
     if let Some(missing) = payload.get("missing_tools").and_then(Value::as_array) {
         let names: Vec<&str> = missing.iter().filter_map(Value::as_str).collect();
-        if names.contains(&"lean_web_search") {
-            return Err(
-                "Web search is turned off, so fact-checking isn’t available right now. \
-                 Enable Web search in Settings → MCP servers, or run a standard critique."
-                    .to_string(),
-            );
-        }
-        return Err(format!(
-            "This critique needs a tool that isn’t turned on: {}.",
-            names.join(", ")
-        ));
+        return Err(missing_tools(command, &names));
     }
 
     let msg = payload
         .get("error")
         .and_then(Value::as_str)
-        .unwrap_or("Could not start the critique.");
-    Err(msg.to_string())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Could not start the {}.", command.noun()));
+    Err(msg)
+}
+
+/// What to say when the engine lacks tools a run needs.
+fn missing_tools(command: Command, names: &[&str]) -> String {
+    match command {
+        Command::Critique if names.contains(&"lean_web_search") => {
+            "Web search is turned off, so fact-checking isn’t available right now. \
+             Enable Web search in Settings → MCP servers, or run a standard critique."
+                .to_string()
+        }
+        Command::DeepResearch => "Deep research needs both kitty-web and kitty-tools: switch \
+                                  them on in Settings → MCP servers."
+            .to_string(),
+        Command::Critique => format!(
+            "This critique needs a tool that isn’t turned on: {}.",
+            names.join(", ")
+        ),
+    }
 }
 
 /// Fetch one cartridge run's current state.
@@ -185,7 +224,60 @@ pub async fn cancel_run(client: &BigTinyClient, run_id: &str) {
 }
 
 /// Translate a cartridge run view into a friendly 1-line status update.
-pub fn status_line(run: &Value) -> (String, StatusPhase) {
+pub fn status_line(command: Command, run: &Value) -> (String, StatusPhase) {
+    match command {
+        Command::Critique => critique_status(run),
+        Command::DeepResearch => research_status(run),
+    }
+}
+
+fn research_status(run: &Value) -> (String, StatusPhase) {
+    let current = &run["current"];
+    let round = match current["stage"].as_str() {
+        Some("wave1") => "First round: ",
+        Some("wave2") => "Second round: ",
+        _ => "",
+    };
+    let line = |text: String| {
+        let mut chars = text.chars();
+        match (round.is_empty(), chars.next()) {
+            (true, Some(first)) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            _ => format!("{round}{text}"),
+        }
+    };
+    let used = match current["tool_calls"].as_u64().unwrap_or(0) {
+        0 | 1 => String::new(),
+        n => format!(" ({n} lookups so far)"),
+    };
+    let running = current["tools"].as_array().and_then(|tools| {
+        tools
+            .iter()
+            .rev()
+            .find(|t| t["status"] == "running")
+            .and_then(|t| t["name"].as_str())
+    });
+    match running {
+        Some("lean_web_search" | "lean_web_search_read_chunk") => {
+            (line(format!("searching the web{used}…")), StatusPhase::Tool)
+        }
+        Some(_) => (line(format!("reading sources{used}…")), StatusPhase::Tool),
+        // A round's own text is its working; only the last stage writes for
+        // the reader.
+        None if round.is_empty()
+            && current["text"]
+                .as_str()
+                .is_some_and(|t| !t.trim().is_empty()) =>
+        {
+            ("Writing the report…".to_string(), StatusPhase::Thinking)
+        }
+        None => (
+            line(format!("going through what it found{used}…")),
+            StatusPhase::Thinking,
+        ),
+    }
+}
+
+fn critique_status(run: &Value) -> (String, StatusPhase) {
     let variant = run
         .get("variant")
         .and_then(Value::as_str)
@@ -285,7 +377,10 @@ mod tests {
     #[test]
     fn formats_friendly_status_lines() {
         let running = json!({ "variant": "default" });
-        assert_eq!(status_line(&running).0, "Critiquing your note…");
+        assert_eq!(
+            status_line(Command::Critique, &running).0,
+            "Critiquing your note…"
+        );
 
         let fc = json!({
             "variant": "factcheck",
@@ -296,11 +391,50 @@ mod tests {
             }
         });
         assert_eq!(
-            status_line(&fc),
+            status_line(Command::Critique, &fc),
             (
                 "Checking sources on the web (2/5)…".to_string(),
                 StatusPhase::Tool
             )
         );
+    }
+
+    #[test]
+    fn research_says_what_it_is_doing() {
+        let at = |stage: &str, calls: u64, tool: Option<&str>, text: &str| {
+            let tools: Vec<Value> = tool
+                .iter()
+                .map(|t| json!({ "name": t, "status": "running" }))
+                .collect();
+            status_line(
+                Command::DeepResearch,
+                &json!({ "current": {
+                    "stage": stage, "tool_calls": calls, "tools": tools, "text": text
+                } }),
+            )
+            .0
+        };
+        assert_eq!(
+            at("oneshot", 1, Some("lean_web_search"), ""),
+            "Searching the web…"
+        );
+        assert_eq!(
+            at("wave2", 5, Some("lean_pdf_read_text"), "notes"),
+            "Second round: reading sources (5 lookups so far)…"
+        );
+        assert_eq!(at("oneshot", 14, None, "# Report"), "Writing the report…");
+        assert_eq!(at("write", 0, None, "# Report"), "Writing the report…");
+        // Between stages the engine names none.
+        assert_eq!(
+            status_line(Command::DeepResearch, &json!({})).0,
+            "Going through what it found…"
+        );
+    }
+
+    #[test]
+    fn a_missing_tool_says_where_to_switch_it_on() {
+        let research = missing_tools(Command::DeepResearch, &["lean_pdf_read_text"]);
+        assert!(research.contains("Settings → MCP servers"));
+        assert!(missing_tools(Command::Critique, &["lean_web_search"]).contains("fact-checking"));
     }
 }

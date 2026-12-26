@@ -54,14 +54,15 @@ fn app_key() -> Option<String> {
 }
 
 /// Vector hits for a query, best first. Empty when embeddings are unavailable.
-pub async fn vector_search(query: &str, limit: usize) -> Vec<db::SearchHit> {
+/// `scope` as in `db::search_keyword`.
+pub async fn vector_search(query: &str, scope: Option<&str>, limit: usize) -> Vec<db::SearchHit> {
     let Some((vector, model)) = embed_query(query).await else {
         return Vec::new();
     };
     let Ok(pool) = db::open().await else {
         return Vec::new();
     };
-    let Ok(vectors) = db::vectors_for_model(&pool, &model).await else {
+    let Ok(vectors) = db::vectors_for_model(&pool, &model, scope).await else {
         return Vec::new();
     };
     let mut scored: Vec<(f32, String)> = vectors

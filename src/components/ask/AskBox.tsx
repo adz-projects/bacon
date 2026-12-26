@@ -1,29 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  applyDeltaEvent,
-  applyStatusEvent,
-  initialStatus,
-  type StatusTracker,
-} from '@/lib/chatStatus';
-import { ipc, onAskDelta, onAskDone, onAskStatus } from '@/lib/ipc';
+import { initialStatus } from '@/lib/chatStatus';
+import { ipc } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
 import { displayModelName } from '@/lib/models';
 import type {
-  AppliedChanges,
   AskContext,
   AskFocus,
-  Conversation,
   FolderGatherApplied,
   FolderGatherPreview,
-  HistoryMessage,
   SearchHit,
 } from '@/lib/types';
 import { useAskStore } from '@/stores/askStore';
+import { useChatStore } from '@/stores/chatStore';
 import { useNotesStore } from '@/stores/notesStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useToastStore } from '@/stores/toastStore';
 import ChatTranscript from '@/components/chat/ChatTranscript';
-import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import ConversationHistory from '@/components/chat/ConversationHistory';
+import { useConversations } from '@/components/chat/useConversations';
 import GrowingTextarea from '@/components/shared/GrowingTextarea';
 import NotePickerDialog from '@/components/shared/NotePickerDialog';
 import SendButton from '@/components/shared/SendButton';
@@ -35,18 +29,8 @@ interface AskBoxProps {
 const SEARCH_DELAY_MS = 300;
 const VAULT = 'vault';
 
-/** How a conversation is listed: its title (its first question) and day. */
-function conversationLabel(c: Conversation): string {
-  const title = c.title.trim() && c.title !== 'Ask everything' ? c.title : 'New chat';
-  return title;
-}
-
-function shortDate(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? ''
-    : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
+/** What a conversation is called until its first question names it. */
+const UNNAMED = 'Ask everything';
 
 /** Ask everything: a NotebookLM-style chat over the whole library, docked
     beside whatever is open. Each question is answered from retrieved
@@ -58,18 +42,12 @@ function shortDate(iso: string): string {
 export default function AskBox({ onClose }: AskBoxProps) {
   const [context, setContext] = useState<AskContext | null>(null);
   const [question, setQuestion] = useState('');
-  const [conversation, setConversation] = useState<Conversation | null>(null);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const { id: conversationId, chat, conversations, open, ensure } = useConversations(null, UNNAMED);
+  const { messages } = chat;
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [deleting, setDeleting] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<HistoryMessage[]>([]);
-  // Library changes made by answers in this conversation, by message index.
-  const [changeSets, setChangeSets] = useState<
-    Record<number, AppliedChanges & { undone: boolean }>
-  >({});
-  const [streaming, setStreaming] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [statusTracker, setStatusTracker] = useState<StatusTracker | undefined>(undefined);
+  // Between pressing Ask and the question being on its way.
+  const [sending, setSending] = useState(false);
+  const busy = chat.busy || sending;
   const [error, setError] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
@@ -79,7 +57,6 @@ export default function AskBox({ onClose }: AskBoxProps) {
   const [selectionDismissed, setSelectionDismissed] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLElement>(null);
-  const convRef = useRef<string | null>(null);
   // The latest degraded-mode search; older answers are dropped.
   const searchSeq = useRef(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -104,36 +81,17 @@ export default function AskBox({ onClose }: AskBoxProps) {
       ? selection.text
       : null;
 
-  const refreshConversations = useCallback(async () => {
-    const all = await ipc.listConversations(null).catch(() => [] as Conversation[]);
-    setConversations(all);
-    return all;
-  }, []);
-
   const undoChanges = async (index: number) => {
-    const set = changeSets[index];
-    if (!set?.batch_id) return;
+    if (!conversationId) return;
     try {
-      await ipc.undoChanges(set.batch_id);
-      setChangeSets((prev) => ({ ...prev, [index]: { ...set, undone: true } }));
+      await useChatStore.getState().undo(conversationId, index);
     } catch (e) {
       setError(String(e));
     }
   };
 
-  const adopt = useCallback(async (conv: Conversation) => {
-    setConversation(conv);
-    convRef.current = conv.id;
-    setChangeSets({});
-    setStatusTracker(undefined);
-    setStreaming('');
-    setBusy(false);
-    setError(null);
-    setMessages([]);
-    const history = await ipc.conversationHistory(conv.id).catch(() => []);
-    // Only if it is still the conversation on screen.
-    if (convRef.current === conv.id) setMessages(history);
-  }, []);
+  // What went wrong belongs to the conversation it went wrong in.
+  useEffect(() => setError(null), [conversationId]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -141,12 +99,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
       .askContext()
       .then(setContext)
       .catch(() => setContext(null));
-    // Pick the conversation up where it was left — unless a chat was started
-    // (or picked) while the list was loading.
-    void refreshConversations().then((all) =>
-      all[0] && convRef.current === null ? adopt(all[0]) : undefined
-    );
-  }, [adopt, refreshConversations]);
+  }, []);
 
   // Escape closes the panel when the focus is in it (and no dialog is up).
   useEffect(() => {
@@ -159,42 +112,6 @@ export default function AskBox({ onClose }: AskBoxProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  useEffect(() => {
-    const un1 = onAskDelta((p) => {
-      if (p.conversation_id === convRef.current) {
-        setStreaming((prev) => prev + p.text);
-        setStatusTracker((prev) => applyDeltaEvent(prev));
-      }
-    });
-    const un2 = onAskStatus((p) => {
-      if (p.conversation_id !== convRef.current) return;
-      setStatusTracker((prev) => applyStatusEvent(prev, p.status, p.phase));
-    });
-    const un3 = onAskDone((p) => {
-      if (p.conversation_id !== convRef.current) return;
-      setBusy(false);
-      setStreaming('');
-      setStatusTracker(undefined);
-      if (p.error) setError(p.error);
-      void refreshConversations();
-      void ipc.conversationHistory(p.conversation_id).then((history) => {
-        if (convRef.current !== p.conversation_id) return;
-        setMessages(history);
-        // The library changes this answer made sit under it, with Undo.
-        const changes = p.changes;
-        if (changes && changes.lines.length > 0) {
-          const at = history.length - 1;
-          setChangeSets((prev) => ({ ...prev, [at]: { ...changes, undone: false } }));
-        }
-      });
-    });
-    return () => {
-      void un1.then((f) => f());
-      void un2.then((f) => f());
-      void un3.then((f) => f());
-    };
-  }, [refreshConversations]);
 
   const fallbackSearch = useCallback(async (q: string) => {
     if (searchTimer.current) clearTimeout(searchTimer.current);
@@ -238,66 +155,40 @@ export default function AskBox({ onClose }: AskBoxProps) {
       await fallbackSearch(q);
       return;
     }
-    setBusy(true);
-    setStreaming('');
-    setStatusTracker(initialStatus('Getting context from your library…'));
+    setSending(true);
     setHits(null);
     setQuestion('');
     const focus: AskFocus | null = openHere
       ? { note_id: openHere.id, selection: attachedSelection }
       : null;
+    // A question that was not taken goes back in the box, unless there is a
+    // new one in it by now.
+    const giveBack = () => setQuestion((now) => now || (text === undefined ? q : ''));
     try {
       // The open note's latest typing is what the model should read.
       if (openHere) await useNotesStore.getState().flushEditor();
-      let conv = conversation;
-      if (!conv) {
-        conv = await ipc.startConversation(null, 'Ask everything');
-        setConversation(conv);
-        convRef.current = conv.id;
-      }
-      setMessages((prev) => [...prev, { role: 'user', text: q, citations: [] }]);
-      await ipc.askSend(conv.id, q, focus);
+      const id = await ensure();
+      const taken = await useChatStore
+        .getState()
+        .ask(id, q, 'Getting context from your library…', focus);
+      if (!taken) giveBack();
     } catch (e) {
-      setBusy(false);
-      setStatusTracker(undefined);
+      giveBack();
       setError(String(e));
+    } finally {
+      setSending(false);
     }
   };
 
   const stop = () => {
-    if (conversation) void ipc.stopTurn('ask', conversation.id).catch(() => {});
+    if (conversationId) useChatStore.getState().stop(conversationId);
   };
 
-  const newChat = async () => {
-    if (busy) return;
-    try {
-      const conv = await ipc.startConversation(null, 'Ask everything');
-      setHits(null);
-      setHistoryOpen(false);
-      await adopt(conv);
-      void refreshConversations();
-      inputRef.current?.focus();
-    } catch (e) {
-      setError(String(e));
-    }
-  };
-
-  const removeConversation = async (conv: Conversation) => {
-    setDeleting(null);
-    try {
-      await ipc.deleteConversation(conv.id);
-      const rest = await refreshConversations();
-      if (conversation?.id === conv.id) {
-        if (rest[0]) await adopt(rest[0]);
-        else {
-          setConversation(null);
-          convRef.current = null;
-          setMessages([]);
-        }
-      }
-    } catch (e) {
-      useToastStore.getState().show(String(e), 'warn');
-    }
+  const newChat = () => {
+    setHits(null);
+    setHistoryOpen(false);
+    open(null);
+    inputRef.current?.focus();
   };
 
   // A citation opens in the notes view beside the panel, which stays open.
@@ -440,8 +331,9 @@ export default function AskBox({ onClose }: AskBoxProps) {
   return (
     <aside className="ask-panel" aria-label="Ask your library" ref={rootRef}>
       <div className="ask-header">
-        <span className="ask-title">Ask your library</span>
-        <span style={{ flex: 1 }} />
+        <span className="ask-title">
+          Ask<span className="ask-title-rest"> your library</span>
+        </span>
         <button
           className="ghost-btn"
           aria-expanded={gatherOpen}
@@ -464,7 +356,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
           </button>
         )}
         {messages.length > 0 && (
-          <button className="ghost-btn" onClick={() => void newChat()} disabled={busy}>
+          <button className="ghost-btn" onClick={newChat} disabled={sending}>
             New chat
           </button>
         )}
@@ -627,33 +519,15 @@ export default function AskBox({ onClose }: AskBoxProps) {
       )}
 
       {historyOpen && (
-        <ul className="ask-history" aria-label="Earlier conversations">
-          {conversations.map((c) => (
-            <li key={c.id} className={c.id === conversation?.id ? 'current' : ''}>
-              <button
-                className="ask-history-open"
-                disabled={busy}
-                onClick={() => {
-                  setHistoryOpen(false);
-                  void adopt(c);
-                }}
-                aria-current={c.id === conversation?.id ? 'true' : undefined}
-              >
-                <span className="ask-history-title">{conversationLabel(c)}</span>
-                <span className="hint">{shortDate(c.created_at)}</span>
-              </button>
-              <button
-                className="icon-btn"
-                aria-label={`Delete conversation ${conversationLabel(c)}`}
-                title="Delete this conversation"
-                disabled={busy}
-                onClick={() => setDeleting(c)}
-              >
-                ✕
-              </button>
-            </li>
-          ))}
-        </ul>
+        <ConversationHistory
+          conversations={conversations}
+          currentId={conversationId}
+          unnamed={UNNAMED}
+          onOpen={(id) => {
+            setHistoryOpen(false);
+            open(id);
+          }}
+        />
       )}
 
       {degraded && (
@@ -664,7 +538,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
         </p>
       )}
 
-      {messages.length === 0 && !busy && !degraded && (
+      {messages.length === 0 && !busy && !degraded && !chat.loadError && (
         <div className="ask-empty">
           <p className="hint">
             Ask anything about your notes and imported files. Answers come only from your library
@@ -680,18 +554,30 @@ export default function AskBox({ onClose }: AskBoxProps) {
         </div>
       )}
 
-      {(messages.length > 0 || busy || streaming) && !degraded && (
+      {chat.loadError && !busy && !degraded && (
+        <p className="form-error">
+          The earlier messages could not be shown. {chat.loadError}{' '}
+          <button
+            className="link-btn"
+            onClick={() => conversationId && void useChatStore.getState().load(conversationId)}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+
+      {(messages.length > 0 || busy) && !degraded && (
         <ChatTranscript
           className="ask-transcript"
           messages={messages}
-          streaming={streaming}
+          streaming={chat.streaming}
           busy={busy}
-          tracker={statusTracker}
+          tracker={chat.busy ? chat.tracker : initialStatus('Getting context from your library…')}
           onCite={(c) => void cite(c)}
           onSave={(text, asked) => void saveAsNote(text, asked)}
           onAddToNote={(text) => setAdding(text)}
           afterAnswer={(i) => {
-            const set = changeSets[i];
+            const set = chat.changes[i];
             if (!set) return null;
             return (
               <div className="ask-changes" role="group" aria-label="Changes made to your library">
@@ -734,7 +620,7 @@ export default function AskBox({ onClose }: AskBoxProps) {
           ))}
         </ul>
       )}
-      {error && <p className="form-error">{error}</p>}
+      {(error ?? chat.error) && <p className="form-error">{error ?? chat.error}</p>}
       {!degraded && (openHere || attachedSelection) && (
         <div className="ask-focus" aria-label="Sent with your question">
           {openHere && (
@@ -813,16 +699,6 @@ export default function AskBox({ onClose }: AskBoxProps) {
           preferred={currentNote && currentNote.folder_id !== VAULT ? currentNote : null}
           onPick={(id, title) => void addToNote(id, title)}
           onClose={() => setAdding(null)}
-        />
-      )}
-      {deleting && (
-        <ConfirmDialog
-          title="Delete this conversation?"
-          message={`“${conversationLabel(deleting)}” and its answers are deleted. Notes saved from it stay. This cannot be undone.`}
-          confirmLabel="Delete"
-          danger
-          onConfirm={() => void removeConversation(deleting)}
-          onClose={() => setDeleting(null)}
         />
       )}
     </aside>

@@ -63,8 +63,9 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   engine's own scoring, not Bacon's ranking; its plain-turn fallback does follow the ranking.
 - The vault is not searchable (in-app search is the model index). A title/body search of an unlocked vault
   would need its own non-model index.
-- Moving a note into the vault cannot scrub what past Ask conversations already quoted from it (they live
-  in the engine). Encrypting scrubs the database file best-effort (`VACUUM`), not free disk space.
+- Moving a note into the vault offers to delete the other chats that were sent its text
+  (`commands/quoting.rs`), whole; it cannot take one note out of a chat that is kept, and a note moved
+  before 2026-12-25 was never checked. Encrypting scrubs the database file best-effort (`VACUUM`), not free disk space.
 - Notes locked by auto-lock drop any keystrokes still inside the 600 ms save delay.
 - Vault notes that contain images keep the image files unencrypted on disk.
 - Accepting a suggestion and restoring a version are serialized per note (`db::note_lock`) and claim
@@ -88,6 +89,19 @@ that owns it. Phases 0–8 and 10 are built; phase 9 (Android) is skipped.
   its fallback.
 - A finding whose quote the model bent beyond whitespace and quote marks (dropped markup, an ellipsis)
   is not marked; the memo still lists it and the toast counts it.
+
+## Leftovers from library search, task plans and deep research
+
+- Deleting a folder leaves its chats without one, so they turn up in Ask's History and answer from the
+  whole library from then on.
+- `sources` originals are open to Ask, comments and the partner as a whole; only folder chat is held to
+  some of them.
+- A research report's sources are links in its text. They are not saved as Bacon sources, so a later
+  chat can cite the report but not the pages behind it.
+- `note_context` works out what the engine still sends from a copy of its token budget
+  (`agent/compaction.rs`, `live_tail_budget`). An engine route that said which rows went into the last
+  prompt would replace the copy.
+- Library search needs `bacon-mcp.exe`, so Android has none until the server can run in-process.
 
 ## Leftovers from the editor polish
 

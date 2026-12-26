@@ -24,6 +24,8 @@ pub struct SearchRequest {
     pub schema_type: Option<String>,
     /// Optional subject name, alias, or id filter.
     pub subject: Option<String>,
+    /// Optional folder id: search only that folder and its subfolders.
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -123,7 +125,7 @@ fn fuse(
 impl BaconServer {
     #[tool(
         name = "bacon_search",
-        description = "Search the Bacon notebook library (notes and imported sources) by keyword and meaning, optionally filtered by genre, ancestor-aware schema_type, or subject."
+        description = "Search the Bacon notebook library (notes and imported sources) by keyword and meaning, optionally filtered by genre, ancestor-aware schema_type, subject, or folder."
     )]
     pub async fn bacon_search(&self, Parameters(req): Parameters<SearchRequest>) -> String {
         let limit = req.limit.unwrap_or(10).clamp(1, 50) as usize;
@@ -137,11 +139,20 @@ impl BaconServer {
             Ok(p) => p,
             Err(e) => return err(&e),
         };
-        let keyword = match db::search_keyword(&pool, &req.query, fetch_limit).await {
+        let folder = req.folder_id.as_deref().map(str::trim);
+        let scope = match folder.filter(|f| !f.is_empty()) {
+            Some(id) => match db::folder_scope(&pool, id).await {
+                Ok(s) => Some(s),
+                Err(e) => return err(&e),
+            },
+            None => None,
+        };
+        let scope = scope.as_deref();
+        let keyword = match db::search_keyword(&pool, &req.query, scope, fetch_limit).await {
             Ok(h) => h,
             Err(e) => return err(&e),
         };
-        let vector = engine::vector_search(&req.query, fetch_limit).await;
+        let vector = engine::vector_search(&req.query, scope, fetch_limit).await;
         let fused = fuse(keyword, vector, fetch_limit);
         match db::enrich_and_filter_hits(
             &pool,

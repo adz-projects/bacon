@@ -8,8 +8,10 @@
 //! the one shown. Once per question: the follow-up prompt says not to ask
 //! again, and a second block is ignored.
 //!
-//! No tool is involved — the model never searches or reads by itself — and
-//! the frontend hides the block (`lib/organize.ts`), the history drops the
+//! No tool is involved, so it also works where the model has none for the
+//! library (Android, or library search switched off); with bacon_search it
+//! looks for itself instead (`crate::library::LIBRARY_STEP`, `folder_step`).
+//! The frontend hides the block (`lib/organize.ts`), the history drops the
 //! block-only step and the repeated question (`conversation_history`).
 
 use sqlx::SqlitePool;
@@ -26,8 +28,8 @@ pub const DOC_CHUNKS: usize = 16;
 /// The Ask prompt's section on reading more.
 pub const GUIDE: &str = "\
 READING MORE
-If the passages do not hold what the question needs, but the library map shows a note or source \
-that probably does, ask Bacon to read it for you instead of answering: reply with ONLY a fenced \
+Only when you do not have the bacon_search tool: if the passages do not hold what the question \
+needs, but the library map shows a note or source that probably does, ask Bacon to read it for you instead of answering: reply with ONLY a fenced \
 code block labelled bacon-read holding a JSON list of up to 3 ids from the library map (the ids in \
 square brackets), and nothing else:
 ```bacon-read

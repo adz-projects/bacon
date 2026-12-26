@@ -1,11 +1,13 @@
 //! Bacon's read-only approval gate (spec v1 policy: deny anything that is
-//! not a read inside Bacon's own data directory).
+//! not a read of what the chat may see).
 //!
 //! The engine pauses a turn on any tool call that needs approval and reports
 //! it on the app event stream; Bacon must answer or the turn stalls. The
 //! gate answers every pause automatically: read-only tools whose paths are
-//! verifiably inside Bacon's data dir are allowed, everything else is
-//! denied with a reason the UI can show.
+//! verifiably ones the chat may read are allowed, everything else is denied
+//! with a reason the UI can show. Bacon's data dir holds the database, its
+//! backups, the settings and what every chat downloaded, so being inside it is
+//! not enough: only the places in `may_read_data` can be read.
 //!
 //! Web tools (`kitty-web`) are the one exception to "reads inside Bacon's
 //! data": they are allowed only in comment threads and partner mode
@@ -13,20 +15,29 @@
 //! The same scope is pinned on every session as the engine's `tool_allow`
 //! (`tool_allow`), so a session outside it is never even offered them.
 //!
-//! The user's own MCP servers follow the same rule: a server switched on for
+//! Bacon's own library tools (`LIBRARY_TOOLS`, served by `bacon-mcp`) let the
+//! model search and read the library itself. They join Ask everything
+//! (`ToolScope::LibrarySearch`), comment threads and partner mode. Folder chat
+//! (`ToolScope::Folder`) has the ones that can be held to its folder
+//! (`FOLDER_TOOLS`), and each call is checked against it (`FolderReach`). The
+//! tools that create or append notes are never offered to Bacon's own chats.
+//!
+//! The user's own MCP servers follow the same rule as the web: a server switched on for
 //! "comments and the writing partner" in Settings → MCP servers adds its tools
 //! to that scope only (`extra` below), and they pass the gate there and
 //! nowhere else. Its tools may not reuse a kitty-tools/kitty-web name
 //! (`is_reserved`), so they can never slip past the read-only rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
 
 /// kitty-tools' read surface. Anything not listed is denied, including the
-/// shell tools (even `lean_shell_ro`) and every write/cache-delete tool.
+/// shell tool and every tool that writes. Every name here must be one the
+/// bundled server offers (`the_lists_name_only_tools_the_bundled_servers_offer`):
+/// a stale one is a tool the model is promised and never given.
 const READ_TOOLS: &[&str] = &[
     "lean_word_read_text",
     "lean_word_read_outline",
@@ -37,13 +48,15 @@ const READ_TOOLS: &[&str] = &[
     "lean_pdf_read_text",
     "lean_pdf_read_outline",
     "lean_file_read",
+    "lean_file_search",
     "lean_read_image",
     "lean_analyze_workspace",
     "lean_cache_list",
-    "lean_cache_view",
-    "lean_scratchpad_get",
-    "lean_scratchpad_list",
 ];
+
+/// Reads the contents of every file under the folder it is given, so the
+/// folder itself is judged, not only its name (`decide_in`).
+const FOLDER_SEARCH: &str = "lean_file_search";
 
 /// Read tools that need no path argument: they operate on the plugin home,
 /// which Bacon scopes to its own data dir via `KITTY_PLUGIN_HOME`.
@@ -51,21 +64,38 @@ const READ_TOOLS: &[&str] = &[
 /// The `lean_doc_*` continuation tools address a document already in that
 /// cache by `document_id` — and only a read that passed this gate can have
 /// put it there.
-const PATHLESS_READ_TOOLS: &[&str] = &[
-    "lean_doc_read_chunk",
-    "lean_doc_search",
-    "lean_cache_list",
-    "lean_cache_view",
-    "lean_scratchpad_get",
-    "lean_scratchpad_list",
-];
+const PATHLESS_READ_TOOLS: &[&str] = &["lean_doc_read_chunk", "lean_doc_search", "lean_cache_list"];
 
-/// kitty-web's tools: web search, its result paging, and page scraping.
+/// kitty-web's tools: web search, its result paging, finding a document by
+/// its title, and page scraping (reading only: a scrape that names a file to
+/// save to is refused).
 pub const WEB_TOOLS: &[&str] = &[
     "lean_web_search",
     "lean_web_search_read_chunk",
+    "lean_web_find_document",
     "lean_web_scrape",
 ];
+
+/// bacon-mcp's read tools: search the library and read what it holds. The
+/// vault is invisible to that server. Its two writing tools
+/// (`bacon_create_note`, `bacon_append_note`) are for other apps only.
+pub const LIBRARY_TOOLS: &[&str] = &[
+    "bacon_search",
+    "bacon_read_note",
+    "bacon_read_passage",
+    "bacon_list_folders",
+    "bacon_list_genres",
+    "bacon_list_subjects",
+    "bacon_list_tags",
+];
+
+/// Those a folder chat has. The lists cover the whole library, so it does
+/// without them; its library map shows what its folder holds.
+pub const FOLDER_TOOLS: &[&str] = &["bacon_search", "bacon_read_note", "bacon_read_passage"];
+
+/// The engine's task plan: the steps of a long request, kept by the engine
+/// and given back to the model. It writes only the chat's own plan.
+pub const PLAN_TOOL: &str = "plan";
 
 /// The engine's synthetic step-budget extension tool: lets long partner and
 /// comment turns request another batch of steps instead of stopping at the
@@ -73,21 +103,61 @@ pub const WEB_TOOLS: &[&str] = &[
 pub const BUDGET_TOOL: &str = "request_more_steps";
 
 /// Names a user's server may not contribute: everything kitty-tools and
-/// kitty-web offer (`lean_*`), the engine's delegation tool, and the engine's
-/// step-budget tool. A server advertising one of these is not given it — the
+/// kitty-web offer (`lean_*`), everything bacon-mcp offers (`bacon_*`, its
+/// writing tools included), and the engine's own delegation, step-budget and
+/// plan tools. A server advertising one of these is not given it — the
 /// read-only rules for the library tools must not be bypassed by a same-named
 /// tool elsewhere.
 pub fn is_reserved(tool_name: &str) -> bool {
-    tool_name.starts_with("lean_") || tool_name == "call_specialist" || tool_name == BUDGET_TOOL
+    tool_name.starts_with("lean_")
+        || tool_name.starts_with("bacon_")
+        || ["call_specialist", BUDGET_TOOL, PLAN_TOOL].contains(&tool_name)
 }
 
 /// Which tools a session may use. Every model turn names its scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolScope {
-    /// The read-only library tools only: Ask, folder chat, filing, vision.
+    /// The read-only file tools only: filing, vision, titles, the style sheet.
     Library,
-    /// The library tools plus the web: comment threads and partner mode.
+    /// Those plus searching the library, both held to one folder and its
+    /// subfolders: folder chat and compile.
+    Folder,
+    /// The file tools plus searching the whole library: Ask everything.
+    LibrarySearch,
+    /// Those plus the web and task plans: comment threads and partner mode.
     LibraryAndWeb,
+}
+
+impl ToolScope {
+    /// The library tools a session of this scope is offered.
+    fn library_tools(self) -> &'static [&'static str] {
+        match self {
+            ToolScope::Library => &[],
+            ToolScope::Folder => FOLDER_TOOLS,
+            ToolScope::LibrarySearch | ToolScope::LibraryAndWeb => LIBRARY_TOOLS,
+        }
+    }
+}
+
+/// What a folder chat covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderReach {
+    /// The folder the chat was opened on.
+    pub id: String,
+    /// It and its subfolders.
+    pub folders: HashSet<String>,
+    /// The ids of the notes and sources in them.
+    pub items: HashSet<String>,
+}
+
+/// Which chat is asking, and where it may read inside Bacon's own folder.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach<'a> {
+    pub data_dir: &'a Path,
+    pub session_id: &'a str,
+    /// A folder chat's folder. `None` in every other chat, and in a folder
+    /// chat whose folder could not be read, which then reaches nothing.
+    pub folder: Option<&'a FolderReach>,
 }
 
 /// The engine `tool_allow` list for a scope (session metadata). An explicit
@@ -97,9 +167,11 @@ pub enum ToolScope {
 /// `LibraryAndWeb` scope only.
 pub fn tool_allow(scope: ToolScope, extra: &[String]) -> Vec<String> {
     let mut tools: Vec<String> = READ_TOOLS.iter().map(|t| t.to_string()).collect();
+    tools.extend(scope.library_tools().iter().map(|t| t.to_string()));
     if scope == ToolScope::LibraryAndWeb {
         tools.extend(WEB_TOOLS.iter().map(|t| t.to_string()));
         tools.push(BUDGET_TOOL.to_string());
+        tools.push(PLAN_TOOL.to_string());
         for name in extra {
             if !is_reserved(name) && !tools.contains(name) {
                 tools.push(name.clone());
@@ -156,6 +228,7 @@ pub struct PauseContext<'a> {
     pub tool_name: &'a str,
     pub tool_args: &'a Value,
     pub data_dir: &'a Path,
+    pub folder: Option<&'a FolderReach>,
     pub granted: &'a [PathBuf],
     pub saved_rules: &'a [PathBuf],
     pub extra: &'a [String],
@@ -167,21 +240,34 @@ pub struct PauseContext<'a> {
 
 /// Evaluate a paused tool call for Bacon's HITL flow.
 ///
-/// - Private Bacon files (`bacon.db*`, `config.json*`) are always hard-denied.
+/// - Bacon's own files (`bacon.db*`, `config.json*`, and anything in its data
+///   dir that `may_read_data` does not name) are always hard-denied.
 /// - Escalated pauses (API v3) are never auto-approved and never offer
 ///   "Always allow".
-/// - Reads inside Bacon's data dir, session grants, or saved approval rules
-///   auto-allow.
+/// - Reads the chat may make in Bacon's data dir, session grants, or saved
+///   approval rules auto-allow.
 /// - Reads of valid absolute paths outside those roots ask the user with a
 ///   friendly card and expansive "Always allow" folder rule proposals.
 /// - Non-read tools, out-of-scope tools, and unverified/relative paths are
 ///   hard-denied.
 pub fn evaluate_pause(ctx: &PauseContext<'_>) -> PauseOutcome {
     let paths = path_args(ctx.tool_args);
-    if READ_TOOLS.contains(&ctx.tool_name) && paths.iter().any(|p| is_private_file(p)) {
-        return PauseOutcome::AutoDeny(
-            "Bacon keeps its own database and settings off limits to AI tools.".to_string(),
-        );
+    let reach = Reach {
+        data_dir: ctx.data_dir,
+        session_id: ctx.session_id,
+        folder: ctx.folder,
+    };
+    let mut all_grants: Vec<PathBuf> =
+        Vec::with_capacity(ctx.granted.len() + ctx.saved_rules.len());
+    all_grants.extend_from_slice(ctx.granted);
+    all_grants.extend_from_slice(ctx.saved_rules);
+    if READ_TOOLS.contains(&ctx.tool_name) {
+        let private = paths
+            .iter()
+            .find_map(|p| off_limits(ctx.scope, ctx.tool_name, p, &reach, &all_grants));
+        if let Some(reason) = private {
+            return PauseOutcome::AutoDeny(reason.to_string());
+        }
     }
 
     if ctx.escalated {
@@ -194,16 +280,11 @@ pub fn evaluate_pause(ctx: &PauseContext<'_>) -> PauseOutcome {
         return PauseOutcome::AskUser(Box::new(prompt));
     }
 
-    let mut all_grants: Vec<PathBuf> =
-        Vec::with_capacity(ctx.granted.len() + ctx.saved_rules.len());
-    all_grants.extend_from_slice(ctx.granted);
-    all_grants.extend_from_slice(ctx.saved_rules);
-
     match decide_in(
         ctx.scope,
         ctx.tool_name,
         ctx.tool_args,
-        ctx.data_dir,
+        &reach,
         &all_grants,
         ctx.extra,
     ) {
@@ -211,9 +292,7 @@ pub fn evaluate_pause(ctx: &PauseContext<'_>) -> PauseOutcome {
         Decision::Deny(reason) => {
             let can_ask_read = READ_TOOLS.contains(&ctx.tool_name)
                 && !paths.is_empty()
-                && paths
-                    .iter()
-                    .all(|p| is_absolute_no_escape(p) && !is_private_file(p));
+                && paths.iter().all(|p| is_absolute_no_escape(p));
             if !can_ask_read {
                 return PauseOutcome::AutoDeny(reason);
             }
@@ -322,6 +401,17 @@ fn describe_tool_request(
             format!("The assistant wants to browse the files in {subject}."),
             ro.to_string(),
         ),
+        FOLDER_SEARCH => (
+            "Search inside a folder".to_string(),
+            match tool_args.get("pattern").and_then(Value::as_str) {
+                Some(p) if !p.trim().is_empty() => format!(
+                    "The assistant wants to look for “{}” in the files in {subject}.",
+                    p.trim()
+                ),
+                _ => format!("The assistant wants to search the files in {subject}."),
+            },
+            ro.to_string(),
+        ),
         "lean_file_read" => (
             "Read a file".to_string(),
             format!("The assistant wants to read {subject}."),
@@ -361,7 +451,9 @@ fn proposals_for_call(tool_name: &str, paths: &[String]) -> Vec<ApprovalRuleProp
     let mut out: Vec<ApprovalRuleProposal> = Vec::new();
     let mut seen_keys: Vec<String> = Vec::new();
     for raw in paths {
-        let is_dir = tool_name == "lean_analyze_workspace" || Path::new(raw).is_dir();
+        let is_dir = tool_name == "lean_analyze_workspace"
+            || (tool_name == FOLDER_SEARCH && Path::new(raw).extension().is_none())
+            || Path::new(raw).is_dir();
         let Some(proposal) = generalize_read_path(raw, is_dir) else {
             continue;
         };
@@ -631,14 +723,26 @@ pub fn generalize_read_path(raw: &str, is_dir: bool) -> Option<ApprovalRulePropo
 
 #[cfg(test)]
 pub fn decide(tool_name: &str, tool_args: &Value, data_dir: &Path) -> Decision {
-    decide_in(ToolScope::Library, tool_name, tool_args, data_dir, &[], &[])
+    decide_in(
+        ToolScope::Library,
+        tool_name,
+        tool_args,
+        &Reach {
+            data_dir,
+            session_id: "s1",
+            folder: None,
+        },
+        &[],
+        &[],
+    )
 }
 
 /// `decide` for a session of the given scope: web tools pass only in
 /// `LibraryAndWeb` (they take URLs, not paths, so there is nothing to
-/// contain); every other tool follows the read-only rules.
+/// contain), the library tools in a folder chat only for its own folder, and
+/// every other tool follows the read-only rules.
 /// `granted` are the files and folders the user named in this conversation
-/// (`crate::grants`): reads inside them pass like reads inside the data dir.
+/// (`crate::grants`): reads inside them pass too.
 /// `extra` are the tools of the user's servers switched on for comments and
 /// the partner: allowed in `LibraryAndWeb` only, whatever their arguments —
 /// the user chose to let those servers act.
@@ -646,7 +750,7 @@ pub fn decide_in(
     scope: ToolScope,
     tool_name: &str,
     tool_args: &Value,
-    data_dir: &Path,
+    reach: &Reach<'_>,
     granted: &[PathBuf],
     extra: &[String],
 ) -> Decision {
@@ -660,11 +764,38 @@ pub fn decide_in(
         };
     }
     if WEB_TOOLS.contains(&tool_name) {
+        if scope != ToolScope::LibraryAndWeb {
+            return Decision::Deny(format!(
+                "{tool_name} is a web tool; Bacon allows the web only in comments and the writing partner"
+            ));
+        }
+        // A scrape saves to disk when it is given a path. Leaving it out loses
+        // nothing: a document is kept in the cache and its reply says where.
+        return if path_args(tool_args).is_empty() {
+            Decision::Allow
+        } else {
+            Decision::Deny(format!(
+                "{tool_name} may read the web but not save files here; call it again without path"
+            ))
+        };
+    }
+    if LIBRARY_TOOLS.contains(&tool_name) {
+        return if !scope.library_tools().contains(&tool_name) {
+            Decision::Deny(format!(
+                "{tool_name} covers the whole library, which this chat may not search"
+            ))
+        } else if scope == ToolScope::Folder {
+            decide_in_folder(tool_name, tool_args, reach.folder)
+        } else {
+            Decision::Allow
+        };
+    }
+    if tool_name == PLAN_TOOL {
         return if scope == ToolScope::LibraryAndWeb {
             Decision::Allow
         } else {
             Decision::Deny(format!(
-                "{tool_name} is a web tool; Bacon allows the web only in comments and the writing partner"
+                "{tool_name} is only available in comments and the writing partner"
             ))
         };
     }
@@ -693,30 +824,168 @@ pub fn decide_in(
         };
     }
     for path in paths {
-        let in_grant = granted.iter().any(|g| within(&path, g));
-        if !within(&path, data_dir) && !in_grant {
+        if let Some(reason) = off_limits(scope, tool_name, &path, reach, granted) {
+            return Decision::Deny(format!("{tool_name} wants {path}. {reason}"));
+        }
+        if !within(&path, reach.data_dir) && !granted.iter().any(|g| within(&path, g)) {
             return Decision::Deny(format!(
                 "{tool_name} wants {path}, which is outside Bacon's data directory and every path named in this chat"
-            ));
-        }
-        if is_private_file(&path) {
-            return Decision::Deny(format!(
-                "{tool_name} wants {path}, which is Bacon's own database or settings"
             ));
         }
     }
     Decision::Allow
 }
 
+/// A library tool in a folder chat: only what is in the folder or below it.
+/// The refusals are for the model, so they say what to do instead.
+fn decide_in_folder(tool_name: &str, args: &Value, folder: Option<&FolderReach>) -> Decision {
+    let Some(folder) = folder else {
+        return Decision::Deny("Bacon could not tell which folder this chat covers".to_string());
+    };
+    let arg = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
+    let inside = match tool_name {
+        "bacon_search" => {
+            return if folder.folders.contains(arg("folder_id")) {
+                Decision::Allow
+            } else {
+                Decision::Deny(format!(
+                    "This chat covers one folder. Call bacon_search again with folder_id \"{}\".",
+                    folder.id
+                ))
+            };
+        }
+        "bacon_read_note" => folder.items.contains(arg("note_id")),
+        "bacon_read_passage" => {
+            passage_item(arg("chunk_id")).is_some_and(|id| folder.items.contains(id))
+        }
+        _ => false,
+    };
+    if inside {
+        Decision::Allow
+    } else {
+        Decision::Deny(
+            "That is not in the folder this chat covers. Use the ids in the library map."
+                .to_string(),
+        )
+    }
+}
+
+/// The note or source a passage id (`note:{id}:{n}`, `source:{id}:{n}`)
+/// belongs to.
+fn passage_item(chunk_id: &str) -> Option<&str> {
+    let rest = chunk_id
+        .strip_prefix("note:")
+        .or_else(|| chunk_id.strip_prefix("source:"))?;
+    let (id, n) = rest.rsplit_once(':')?;
+    n.bytes().all(|b| b.is_ascii_digit()).then_some(id)
+}
+
 /// The database (which holds the vault in clear text when it is not
-/// encrypted) and the settings file sit inside the data directory, but no
-/// model may read them.
+/// encrypted) and the settings file, wherever they are: no model may read
+/// them.
 fn is_private_file(path: &str) -> bool {
     let name = Path::new(path)
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     name.starts_with("bacon.db") || name.starts_with("config.json")
+}
+
+/// Why a read of `path` is refused whatever the user allowed elsewhere, or
+/// `None` when it is not one of Bacon's own files this chat has no business in.
+fn off_limits(
+    scope: ToolScope,
+    tool_name: &str,
+    path: &str,
+    reach: &Reach<'_>,
+    granted: &[PathBuf],
+) -> Option<&'static str> {
+    if is_private_file(path) {
+        return Some("Bacon keeps its own database and settings off limits to AI tools.");
+    }
+    if within(path, reach.data_dir) {
+        if may_read_data(scope, path, reach, granted) {
+            return None;
+        }
+        return Some(if scope == ToolScope::Folder {
+            "This chat reads only the documents in its own folder."
+        } else {
+            "Bacon keeps its own files, and those of other chats, off limits to AI tools."
+        });
+    }
+    // A search reads every file below its folder, and one around the data dir
+    // (a named `AppData`, a drive) reaches all of it.
+    (tool_name == FOLDER_SEARCH && within(&reach.data_dir.to_string_lossy(), Path::new(path)))
+        .then_some("Bacon keeps its own files off limits to AI tools; search a narrower folder.")
+}
+
+/// The folders of Bacon's data a user may open to a chat by naming them.
+/// Never the database's backups or what other chats downloaded.
+const NAMEABLE: &[&str] = &["sources", "images", "logs"];
+
+/// Whether a chat may read `path`, which is inside Bacon's data dir. A list of
+/// what is open, not of what is closed, so a folder Bacon adds later starts
+/// closed:
+/// - the kept originals of imported documents, in a folder chat only those of
+///   its own folder;
+/// - what this chat itself downloaded (`{plugin home}/.cache/kitty-chats/{chat}`,
+///   where the engine has kitty-web save it);
+/// - `NAMEABLE` folders and files the user named here.
+fn may_read_data(scope: ToolScope, path: &str, reach: &Reach<'_>, granted: &[PathBuf]) -> bool {
+    let sources = reach.data_dir.join("sources");
+    if within(path, &sources) {
+        let open = match (scope, reach.folder) {
+            (ToolScope::Folder, None) => false,
+            (ToolScope::Folder, Some(folder)) => kept_for(path, &sources)
+                .is_some_and(|name| folder.items.iter().any(|id| is_original_of(&name, id))),
+            _ => true,
+        };
+        if open {
+            return true;
+        }
+    }
+    let plain = !reach.session_id.is_empty()
+        && reach
+            .session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if plain {
+        let own = reach
+            .data_dir
+            .join(".cache")
+            .join("kitty-chats")
+            .join(reach.session_id);
+        if within(path, &own) {
+            return true;
+        }
+    }
+    NAMEABLE
+        .iter()
+        .any(|d| within(path, &reach.data_dir.join(d)))
+        && granted
+            .iter()
+            .any(|g| within(&g.to_string_lossy(), reach.data_dir) && within(path, g))
+}
+
+/// The name directly under `sources` that `path` is or is inside of; `None`
+/// for the folder itself.
+fn kept_for(path: &str, sources: &Path) -> Option<String> {
+    let path = normalize(Path::new(path))?;
+    let rest = path.strip_prefix(normalize(sources)?).ok()?;
+    let name = rest.components().next()?;
+    Some(name.as_os_str().to_string_lossy().into_owned())
+}
+
+/// Originals are kept as `{source id}_{file name}`
+/// (`commands::sources::kept_original`). `name` comes from `normalize`, which
+/// lowercases on Windows.
+fn is_original_of(name: &str, id: &str) -> bool {
+    let prefix = format!("{id}_");
+    if cfg!(windows) {
+        name.starts_with(&prefix.to_lowercase())
+    } else {
+        name.starts_with(&prefix)
+    }
 }
 
 /// Every path-like argument, including arrays of paths.
@@ -797,8 +1066,17 @@ mod tests {
         }
     }
 
+    /// A chat that is not a folder chat, on `data_dir`.
+    fn at(data_dir: &Path) -> Reach<'_> {
+        Reach {
+            data_dir,
+            session_id: "s1",
+            folder: None,
+        }
+    }
+
     #[test]
-    fn a_read_inside_the_data_dir_is_allowed() {
+    fn a_kept_original_can_be_read() {
         let dir = root();
         let path = dir.join("sources").join("paper.pdf");
         let args = json!({ "path": path.to_string_lossy() });
@@ -853,6 +1131,216 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_search_never_reaches_the_database_or_settings() {
+        let dir = root();
+        let search = |path: &Path, grants: &[PathBuf]| {
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_file_search",
+                &json!({ "pattern": "password", "path": path.to_string_lossy() }),
+                &at(&dir),
+                grants,
+                &[],
+            )
+        };
+        assert_eq!(search(&dir.join("sources"), &[]), Decision::Allow);
+        for private in ["", "backups", "logs", "bacon.db"] {
+            assert!(
+                matches!(search(&dir.join(private), &[]), Decision::Deny(_)),
+                "{private:?} must be denied"
+            );
+        }
+        // Naming a folder around Bacon's data does not open it either.
+        let around = dir.parent().unwrap().to_path_buf();
+        assert!(matches!(
+            search(&around, std::slice::from_ref(&around)),
+            Decision::Deny(_)
+        ));
+        let elsewhere = if cfg!(windows) {
+            PathBuf::from("D:\\Thesis")
+        } else {
+            PathBuf::from("/home/me/thesis")
+        };
+        assert_eq!(
+            search(&elsewhere, std::slice::from_ref(&elsewhere)),
+            Decision::Allow
+        );
+        // No folder means the session's own, which is Bacon's data.
+        assert!(matches!(
+            decide("lean_file_search", &json!({ "pattern": "x" }), &dir),
+            Decision::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn a_scrape_may_not_save_a_file() {
+        let inside = root().join("config.json");
+        for args in [
+            json!({ "url": "https://example.org", "path": inside.to_string_lossy() }),
+            json!({ "urls": ["https://example.org"], "path": "work/sources" }),
+        ] {
+            assert!(matches!(
+                decide_in(
+                    ToolScope::LibraryAndWeb,
+                    "lean_web_scrape",
+                    &args,
+                    &at(&root()),
+                    &[],
+                    &[]
+                ),
+                Decision::Deny(_)
+            ));
+        }
+        // An empty path is no path.
+        assert_eq!(
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_web_scrape",
+                &json!({ "url": "https://example.org", "path": "" }),
+                &at(&root()),
+                &[],
+                &[]
+            ),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn library_search_is_for_ask_comments_and_the_partner() {
+        let args = json!({ "query": "tides" });
+        for tool in LIBRARY_TOOLS {
+            for (scope, ok) in [
+                (ToolScope::Library, false),
+                (ToolScope::Folder, false),
+                (ToolScope::LibrarySearch, true),
+                (ToolScope::LibraryAndWeb, true),
+            ] {
+                // A folder chat has some, held to its folder (below).
+                if scope == ToolScope::Folder && FOLDER_TOOLS.contains(tool) {
+                    continue;
+                }
+                assert_eq!(tool_allow(scope, &[]).iter().any(|t| t == tool), ok);
+                let decision = decide_in(scope, tool, &args, &at(&root()), &[], &[]);
+                assert_eq!(decision == Decision::Allow, ok, "{tool} in {scope:?}");
+            }
+        }
+        // Ask everything searches the library and still never the web.
+        let ask = tool_allow(ToolScope::LibrarySearch, &["jira_search".to_string()]);
+        assert!(!ask
+            .iter()
+            .any(|t| WEB_TOOLS.contains(&t.as_str()) || t == PLAN_TOOL || t == "jira_search"));
+    }
+
+    #[test]
+    fn no_chat_may_write_notes_through_the_library_server() {
+        // Not even when one of the user's servers offers the same names.
+        let extra = [
+            "bacon_create_note".to_string(),
+            "bacon_append_note".to_string(),
+            "plan".to_string(),
+        ];
+        for scope in [
+            ToolScope::Library,
+            ToolScope::LibrarySearch,
+            ToolScope::LibraryAndWeb,
+        ] {
+            let allowed = tool_allow(scope, &extra);
+            for tool in &extra[..2] {
+                assert!(!allowed.contains(tool), "{tool} in {scope:?}");
+                assert!(matches!(
+                    decide_in(scope, tool, &json!({}), &at(&root()), &[], &extra),
+                    Decision::Deny(_)
+                ));
+            }
+        }
+        let web = tool_allow(ToolScope::LibraryAndWeb, &extra);
+        assert_eq!(web.iter().filter(|t| *t == "plan").count(), 1);
+    }
+
+    /// The tools a bundled MCP server answers `tools/list` with, by name.
+    #[cfg(windows)]
+    fn offered(server: &str) -> Option<HashMap<String, Value>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!("{server}-x86_64-pc-windows-msvc.exe"));
+        if !exe.exists() {
+            eprintln!("skipped: {} is not fetched", exe.display());
+            return None;
+        }
+        let home = std::env::temp_dir().join(format!("bacon-tools-{server}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut child = Command::new(&exe)
+            .env("KITTY_PLUGIN_HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2024-11-05", "capabilities": {},
+                "clientInfo": {"name": "bacon-test", "version": "0"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        ] {
+            writeln!(input, "{message}").unwrap();
+        }
+        let answer = lines.by_ref().map_while(Result::ok).find_map(|line| {
+            let v: Value = serde_json::from_str(&line).ok()?;
+            (v["id"] == 2).then_some(v)
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        let answer = answer.expect("the server answers tools/list");
+        Some(
+            answer["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| (t["name"].as_str().unwrap().to_string(), t.clone()))
+                .collect(),
+        )
+    }
+
+    /// The lists are promises to the model, so they are checked against the
+    /// servers Bacon ships, not against a copy of their names. Skipped when the
+    /// binaries have not been fetched (`scripts/fetch-binaries.ps1`).
+    #[test]
+    #[cfg(windows)]
+    fn the_lists_name_only_tools_the_bundled_servers_offer() {
+        for (server, listed) in [
+            ("kitty-tools", READ_TOOLS),
+            ("kitty-web", WEB_TOOLS),
+            ("bacon-mcp", LIBRARY_TOOLS),
+            ("bacon-mcp", FOLDER_TOOLS),
+        ] {
+            let Some(offered) = offered(server) else {
+                continue;
+            };
+            for tool in listed {
+                assert!(
+                    offered.contains_key(*tool),
+                    "{tool} is allowed but {server} does not offer it: {:?}",
+                    offered.keys()
+                );
+            }
+        }
+        // Every web tool there is, is one Bacon has judged.
+        if let Some(offered) = offered("kitty-web") {
+            assert_eq!(offered.len(), WEB_TOOLS.len(), "{:?}", offered.keys());
+        }
+        // A folder chat's searches are held to its folder by this argument.
+        if let Some(offered) = offered("bacon-mcp") {
+            let search = &offered["bacon_search"]["inputSchema"]["properties"];
+            assert!(search["folder_id"].is_object(), "{search}");
+        }
+    }
+
+    #[test]
     fn write_tools_are_denied_even_inside_the_data_dir() {
         let dir = root();
         let path = dir.join("note.md");
@@ -897,16 +1385,244 @@ mod tests {
     /// allowed to open that `cached_path`.
     #[test]
     fn a_document_downloaded_by_a_scrape_can_be_read() {
-        let cached = root()
-            .join(".cache")
-            .join("lean-goose-mcp")
-            .join("1a2b3c-report.pdf");
-        let args = json!({ "path": cached.to_string_lossy() });
-        for tool in ["lean_pdf_read_text", "lean_pdf_read_outline"] {
-            assert_eq!(
-                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[], &[]),
-                Decision::Allow
+        let cache = root().join(".cache");
+        let read = |path: PathBuf| {
+            decide_in(
+                ToolScope::LibraryAndWeb,
+                "lean_pdf_read_text",
+                &json!({ "path": path.to_string_lossy() }),
+                &at(&root()),
+                &[],
+                &[],
+            )
+        };
+        let of = |chat: &str| {
+            cache
+                .join("kitty-chats")
+                .join(chat)
+                .join("downloads")
+                .join("1a2b3c-report.pdf")
+        };
+        assert_eq!(read(of("s1")), Decision::Allow);
+        // Not one another chat downloaded or read, however it learned of it.
+        for path in [
+            of("s2"),
+            of("s12"),
+            of("s1")
+                .join("..")
+                .join("..")
+                .join("..")
+                .join("s2")
+                .join("x.pdf"),
+            cache.join("lean-goose-mcp").join("old.pdf"),
+            cache
+                .join("lean-goose-mcp")
+                .join("documents")
+                .join("doc-0123456789abcdef.json"),
+        ] {
+            assert!(
+                matches!(read(path.clone()), Decision::Deny(_)),
+                "{path:?} must be denied"
             );
+        }
+    }
+
+    #[test]
+    fn only_named_places_in_the_data_dir_are_open() {
+        let dir = root();
+        let everywhere = [dir.clone(), dir.parent().unwrap().to_path_buf()];
+        for scope in [
+            ToolScope::Library,
+            ToolScope::Folder,
+            ToolScope::LibrarySearch,
+            ToolScope::LibraryAndWeb,
+        ] {
+            for closed in [
+                "backups/bacon-20261225-101500-schema23.db",
+                ".cache/lean-goose-mcp/documents/doc-0123456789abcdef.json",
+                "personal-dictionary.txt",
+                "something-new/file.txt",
+            ] {
+                let args = json!({ "path": dir.join(closed).to_string_lossy() });
+                // Naming Bacon's folder, or one around it, does not open them.
+                for grants in [&[][..], &everywhere[..]] {
+                    assert!(
+                        matches!(
+                            decide_in(scope, "lean_file_read", &args, &at(&dir), grants, &[]),
+                            Decision::Deny(_)
+                        ),
+                        "{closed} in {scope:?}"
+                    );
+                }
+            }
+            // A log the user points at can be read; unnamed, it cannot.
+            let log = dir.join("logs").join("bacon.log");
+            let args = json!({ "path": log.to_string_lossy() });
+            let read = |grants: &[PathBuf]| {
+                decide_in(scope, "lean_file_read", &args, &at(&dir), grants, &[])
+            };
+            assert!(matches!(read(&[]), Decision::Deny(_)));
+            assert_eq!(read(std::slice::from_ref(&log)), Decision::Allow);
+        }
+    }
+
+    fn a_folder() -> FolderReach {
+        FolderReach {
+            id: "folder_a".into(),
+            folders: ["folder_a", "folder_b"].map(String::from).into(),
+            items: ["note_1", "source_1"].map(String::from).into(),
+        }
+    }
+
+    #[test]
+    fn a_folder_chat_reads_only_its_own_folders_originals() {
+        let dir = root();
+        let folder = a_folder();
+        let read = |tool: &str, name: &str, folder: Option<&FolderReach>, grants: &[PathBuf]| {
+            decide_in(
+                ToolScope::Folder,
+                tool,
+                &json!({ "pattern": "x", "path": dir.join("sources").join(name).to_string_lossy() }),
+                &Reach {
+                    data_dir: &dir,
+                    session_id: "s1",
+                    folder,
+                },
+                grants,
+                &[],
+            )
+        };
+        let own = Some(&folder);
+        assert_eq!(
+            read("lean_pdf_read_text", "source_1_Paper.pdf", own, &[]),
+            Decision::Allow
+        );
+        for elsewhere in ["source_2_Other.pdf", "source_11_Other.pdf", "Paper.pdf", ""] {
+            for tool in [
+                "lean_pdf_read_text",
+                "lean_file_search",
+                "lean_analyze_workspace",
+            ] {
+                assert!(
+                    matches!(read(tool, elsewhere, own, &[]), Decision::Deny(_)),
+                    "{tool} on {elsewhere:?}"
+                );
+            }
+        }
+        // A folder that could not be read opens nothing.
+        assert!(matches!(
+            read("lean_pdf_read_text", "source_1_Paper.pdf", None, &[]),
+            Decision::Deny(_)
+        ));
+        // The user may still name one.
+        let named = dir.join("sources").join("source_2_Other.pdf");
+        assert_eq!(
+            read("lean_pdf_read_text", "source_2_Other.pdf", own, &[named]),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn a_folder_chat_searches_only_its_own_folder() {
+        let folder = a_folder();
+        let dir = root();
+        let call = |tool: &str, args: Value, folder: Option<&FolderReach>| {
+            decide_in(
+                ToolScope::Folder,
+                tool,
+                &args,
+                &Reach {
+                    data_dir: &dir,
+                    session_id: "s1",
+                    folder,
+                },
+                &[],
+                &[],
+            )
+        };
+        for (tool, args) in [
+            (
+                "bacon_search",
+                json!({ "query": "x", "folder_id": "folder_a" }),
+            ),
+            (
+                "bacon_search",
+                json!({ "query": "x", "folder_id": "folder_b" }),
+            ),
+            ("bacon_read_note", json!({ "note_id": "note_1" })),
+            ("bacon_read_passage", json!({ "chunk_id": "note:note_1:0" })),
+            (
+                "bacon_read_passage",
+                json!({ "chunk_id": "source:source_1:12" }),
+            ),
+        ] {
+            assert_eq!(
+                call(tool, args.clone(), Some(&folder)),
+                Decision::Allow,
+                "{tool} {args}"
+            );
+            assert!(matches!(call(tool, args, None), Decision::Deny(_)));
+        }
+        for (tool, args) in [
+            ("bacon_search", json!({ "query": "x" })),
+            (
+                "bacon_search",
+                json!({ "query": "x", "folder_id": "folder_c" }),
+            ),
+            (
+                "bacon_search",
+                json!({ "query": "x", "folder_id": ["folder_a"] }),
+            ),
+            ("bacon_read_note", json!({ "note_id": "note_2" })),
+            ("bacon_read_passage", json!({ "chunk_id": "note:note_2:0" })),
+            ("bacon_read_passage", json!({ "chunk_id": "note_1" })),
+            ("bacon_list_folders", json!({})),
+            ("bacon_list_tags", json!({})),
+        ] {
+            assert!(
+                matches!(call(tool, args.clone(), Some(&folder)), Decision::Deny(_)),
+                "{tool} {args}"
+            );
+        }
+        // A search that left the folder out is told which one to give.
+        let Decision::Deny(why) = call("bacon_search", json!({ "query": "x" }), Some(&folder))
+        else {
+            panic!("refused");
+        };
+        assert!(why.contains("folder_a"));
+        // It is offered what it can use, and nothing of the web.
+        let offered = tool_allow(ToolScope::Folder, &["jira_search".to_string()]);
+        assert!(FOLDER_TOOLS.iter().all(|t| offered.iter().any(|o| o == t)));
+        assert_eq!(offered.len(), READ_TOOLS.len() + FOLDER_TOOLS.len());
+    }
+
+    /// Bacon's own files are refused outright: no card offers to open them.
+    #[test]
+    fn a_closed_place_in_the_data_dir_is_never_put_to_the_user() {
+        let dir = root();
+        let folder = a_folder();
+        let servers = HashMap::new();
+        for closed in ["backups/bacon-1-schema2.db", "sources/source_2_Other.pdf"] {
+            let args = json!({ "path": dir.join(closed).to_string_lossy() });
+            for escalated in [false, true] {
+                let outcome = evaluate_pause(&PauseContext {
+                    action_id: "a",
+                    session_id: "s1",
+                    scope: ToolScope::Folder,
+                    tool_name: "lean_pdf_read_text",
+                    tool_args: &args,
+                    data_dir: &dir,
+                    folder: Some(&folder),
+                    granted: &[],
+                    saved_rules: &[],
+                    extra: &[],
+                    server_by_tool: &servers,
+                    origin: "From folder chat in “A”",
+                    escalated,
+                    engine_reason: None,
+                });
+                assert!(matches!(outcome, PauseOutcome::AutoDeny(_)), "{closed}");
+            }
         }
     }
 
@@ -916,7 +1632,14 @@ mod tests {
         for tool in WEB_TOOLS {
             assert!(matches!(decide(tool, &args, &root()), Decision::Deny(_)));
             assert_eq!(
-                decide_in(ToolScope::LibraryAndWeb, tool, &args, &root(), &[], &[]),
+                decide_in(
+                    ToolScope::LibraryAndWeb,
+                    tool,
+                    &args,
+                    &at(&root()),
+                    &[],
+                    &[]
+                ),
                 Decision::Allow
             );
         }
@@ -926,7 +1649,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "lean_file_write",
                 &json!({}),
-                &root(),
+                &at(&root()),
                 &[],
                 &[]
             ),
@@ -960,7 +1683,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "jira_create_issue",
                 &args,
-                &root(),
+                &at(&root()),
                 &[],
                 &extra
             ),
@@ -971,7 +1694,7 @@ mod tests {
                 ToolScope::Library,
                 "jira_create_issue",
                 &args,
-                &root(),
+                &at(&root()),
                 &[],
                 &extra
             ),
@@ -983,7 +1706,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "jira_create_issue",
                 &args,
-                &root(),
+                &at(&root()),
                 &[],
                 &[]
             ),
@@ -1014,7 +1737,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "lean_file_read",
                 &json!({ "path": outside }),
-                &root(),
+                &at(&root()),
                 &[],
                 &extra
             ),
@@ -1025,7 +1748,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 "lean_file_write",
                 &json!({}),
-                &root(),
+                &at(&root()),
                 &[],
                 &extra
             ),
@@ -1048,7 +1771,7 @@ mod tests {
                 ToolScope::Library,
                 "lean_file_read",
                 &args,
-                &dir,
+                &at(&dir),
                 &grants,
                 &[]
             ),
@@ -1064,7 +1787,7 @@ mod tests {
                 ToolScope::Library,
                 "lean_file_read",
                 &beside,
-                &dir,
+                &at(&dir),
                 &grants,
                 &[]
             ),
@@ -1075,7 +1798,7 @@ mod tests {
                 ToolScope::Library,
                 "lean_file_write",
                 &args,
-                &dir,
+                &at(&dir),
                 &grants,
                 &[]
             ),
@@ -1111,7 +1834,7 @@ mod tests {
                 ToolScope::LibraryAndWeb,
                 BUDGET_TOOL,
                 &json!({}),
-                &root(),
+                &at(&root()),
                 &[],
                 &[]
             ),
@@ -1199,6 +1922,7 @@ mod tests {
             tool_name: "lean_pdf_read_text",
             tool_args: &args,
             data_dir: &dir,
+            folder: None,
             granted: &[],
             saved_rules: &[],
             extra: &[],
@@ -1234,6 +1958,7 @@ mod tests {
             tool_name: "lean_pdf_read_text",
             tool_args: &another_pdf,
             data_dir: &dir,
+            folder: None,
             granted: &[],
             saved_rules: std::slice::from_ref(&zotero_root),
             extra: &[],
@@ -1252,6 +1977,7 @@ mod tests {
             tool_name: "lean_pdf_read_text",
             tool_args: &another_pdf,
             data_dir: &dir,
+            folder: None,
             granted: &[],
             saved_rules: &[zotero_root],
             extra: &[],
@@ -1283,6 +2009,7 @@ mod tests {
                 tool_name: "lean_file_read",
                 tool_args: &private,
                 data_dir: &dir,
+                folder: None,
                 granted: &[],
                 saved_rules: std::slice::from_ref(&dir),
                 extra: &[],
@@ -1302,6 +2029,7 @@ mod tests {
                 tool_name: "lean_file_write",
                 tool_args: &write_args,
                 data_dir: &dir,
+                folder: None,
                 granted: &[],
                 saved_rules: &[],
                 extra: &[],

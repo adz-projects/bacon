@@ -1,9 +1,12 @@
-//! MCP server registration in the engine. Bacon registers two builtin rows:
+//! MCP server registration in the engine. Bacon registers four builtin rows:
 //! `kitty-tools`, offered read-only (the approval gate in `crate::approvals`
-//! is what enforces read-only — the engine has no per-row tool filter), and
-//! `kitty-web` (web search and page reading), which only comment threads and
-//! partner mode may use: every turn pins the session's `tool_allow` to its
-//! `crate::approvals::ToolScope`, and the gate checks the scope again.
+//! is what enforces read-only — the engine has no per-row tool filter);
+//! `kitty-web` (web search and page reading) and `plan` (the engine's own task
+//! plan), which only comment threads and partner mode may use; and
+//! `bacon-library` (`bacon-mcp`, desktop only), whose read tools let Ask
+//! everything, comments and the partner search the library themselves. Every
+//! turn pins the session's `tool_allow` to its `crate::approvals::ToolScope`,
+//! and the gate checks the scope again.
 //! The user's own servers are offered to comment threads and partner mode
 //! only, and only those switched on there (`partner_tools`).
 //! Desktop: the bundled stdio executable. Android: `in_process`, because
@@ -23,6 +26,12 @@ use crate::state::AppState;
 
 pub const KITTY_TOOLS: &str = "kitty-tools";
 pub const KITTY_WEB: &str = "kitty-web";
+/// Bacon's own library server, as Bacon's chats use it.
+pub const BACON_LIBRARY: &str = "bacon-library";
+/// The engine's in-process task plan.
+pub const PLAN: &str = "plan";
+/// The rows Bacon owns. They are never one of the user's servers.
+const BUILTIN: [&str; 4] = [KITTY_TOOLS, KITTY_WEB, BACON_LIBRARY, PLAN];
 /// Secret-store id of the optional Brave Search API key kitty-web prefers.
 pub const BRAVE_KEY: &str = "brave-search";
 
@@ -150,9 +159,10 @@ pub async fn partner_tools(app: &AppHandle, client: &BigTinyClient) -> PartnerTo
         }
     };
     let mut out = PartnerTools::default();
-    for server in servers.iter().filter(|s| {
-        s.enabled && chosen.contains(&s.id) && s.name != KITTY_TOOLS && s.name != KITTY_WEB
-    }) {
+    for server in servers
+        .iter()
+        .filter(|s| s.enabled && chosen.contains(&s.id) && !BUILTIN.contains(&s.name.as_str()))
+    {
         match client
             .get_json(&format!("/api/mcp/servers/{}/tools", server.id))
             .await
@@ -271,13 +281,26 @@ pub async fn ensure_builtin_servers(app: &AppHandle) -> Result<(), String> {
     let client = ensure_client(app)?;
     let rows = list_servers_with_retry(&client).await?;
 
-    let (tools_enabled, web_enabled) = {
+    let (tools_enabled, web_enabled, library_enabled) = {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        (cfg.kitty_tools_enabled, cfg.web_tools_enabled)
+        (
+            cfg.kitty_tools_enabled,
+            cfg.web_tools_enabled,
+            cfg.library_tools_enabled,
+        )
     };
     let mut first_err = None;
-    let mut wanted = vec![(KITTY_TOOLS, kitty_tools_spec(), tools_enabled)];
+    let mut wanted = vec![
+        (KITTY_TOOLS, kitty_tools_spec(), tools_enabled),
+        (PLAN, plan_spec(), true),
+    ];
+    // Android has no such server, and a desktop build without one still works:
+    // the prompts name these tools only as ones the model may have.
+    match crate::bacon_mcp_install::bacon_mcp_path() {
+        Some(exe) => wanted.push((BACON_LIBRARY, bacon_library_spec(&exe), library_enabled)),
+        None => tracing::debug!("no bacon-mcp here; chats cannot search the library themselves"),
+    }
     // A secret store that cannot be read right now is not "no key": skip the
     // kitty-web row this pass rather than patch the key out of its env.
     match crate::config::providers::get_secret_checked(BRAVE_KEY).await {
@@ -374,7 +397,8 @@ fn kitty_tools_spec() -> Value {
 /// so a document it downloads (`lean_web_scrape` on a PDF) lands where the
 /// read-only gate lets kitty-tools read it, and Bacon's caches stay apart
 /// from Kitty's. With a Brave key, `lean_web_search` prefers Brave; without
-/// one it uses DuckDuckGo and Bing, key-free.
+/// one it asks Firecrawl and Wikipedia, key-free, and reads other engines'
+/// result pages only when those give nothing.
 fn kitty_web_spec(brave_key: Option<&str>) -> Value {
     let mut env = HashMap::new();
     if let Some(key) = brave_key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -407,6 +431,29 @@ fn kitty_web_spec(brave_key: Option<&str>) -> Value {
             "env": env,
         })
     }
+}
+
+/// The library server: the `bacon-mcp` executable other apps use, reading this
+/// app's database. Only its read tools are ever offered to Bacon's own chats
+/// (`crate::approvals::LIBRARY_TOOLS`).
+fn bacon_library_spec(exe: &std::path::Path) -> Value {
+    json!({
+        "name": BACON_LIBRARY,
+        "transport": "stdio",
+        "command": exe.to_string_lossy(),
+        "timeout_s": 60,
+    })
+}
+
+/// The task plan runs inside the engine and needs no approval: it writes only
+/// the chat's own plan.
+fn plan_spec() -> Value {
+    json!({
+        "name": PLAN,
+        "transport": "in_process",
+        "command": PLAN,
+        "timeout_s": 30,
+    })
 }
 
 async fn list_servers_with_retry(client: &BigTinyClient) -> Result<Vec<McpServer>, String> {

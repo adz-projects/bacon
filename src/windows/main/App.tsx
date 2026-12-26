@@ -12,6 +12,7 @@ import { matchesShortcut, parseShortcut } from '@/lib/shortcut';
 import { useAskStore } from '@/stores/askStore';
 import { useConfigStore } from '@/stores/configStore';
 import { GENERAL, useNotesStore } from '@/stores/notesStore';
+import { useChatStore } from '@/stores/chatStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useRouteStore } from '@/stores/routeStore';
 import { useStackStore } from '@/stores/stackStore';
@@ -71,6 +72,7 @@ export default function App() {
       await step('engine status', useStackStore.getState().init);
       await step('notes', () => useNotesStore.getState().init(!needsWizard));
       await step('writing partner', usePartnerStore.getState().init);
+      await step('chats', useChatStore.getState().init);
       await step('vault', useVaultStore.getState().init);
     })();
   }, []);
@@ -94,7 +96,10 @@ export default function App() {
     const unApproval = onApprovalDecided((a) => {
       // Only toast automatic denials; when the user clicks Don't allow on the
       // HITL card they already know what they declined.
-      if (a.decision === 'reject' && a.auto !== false) {
+      // A library search outside a folder chat's folder is the model's slip: it
+      // is told what to do instead, and there is nothing for the user in it.
+      const modelsOwn = /^bacon_(search|read_)/.test(a.tool_name);
+      if (a.decision === 'reject' && a.auto !== false && !modelsOwn) {
         useToastStore
           .getState()
           .show(`Denied ${a.tool_name}: ${a.reason ?? 'not a read inside Bacon’s data'}`, 'warn');

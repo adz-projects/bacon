@@ -10,7 +10,7 @@ import type { ContextUsed, CritiqueMarked } from '@/lib/types';
 import { useNotesStore } from '@/stores/notesStore';
 import { useToastStore } from '@/stores/toastStore';
 
-export type PartnerBusy = 'chat' | 'write' | 'critique';
+export type PartnerBusy = 'chat' | 'write' | 'critique' | 'research';
 
 interface PartnerState {
   streaming: Record<string, string>;
@@ -151,8 +151,12 @@ export const usePartnerStore = create<PartnerState>((set, get) => ({
       } else if (p.new_note) {
         // The new note sits beside this one; the lists show it at once.
         void useNotesStore.getState().refreshLists();
+        const { id } = p.new_note;
         const title = p.new_note.title || 'Untitled';
-        useToastStore.getState().show(`Saved as a new note: “${title}”`, 'info');
+        useToastStore.getState().show(`Saved as a new note: “${title}”`, 'info', {
+          label: 'Open',
+          run: () => void useNotesStore.getState().openNote(id),
+        });
       } else if (p.critique) {
         useToastStore.getState().show(critiqueSummary(p.critique), 'info');
       } else if (p.error && !visible) {

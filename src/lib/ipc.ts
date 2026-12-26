@@ -52,6 +52,7 @@ import type {
   PartnerStatusEvent,
   ProviderProfile,
   ProviderView,
+  Quoting,
   SearchFilters,
   SearchResponse,
   Source,
@@ -135,6 +136,9 @@ export const ipc = {
   setKittyToolsEnabled: (enabled: boolean) => invoke<void>('set_kitty_tools_enabled', { enabled }),
   getWebToolsEnabled: () => invoke<boolean>('get_web_tools_enabled'),
   setWebToolsEnabled: (enabled: boolean) => invoke<void>('set_web_tools_enabled', { enabled }),
+  getLibraryToolsEnabled: () => invoke<boolean>('get_library_tools_enabled'),
+  setLibraryToolsEnabled: (enabled: boolean) =>
+    invoke<void>('set_library_tools_enabled', { enabled }),
   getPartnerMcpServers: () => invoke<string[]>('get_partner_mcp_servers'),
   setMcpServerPartner: (id: string, on: boolean) =>
     invoke<void>('set_mcp_server_partner', { id, on }),
@@ -332,6 +336,10 @@ export const ipc = {
   /** Stop a running reply (Ask/folder chat by conversation, a comment by
       thread, the partner by note). */
   stopTurn: (kind: TurnKind, id: string) => invoke<void>('stop_turn', { kind, id }),
+  /** Whether an answer is on its way in this Ask or folder conversation. */
+  askRunning: (conversationId: string) => invoke<boolean>('ask_running', { conversationId }),
+  /** The chats, other than these notes' own, that were sent their text. */
+  chatsQuotingNotes: (noteIds: string[]) => invoke<Quoting>('chats_quoting_notes', { noteIds }),
   /** Take back a thread's comments waiting for a model; returns their text. */
   cancelWaitingComments: (threadId: string) =>
     invoke<string>('cancel_waiting_comments', { threadId }),
@@ -353,6 +361,10 @@ export const ipc = {
       with the findings marked in the note as comment threads). */
   critiqueWithPartner: (noteId: string, message: string | null, run: boolean) =>
     invoke<void>('critique_with_partner', { noteId, message, run }),
+  /** Deep research on the web (minutes long): the report lands in the chat and
+      as a note beside this one. Only the question is sent, never the note. */
+  researchWithPartner: (noteId: string, question: string, thorough: boolean) =>
+    invoke<void>('research_with_partner', { noteId, question, thorough }),
   cancelCritiqueBrief: (noteId: string) => invoke<void>('cancel_critique_brief', { noteId }),
   /** A critique's memo as a note of its own beside this one. */
   saveCritiqueMemo: (noteId: string, text: string) =>
@@ -381,8 +393,9 @@ export const ipc = {
     invoke<void>('delete_conversation', { conversationId }),
   /** Add an answer to the end of an existing note. */
   appendAnswer: (noteId: string, body: string) => invoke<Note>('append_answer', { noteId, body }),
+  /** Returns the request as the transcript shows it, with what did not fit. */
   compileSend: (conversationId: string, itemIds: string[]) =>
-    invoke<void>('compile_send', { conversationId, itemIds }),
+    invoke<string>('compile_send', { conversationId, itemIds }),
   saveAnswer: (title: string, body: string, folderId: string | null) =>
     invoke<Note>('save_answer', { title, body, folderId }),
   chunkText: (chunkId: string) => invoke<string>('chunk_text', { chunkId }),

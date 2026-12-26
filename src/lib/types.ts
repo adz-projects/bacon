@@ -34,11 +34,15 @@ export interface Config {
   citation_style: string;
   /** The model, effort and optional fallback of each AI use. */
   ai_defaults: AiDefaults;
+  /** Summarizes the older part of a long chat; null = the engine's own order. */
+  summary_model: ModelRef | null;
   bigtiny_command: string | null;
   bigtiny_args: string[] | null;
   setup_completed: boolean;
   kitty_tools_enabled: boolean;
   web_tools_enabled: boolean;
+  /** Ask everything, comments and the partner may search the library themselves. */
+  library_tools_enabled: boolean;
   partner_mcp_servers: string[];
   /** A file or folder path the user names in a chat turn becomes readable
       (read-only) for that conversation (Advanced settings toggle). */
@@ -497,6 +501,22 @@ export interface AppliedChanges {
   /** For Undo; null when nothing was changed. */
   batch_id: string | null;
   lines: { text: string; applied: boolean }[];
+}
+
+/** A chat that was sent text from a note (`commands/quoting.rs`). */
+export interface QuotingChat {
+  kind: 'ask' | 'folder' | 'comment' | 'partner';
+  /** The conversation, the thread, or the note whose partner chat it is. */
+  id: string;
+  title: string;
+  /** The folder, or the note, it belongs to. */
+  place: string | null;
+}
+
+export interface Quoting {
+  chats: QuotingChat[];
+  /** Chats whose messages could not be read. */
+  unchecked: number;
 }
 
 export interface AskDone {

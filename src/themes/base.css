@@ -1635,6 +1635,11 @@ button.tree-toggle:hover {
   white-space: nowrap;
 }
 
+/* A description, not an address or a path: all of it has to be readable. */
+.card-sub.wrap {
+  white-space: normal;
+}
+
 .badge {
   font-size: 0.7rem;
   border: 1px solid var(--border);
@@ -2212,6 +2217,7 @@ button.tree-toggle:hover {
 }
 
 .ask-title {
+  flex: 1 1 0;
   font-family: var(--font-serif);
   font-size: 1.15rem;
   white-space: nowrap;
@@ -2229,8 +2235,22 @@ button.tree-toggle:hover {
   flex: none;
 }
 
+/* The buttons are small enough to fit the panel at its narrowest; should they
+   ever not, they wrap and stay inside. The panel is 30% of the window, so the
+   window's width says when the whole title no longer fits beside them. */
+@media (max-width: 1420px) {
+  .ask-title-rest {
+    display: none;
+  }
+}
+
 .ask-header > button {
   flex: none;
+}
+
+.ask-header > .ghost-btn {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.8rem;
 }
 
 .ask-history {
@@ -2336,8 +2356,9 @@ button.tree-toggle:hover {
 
 .ask-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.3rem;
   margin-bottom: 0.6rem;
 }
 
@@ -2516,6 +2537,63 @@ button.tree-toggle:hover {
   max-width: 860px;
   width: 100%;
   margin: 0 auto;
+}
+
+/* Folder chat: what the chat covers, or why it cannot answer now. */
+.chat-notice,
+.chat-history {
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0.75rem 1rem 0;
+  flex: none;
+}
+
+.chat-notice {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.chat-history .ask-history {
+  max-height: 14rem;
+}
+
+/* The vault's move dialog: other chats that have the note's text. */
+.vault-chats {
+  font-size: 0.85rem;
+}
+
+.vault-chats fieldset {
+  min-width: 0;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  border: none;
+}
+
+.vault-chats legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
+}
+
+.vault-chats .field-row {
+  padding: 0.2rem 0;
+}
+
+.vault-chats-list {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.vault-chats .hint {
+  flex: none;
+}
+
+.vault-chat-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Text the model says comes from its own knowledge, not the user's library. */

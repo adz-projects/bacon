@@ -373,11 +373,46 @@ pub async fn pin_persona(
         })
 }
 
+/// Call before a turn of `use_` decides what to send again: forgets whatever
+/// the model no longer has of this session (`crate::note_context::refresh`),
+/// judged by the smallest context window the turn may run in.
+pub async fn refresh_context(
+    app: &AppHandle,
+    client: &BigTinyClient,
+    session_id: &str,
+    use_: ModelUse,
+    chosen: Option<&Chosen>,
+) {
+    let window = {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        smallest_window(&cfg, use_, chosen)
+    };
+    crate::note_context::refresh(client, session_id, window).await;
+}
+
+/// The smallest window among the providers a turn may run on, counting one
+/// the engine knows nothing about as its default.
+fn smallest_window(cfg: &Config, use_: ModelUse, chosen: Option<&Chosen>) -> Option<u32> {
+    plan(cfg, use_, chosen)
+        .ok()?
+        .iter()
+        .filter_map(|c| cfg.providers.iter().find(|p| p.id == c.provider_id))
+        .map(|p| {
+            super::providers::row_window(cfg, p).unwrap_or(crate::note_context::DEFAULT_WINDOW)
+        })
+        .min()
+}
+
 /// Pin the session's tool allow-list before its turn. Done on every turn,
 /// not only at creation, so sessions made before the list existed are
 /// brought under it too. Fails closed: a turn whose scope could not be set
 /// is not sent. Returns a map from tool name -> MCP server display name for
-/// live progress reporting.
+/// live progress reporting. The same call tells the engine which part of each
+/// prompt the user wrote, so its summaries of a long chat are made from their
+/// words and not from the notes and rules around them. A folder chat gets no
+/// working folder: the engine lists what is in it at the top of every prompt,
+/// and Bacon's holds the originals of the whole library.
 pub async fn pin_tools(
     app: &AppHandle,
     client: &BigTinyClient,
@@ -390,11 +425,15 @@ pub async fn pin_tools(
     } else {
         crate::bigtiny::mcp::PartnerTools::default()
     };
+    let mut config = json!({
+        "tool_allow": crate::approvals::tool_allow(tools, &partner.names),
+        "user_text_tag": chat::USER_TAG,
+    });
+    if tools == ToolScope::Folder {
+        config["cwd"] = Value::Null;
+    }
     client
-        .patch_json(
-            &format!("/api/chat/{session_id}/config"),
-            &json!({ "tool_allow": crate::approvals::tool_allow(tools, &partner.names) }),
-        )
+        .patch_json(&format!("/api/chat/{session_id}/config"), &config)
         .await
         .map(|_| partner.server_by_tool)
         .map_err(|e| {

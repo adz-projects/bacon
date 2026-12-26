@@ -123,6 +123,10 @@ pub struct Config {
     /// The model, reasoning effort and optional fallback model of each AI use
     /// (Settings → AI models).
     pub ai_defaults: AiDefaults,
+    /// The model that summarizes the older part of a long chat (Settings → AI
+    /// models). `None` = the engine's own order: a small local model when one
+    /// is loaded (Kitty's), else the chat's own model.
+    pub summary_model: Option<ModelRef>,
     /// Detected reasoning ladders, by provider + model (`crate::effort`).
     pub effort_caps: std::collections::BTreeMap<String, crate::effort::EffortCaps>,
     /// Discovered context windows (tokens), by provider + model
@@ -141,6 +145,10 @@ pub struct Config {
     /// The kitty-web MCP row (web search and page reading), offered only to
     /// comment threads and partner mode (Advanced settings toggle).
     pub web_tools_enabled: bool,
+    /// The bacon-library MCP row: Ask everything, folder chat (its folder only),
+    /// comment threads and partner mode may search the library themselves while
+    /// they answer (Settings → MCP servers). Desktop only.
+    pub library_tools_enabled: bool,
     /// Ids of the user's own MCP servers whose tools comment threads and
     /// partner mode may use (Settings → MCP servers). Never offered to Ask,
     /// folder chat, filing or vision.
@@ -206,6 +214,7 @@ impl Default for Config {
             decision_model: DecisionModelSettings::default(),
             citation_style: "apa".to_string(),
             ai_defaults: AiDefaults::default(),
+            summary_model: None,
             effort_caps: std::collections::BTreeMap::new(),
             context_windows: std::collections::BTreeMap::new(),
             comment_effort: None,
@@ -214,6 +223,7 @@ impl Default for Config {
             setup_completed: false,
             kitty_tools_enabled: true,
             web_tools_enabled: true,
+            library_tools_enabled: true,
             partner_mcp_servers: Vec::new(),
             grant_mentioned_paths: true,
             author_context_tag: "author-context".to_string(),
@@ -395,6 +405,13 @@ impl Config {
             if !keep_fallback {
                 d.fallback = None;
             }
+        }
+        if self
+            .summary_model
+            .as_ref()
+            .is_some_and(|m| !self.model_available(m))
+        {
+            self.summary_model = None;
         }
     }
 
@@ -629,6 +646,24 @@ fn bundled_tool_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_summary_model_that_is_gone_is_forgotten() {
+        let mut cfg = Config {
+            providers: vec![providers::ProviderProfile {
+                id: "p".to_string(),
+                models: vec!["small".to_string()],
+                ..Default::default()
+            }],
+            summary_model: Some(ModelRef::new("p", "small")),
+            ..Config::default()
+        };
+        cfg.drop_missing_models();
+        assert_eq!(cfg.summary_model, Some(ModelRef::new("p", "small")));
+        cfg.providers[0].disabled_models = vec!["small".to_string()];
+        cfg.drop_missing_models();
+        assert_eq!(cfg.summary_model, None);
+    }
 
     #[test]
     fn merge_patch_sets_only_named_fields() {

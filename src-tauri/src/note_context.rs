@@ -8,13 +8,23 @@
 //!
 //! The whole text goes again when nothing is on record for the session
 //! (first turn, or after a restart — the record is in memory), every
-//! `FULL_EVERY` turns, when the changes are most of the text, and after the
-//! engine compacts the session (`forget`).
+//! `FULL_EVERY` turns, when the changes are most of the text, and when the
+//! model no longer has the messages it went in (`refresh`).
+//!
+//! That last one has two causes, and the engine announces neither. It folds
+//! older exchanges into a summary in the background, and long before that it
+//! leaves whole older exchanges out of the prompt once the recent history
+//! passes a token budget. So every turn begins by asking the engine for the
+//! session's rows and working out which messages it still sends (`Kept`).
+//! Whatever was sent in one that is gone is forgotten, and goes again whole.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
+use serde_json::Value;
 use similar::TextDiff;
+
+use crate::bigtiny::client::BigTinyClient;
 
 /// Turns between two full copies, so an early copy summarised away by the
 /// engine is never relied on for long.
@@ -40,10 +50,158 @@ pub enum Sent {
 struct Record {
     text: String,
     turns_since_full: u32,
+    /// The messages this picture is made of: the whole copy, then each diff.
+    /// Each is given as the engine's last row before that turn (`Kept::holds`),
+    /// `None` when that could not be read.
+    carried_after: Vec<Option<i64>>,
 }
 
 static SENT: LazyLock<Mutex<HashMap<String, Record>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The engine's last row of each session when its current turn began.
+static BEGAN_AFTER: LazyLock<Mutex<HashMap<String, i64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Rows read back per turn. A picture older than this is sent again.
+const ROWS: usize = 160;
+/// The engine's own budget for recent history
+/// (`agent::compaction::live_tail_budget`): this many tokens, or this share of
+/// the context window when that is less.
+const TAIL_TOKENS: i64 = 24_000;
+const TAIL_WINDOW_SHARE: f64 = 0.35;
+/// The window the engine assumes for a provider that names none.
+pub(crate) const DEFAULT_WINDOW: u32 = 64_000;
+/// Past this share of the budget a message counts as gone: the engine drops
+/// it at the whole budget, and the counts here are its own, rounded up.
+const HELD_SHARE: f64 = 0.9;
+/// The same for a message with a code block. The engine shortens those in
+/// older messages first, and keeps only this much of the tail untouched.
+const HELD_SHARE_WITH_CODE: f64 = 0.3;
+
+/// Which of a session's messages the engine still sends word for word.
+#[derive(Debug)]
+struct Kept {
+    /// (rowid, is a user message, tokens, has a code block), oldest first.
+    rows: Vec<(i64, bool, i64, bool)>,
+    /// Older rows exist that were not read.
+    truncated: bool,
+    /// Everything up to this row is in the summary.
+    folded_through: i64,
+    /// A summary is being written now: how far it will reach is not known.
+    folding: bool,
+    budget: i64,
+}
+
+impl Kept {
+    fn new(session: &Value, history: &Value, window: Option<u32>) -> Option<Self> {
+        let rows = history
+            .as_array()?
+            .iter()
+            .filter(|r| r["role"] != "system")
+            .map(|r| {
+                let text = r["content"].as_str().unwrap_or("");
+                let calls = r["tool_calls"].as_str().unwrap_or("");
+                let counted = match r["token_count"].as_i64() {
+                    Some(n) if n > 0 => n,
+                    _ => estimate(text) + estimate(calls),
+                };
+                Some((
+                    r["rowid"].as_i64()?,
+                    r["role"] == "user",
+                    // Reasoning goes back to the model that wrote it.
+                    counted + estimate(r["reasoning"].as_str().unwrap_or("")),
+                    text.contains("```"),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let window = window.unwrap_or(DEFAULT_WINDOW);
+        Some(Kept {
+            truncated: history.as_array()?.len() >= ROWS,
+            rows,
+            folded_through: session["compacted_through_rowid"].as_i64()?,
+            folding: session["compaction_state"] == "running",
+            budget: ((window as f64 * TAIL_WINDOW_SHARE) as i64).clamp(1_024, TAIL_TOKENS),
+        })
+    }
+
+    fn last_row(&self) -> i64 {
+        self.rows.last().map_or(0, |r| r.0)
+    }
+
+    /// Whether the model still has the message of the turn that began after
+    /// row `after`.
+    fn holds(&self, after: i64) -> bool {
+        if self.folding || (self.truncated && self.rows.first().map_or(true, |r| after < r.0)) {
+            return false;
+        }
+        let Some(at) = self.rows.iter().position(|r| r.1 && r.0 > after) else {
+            return false;
+        };
+        let (row, _, _, has_code) = self.rows[at];
+        if row <= self.folded_through {
+            return false;
+        }
+        // The message a chat opens with is kept whole until it is folded.
+        if !self.truncated && !self.rows[..at].iter().any(|r| r.1) {
+            return true;
+        }
+        let since: i64 = self.rows[at..].iter().map(|r| r.2).sum();
+        let share = if has_code {
+            HELD_SHARE_WITH_CODE
+        } else {
+            HELD_SHARE
+        };
+        since <= (self.budget as f64 * share) as i64
+    }
+}
+
+fn estimate(text: &str) -> i64 {
+    (text.len() as i64 + 2) / 3
+}
+
+/// Call at the start of a turn, before any `plan` for it: ask the engine what
+/// the model still has of `session`, and forget what it does not. `window` is
+/// the context window the turn runs in. When the engine cannot say, everything
+/// is forgotten: a note sent twice costs tokens, one that is missing costs the
+/// answer.
+pub async fn refresh(client: &BigTinyClient, session: &str, window: Option<u32>) {
+    let session_path = format!("/api/chat/{session}");
+    let history_path = format!("/api/chat/{session}/history?limit={ROWS}");
+    let (row, history) = tokio::join!(
+        client.get_json(&session_path),
+        client.get_json(&history_path)
+    );
+    let kept = match (&row, &history) {
+        (Ok(row), Ok(history)) => Kept::new(row, history, window),
+        _ => None,
+    };
+    if kept.is_none() {
+        tracing::debug!("could not read what session {session} still holds; sending all of it");
+    }
+    apply(session, kept.as_ref());
+}
+
+fn apply(session: &str, kept: Option<&Kept>) {
+    let mut began = BEGAN_AFTER.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(kept) = kept else {
+        began.remove(session);
+        drop(began);
+        forget(session);
+        return;
+    };
+    began.insert(session.to_string(), kept.last_row());
+    drop(began);
+    let prefix = format!("{session}\u{1f}");
+    SENT.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|k, r| {
+            !k.starts_with(&prefix)
+                || r.carried_after
+                    .iter()
+                    .all(|after| after.is_some_and(|a| kept.holds(a)))
+        });
+}
 
 fn key(session: &str, slot: &str) -> String {
     format!("{session}\u{1f}{slot}")
@@ -107,17 +265,28 @@ pub fn changes(before: &str, after: &str) -> Option<String> {
 
 /// Remember what this turn sent (call once the turn got through).
 pub fn record(session: &str, slot: &str, text: &str, sent: &Sent) {
+    let began = BEGAN_AFTER
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(session)
+        .copied();
     let mut map = SENT.lock().unwrap_or_else(|p| p.into_inner());
     let entry = map.entry(key(session, slot)).or_insert(Record {
         text: String::new(),
         turns_since_full: 0,
+        carried_after: Vec::new(),
     });
     entry.text = text.to_string();
-    entry.turns_since_full = if *sent == Sent::Full {
-        0
+    if *sent == Sent::Full {
+        entry.turns_since_full = 0;
+        entry.carried_after.clear();
     } else {
-        entry.turns_since_full + 1
-    };
+        entry.turns_since_full += 1;
+    }
+    // An unchanged text added nothing to what the model has to keep.
+    if *sent != Sent::Unchanged {
+        entry.carried_after.push(began);
+    }
 }
 
 /// Forget everything sent on `session` (it was compacted, a turn failed, or
@@ -353,6 +522,109 @@ mod tests {
         let mut fourth = [hit("c2", &long)];
         Passages::plan("s-passages", &mut fourth);
         assert_eq!(fourth[0].text, long);
+    }
+
+    /// The engine's rows of a chat: per turn a prompt and a reply, with the
+    /// prompt's tokens (`None` = it holds a code block of 200).
+    fn chat(session: &str, turns: &[Option<i64>], folded: i64, state: &str) {
+        let mut rows = Vec::new();
+        for (i, tokens) in turns.iter().enumerate() {
+            let row = i as i64 * 2 + 1;
+            rows.push(serde_json::json!({
+                "rowid": row, "role": "user", "token_count": tokens.unwrap_or(200),
+                "content": if tokens.is_none() { "```js\nx\n```" } else { "text" },
+            }));
+            rows.push(serde_json::json!({
+                "rowid": row + 1, "role": "assistant", "token_count": 100, "content": "ok",
+            }));
+        }
+        let kept = Kept::new(
+            &serde_json::json!({"compacted_through_rowid": folded, "compaction_state": state}),
+            &Value::Array(rows),
+            Some(10_000),
+        );
+        apply(session, Some(&kept.unwrap()));
+    }
+
+    /// Sends `text` as the turn that begins now would, and remembers it.
+    fn turn(session: &str, text: &str) -> Sent {
+        let sent = plan(session, NOTE, text);
+        settle(session, NOTE, text, &sent, true, false);
+        sent
+    }
+
+    #[test]
+    fn a_note_folded_into_a_summary_goes_again() {
+        let text = body(20);
+        chat("s-fold", &[], 0, "idle");
+        assert_eq!(turn("s-fold", &text), Sent::Full);
+        chat("s-fold", &[Some(900)], 0, "idle");
+        assert_eq!(turn("s-fold", &text), Sent::Unchanged);
+        // The engine has folded the first exchange (rows 1 and 2) since.
+        chat("s-fold", &[Some(900), Some(50)], 2, "idle");
+        assert_eq!(turn("s-fold", &text), Sent::Full);
+        chat("s-fold", &[Some(900), Some(50), Some(900)], 2, "idle");
+        assert_eq!(turn("s-fold", &text), Sent::Unchanged);
+    }
+
+    #[test]
+    fn while_a_summary_is_being_written_the_note_goes_whole() {
+        let text = body(20);
+        chat("s-folding", &[], 0, "idle");
+        turn("s-folding", &text);
+        chat("s-folding", &[Some(900)], 0, "running");
+        assert_eq!(turn("s-folding", &text), Sent::Full);
+    }
+
+    /// Recent history has a budget of 3,500 tokens here (35% of 10,000). The
+    /// opening message is outside it; anything after it is not.
+    #[test]
+    fn a_note_the_engine_no_longer_sends_goes_again() {
+        let text = body(20);
+        chat("s-tail", &[], 0, "idle");
+        assert_eq!(turn("s-tail", &text), Sent::Full);
+        // The opening message stays, however much follows it.
+        chat("s-tail", &[Some(900), Some(9_000)], 0, "idle");
+        assert_eq!(turn("s-tail", &text), Sent::Unchanged);
+        // An edit goes as a diff in a later message, which can be dropped: then
+        // the opening copy alone would show the model an older note.
+        let edited = text.replace("Line 7 of the note", "Line seven of the note");
+        let before = [Some(900), Some(9_000), Some(50)];
+        chat("s-tail", &before, 0, "idle");
+        assert!(matches!(turn("s-tail", &edited), Sent::Changes(_)));
+        let mut after = [before.as_slice(), &[Some(200)]].concat();
+        chat("s-tail", &after, 0, "idle");
+        assert_eq!(turn("s-tail", &edited), Sent::Unchanged);
+        after.push(Some(3_400));
+        chat("s-tail", &after, 0, "idle");
+        assert_eq!(turn("s-tail", &edited), Sent::Full);
+    }
+
+    #[test]
+    fn a_message_with_code_is_trusted_for_less_long() {
+        let text = body(20);
+        for (session, later, expected) in [
+            ("s-code-near", 300, Sent::Unchanged),
+            ("s-code-far", 1_500, Sent::Full),
+        ] {
+            chat(session, &[Some(10)], 0, "idle");
+            turn(session, &text);
+            chat(session, &[Some(10), None, Some(later)], 0, "idle");
+            assert_eq!(turn(session, &text), expected, "{session}");
+        }
+    }
+
+    #[test]
+    fn an_engine_that_cannot_say_means_everything_goes_again() {
+        let text = body(20);
+        chat("s-unknown", &[], 0, "idle");
+        turn("s-unknown", &text);
+        apply("s-unknown", None);
+        assert_eq!(turn("s-unknown", &text), Sent::Full);
+        // Sent without knowing where: not relied on next time either.
+        chat("s-unknown", &[Some(50), Some(50)], 0, "idle");
+        assert_eq!(turn("s-unknown", &text), Sent::Full);
+        assert!(Kept::new(&serde_json::json!({}), &serde_json::json!([]), None).is_none());
     }
 
     #[test]

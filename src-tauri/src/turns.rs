@@ -5,13 +5,20 @@
 //! turn; the failover walk (`bigtiny::failover`) reads the mark so a stopped
 //! turn is never handed to the fallback model, re-sent, reminded or queued.
 //!
+//! Ask and folder chat take one question at a time (`claim`): a second on the
+//! same conversation would be refused by the engine as busy, and its end would
+//! take Stop away from the first.
+//!
 //! The registry is in memory: a turn only lives as long as the process.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 #[derive(Debug, Default)]
 struct Running {
+    /// Which claim this is; 0 for a turn that was only begun.
+    claim: u64,
     session: Option<String>,
     run_id: Option<String>,
     stopped: bool,
@@ -42,10 +49,52 @@ pub fn begin(key: &str, session: Option<&str>) {
         key.to_string(),
         Running {
             session: session.map(str::to_string),
-            run_id: None,
-            stopped: false,
+            ..Running::default()
         },
     );
+}
+
+/// A claimed turn. It ends with this, however its work ended.
+#[derive(Debug)]
+pub struct Claim {
+    key: String,
+    id: u64,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut map = turns();
+        // Not a later turn's: `finish` may have let one begin already.
+        if map.get(&self.key).is_some_and(|r| r.claim == self.id) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Start a turn under `key`, unless one is still running there.
+pub fn claim(key: &str) -> Option<Claim> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut map = turns();
+    if map.contains_key(key) {
+        return None;
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    map.insert(
+        key.to_string(),
+        Running {
+            claim: id,
+            ..Running::default()
+        },
+    );
+    Some(Claim {
+        key: key.to_string(),
+        id,
+    })
+}
+
+/// Whether a turn is running under `key`.
+pub fn running(key: &str) -> bool {
+    turns().contains_key(key)
 }
 
 /// The engine session the turn under `key` runs on, once it is known.
@@ -120,6 +169,25 @@ mod tests {
         assert!(!stopped(&key));
         assert!(!session_stopped("sess-stop-2"));
         finish(&key);
+    }
+
+    #[test]
+    fn a_claimed_turn_keeps_others_out_until_it_ends() {
+        let key = ask_key("c-claim");
+        let first = claim(&key).expect("nothing is running");
+        assert!(running(&key));
+        assert!(claim(&key).is_none());
+        // The refused one took nothing with it: Stop still reaches the first.
+        attach(&key, "sess-claim");
+        assert_eq!(request_stop(&key).as_deref(), Some("sess-claim"));
+        // Announced as over, then let go: a question sent in between stands.
+        finish(&key);
+        let second = claim(&key).expect("the first is over");
+        assert!(!stopped(&key));
+        drop(first);
+        assert!(running(&key));
+        drop(second);
+        assert!(!running(&key));
     }
 
     #[test]

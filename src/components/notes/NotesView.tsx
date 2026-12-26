@@ -55,6 +55,7 @@ import FolderTree from './FolderTree';
 import NoteList from './NoteList';
 import DragGhost from './DragGhost';
 import SourceViewer from './SourceViewer';
+import VaultMoveDialog from './VaultMoveDialog';
 import ExportNoteDialog from './ExportNoteDialog';
 import { folderPath } from '@/lib/folders';
 
@@ -70,8 +71,6 @@ export default function NotesView() {
   const currentSource = useNotesStore((s) => s.currentSource);
   const treeOpen = useNotesStore((s) => s.treeOpen);
   const pendingVaultMove = useNotesStore((s) => s.pendingVaultMove);
-  const confirmVaultMove = useNotesStore((s) => s.confirmVaultMove);
-  const cancelVaultMove = useNotesStore((s) => s.cancelVaultMove);
 
   const fileHover = useDndStore((s) => s.fileHover);
 
@@ -169,19 +168,7 @@ export default function NotesView() {
       </div>
       <DragGhost />
       {pendingVaultMove && (
-        <ConfirmDialog
-          title={
-            pendingVaultMove.ids.length > 1
-              ? `Move ${pendingVaultMove.title} to the vault?`
-              : `Move “${pendingVaultMove.title || 'Untitled'}” to the vault?`
-          }
-          message="From then on the assistant never reads it: it is taken out of search, and its comments and tags are removed. If the vault is encrypted, its version history is removed too."
-          confirmLabel="Move to vault"
-          onConfirm={() =>
-            void confirmVaultMove().catch((e) => useToastStore.getState().show(String(e), 'warn'))
-          }
-          onClose={cancelVaultMove}
-        />
+        <VaultMoveDialog ids={pendingVaultMove.ids} title={pendingVaultMove.title} />
       )}
     </div>
   );

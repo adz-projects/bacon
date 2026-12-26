@@ -14,6 +14,7 @@ pub mod notes;
 pub mod partner;
 pub mod pdf;
 pub mod provider;
+pub mod quoting;
 pub mod reference;
 pub mod search;
 pub mod sorting;

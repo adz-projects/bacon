@@ -181,14 +181,20 @@ async fn on_pause(
     };
 
     let data_dir = crate::config::config_dir().unwrap_or_default();
-    // The web is for comment threads and partner mode only; any session
-    // Bacon cannot place there (Ask, folder chat, filing, vision, unknown)
-    // gets the library scope.
-    let (scope, granted, saved_rules, origin) = match crate::commands::pool(app) {
+    // What a chat may do follows from what it is; a session Bacon cannot
+    // place gets the narrowest scope.
+    let (scope, folder, granted, saved_rules, origin) = match crate::commands::pool(app) {
         Ok(pool) => {
-            let scope = match crate::db::partners::is_web_session(&pool, &session_id).await {
-                Ok(true) => approvals::ToolScope::LibraryAndWeb,
-                _ => approvals::ToolScope::Library,
+            let scope = crate::db::approval_rules::session_scope(&pool, &session_id).await;
+            let folder = if scope == approvals::ToolScope::Folder {
+                crate::db::approval_rules::folder_reach(&pool, &session_id)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("could not read what a folder chat covers: {e}");
+                        None
+                    })
+            } else {
+                None
             };
             // Paths the user named in this chat are readable too, while the
             // setting is on (switching it off withdraws every grant).
@@ -209,10 +215,11 @@ async fn on_pause(
                 .await
                 .unwrap_or_default();
             let origin = crate::db::approval_rules::session_origin(&pool, &session_id).await;
-            (scope, granted, saved_rules, origin)
+            (scope, folder, granted, saved_rules, origin)
         }
         Err(_) => (
-            approvals::ToolScope::Library,
+            approvals::ToolScope::Folder,
+            None,
             Vec::new(),
             Vec::new(),
             "From an active AI turn".to_string(),
@@ -233,6 +240,7 @@ async fn on_pause(
         tool_name: &tool_name,
         tool_args: &tool_args,
         data_dir: &data_dir,
+        folder: folder.as_ref(),
         granted: &granted,
         saved_rules: &saved_rules,
         extra: &partner_tools.names,

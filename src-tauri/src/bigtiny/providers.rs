@@ -45,6 +45,12 @@ fn row_model(cfg: &crate::config::Config, profile: &ProviderProfile) -> Option<S
         .or_else(|| profile.enabled_models().next().cloned())
 }
 
+/// The context window the engine is told for a provider's row. It sizes a
+/// chat's history from this whichever of the provider's models answers.
+pub(crate) fn row_window(cfg: &crate::config::Config, profile: &ProviderProfile) -> Option<u32> {
+    crate::context_window::window_for(cfg, profile, &row_model(cfg, profile)?)
+}
+
 /// A provider row's model, whether it reads images, its Anthropic thinking
 /// mode and its context window.
 type RowInfo = (Option<String>, bool, Option<String>, Option<u32>);
@@ -68,9 +74,7 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
                 let thinking = model
                     .as_deref()
                     .and_then(|m| crate::effort::anthropic_thinking_for(&cfg, p, m));
-                let window = model
-                    .as_deref()
-                    .and_then(|m| crate::context_window::window_for(&cfg, p, m));
+                let window = row_window(&cfg, p);
                 (model, vision, thinking, window)
             })
             .collect();
@@ -116,11 +120,38 @@ pub async fn sync_all_providers(app: &AppHandle) -> Result<(), String> {
     let client = ensure_client(app)?;
     super::failover::forget_effort_rejections();
     let result = sync_cards(&client, &cards, &default).await;
+    apply_summary_model(app, &client).await;
     // A newly chosen model gets its reasoning levels and its context window
     // looked up.
     crate::effort::spawn_detect_missing(app);
     crate::context_window::spawn_detect_missing(app);
     result
+}
+
+/// Tell the engine which model summarizes this app's long chats. It is this
+/// app's own setting; without one the engine keeps its usual order. The engine
+/// falls back to that order when the model does not answer, so a failure here
+/// or there never stops a chat.
+async fn apply_summary_model(app: &AppHandle, client: &super::client::BigTinyClient) {
+    const ROUTE: &str = "/api/apps/me/summarizer-model";
+    let chosen = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .summary_model
+        .clone();
+    let applied = match chosen {
+        Some(m) => client.put_json(ROUTE, &summary_body(&m)).await,
+        None => client.delete(ROUTE).await,
+    };
+    if let Err(e) = applied {
+        tracing::warn!("could not set the summarizing model: {e}");
+    }
+}
+
+fn summary_body(model: &crate::config::ModelRef) -> Value {
+    json!({ "kind": "provider", "provider_id": model.provider_id, "model": model.model })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,7 +200,11 @@ pub(crate) fn provider_body(
         "context_length": profile.context_length,
         "parallel_slots": profile.parallel_slots,
         "supports_tools": profile.tools_supported(),
-        "supports_vision": vision,
+        // `false` is what stops the engine sending pictures to a model that
+        // cannot take them. Its older name, `supports_vision`, did nothing;
+        // null clears it from rows written before.
+        "vision": vision,
+        "supports_vision": Value::Null,
         "hosted": crate::config::providers::is_hosted_endpoint(&base_url),
     });
     ProviderCard {

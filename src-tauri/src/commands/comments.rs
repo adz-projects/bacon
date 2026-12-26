@@ -348,6 +348,14 @@ pub async fn run_comment(
         }
     };
     crate::turns::attach(&crate::turns::comment_key(thread_id), &session_id);
+    crate::bigtiny::failover::refresh_context(
+        app,
+        &client,
+        &session_id,
+        crate::config::ModelUse::Comments,
+        None,
+    )
+    .await;
 
     emit_comment_status(
         app,
@@ -518,7 +526,7 @@ pub async fn run_comment(
 
     let mut suggestion_id = None;
     let citations = if outcome.error.is_none() {
-        library::resolve_citations(&pool, &outcome.text, Some(&allowed)).await
+        library::resolve_citations(&pool, &outcome.text, outcome.citable(&allowed)).await
     } else {
         Vec::new()
     };

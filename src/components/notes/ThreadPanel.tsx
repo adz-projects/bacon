@@ -19,6 +19,7 @@ import {
 } from '@/lib/chatStatus';
 import { ipc, onCommentDelta, onCommentDone, onCommentStatus } from '@/lib/ipc';
 import { openCitation } from '@/lib/citations';
+import { scrollToShow } from '@/lib/keepInView';
 import { displayModelName } from '@/lib/models';
 import { extractFindingSlots, hasHumanSlot } from '@/lib/critiqueSlots';
 import { splitCommentEdits, streamingCommentFenceStatus, streamingCommentProse } from '@/lib/draft';
@@ -252,6 +253,17 @@ export default function ThreadPanel({
     if (el) observer.current?.observe(el);
   };
 
+  // The comment column follows the note's scrolling: the track is shifted by
+  // the note's scroll offset (the pane itself never scrolls). The scroll event
+  // comes later than the scrolling, so whatever scrolls the note from here, or
+  // measures against the track, calls this first: a card placed against a track
+  // that lags behind lands in the wrong spot.
+  const followNote = useCallback(() => {
+    const scroll = noteScrollRef?.current;
+    const track = trackRef.current;
+    if (scroll && track) track.style.transform = `translateY(${-scroll.scrollTop}px)`;
+  }, [noteScrollRef]);
+
   // Place each card level with its passage, pushed down only as far as it
   // takes not to overlap the card above. The partner tab is a chat column,
   // not a margin layout.
@@ -259,6 +271,7 @@ export default function ThreadPanel({
     if (tab !== 'comments') return;
     const track = trackRef.current;
     if (!track) return;
+    followNote();
     const base = track.getBoundingClientRect().top;
     const height = (id: string) => cardRefs.current[id]?.offsetHeight ?? 0;
     const desiredOf = (id: string) => anchorTops.get(id)! - base - CARD_MARGIN / 2;
@@ -299,6 +312,8 @@ export default function ThreadPanel({
     showResolved,
     tab,
     draftComment,
+    draftText,
+    drafts,
     editingSuggestion,
     trackers,
     busyThreads,
@@ -385,26 +400,49 @@ export default function ThreadPanel({
     };
   }, [loadHistories, onChanged]);
 
-  // The comment column follows the note's scrolling: the track is shifted by
-  // the note's scroll offset (the pane itself never scrolls).
   useLayoutEffect(() => {
     if (tab !== 'comments') return;
     const scroll = noteScrollRef?.current;
-    const track = trackRef.current;
-    if (!scroll || !track) return;
-    const follow = () => {
-      track.style.transform = `translateY(${-scroll.scrollTop}px)`;
-    };
-    follow();
-    scroll.addEventListener('scroll', follow, { passive: true });
-    return () => scroll.removeEventListener('scroll', follow);
-  }, [tab, noteScrollRef]);
+    if (!scroll) return;
+    followNote();
+    scroll.addEventListener('scroll', followNote, { passive: true });
+    return () => scroll.removeEventListener('scroll', followNote);
+  }, [tab, noteScrollRef, followNote]);
 
-  // The note must be able to scroll far enough to show the last card.
+  // The note must be able to scroll far enough to show the last card. The
+  // cards start below the pane's head, so its height counts as well.
   useEffect(() => {
-    onMarginHeight?.(tab === 'comments' ? layout.height : 0);
-  }, [layout.height, tab, onMarginHeight]);
+    onMarginHeight?.(tab === 'comments' ? layout.height + (headRef.current?.offsetHeight ?? 0) : 0);
+  }, [layout.height, measureTick, tab, onMarginHeight]);
   useEffect(() => () => onMarginHeight?.(0), [onMarginHeight]);
+
+  // The head's height and the room for the cards change with the window.
+  useEffect(() => {
+    const seen = [headRef.current, viewportRef.current].filter((el) => el !== null);
+    for (const el of seen) observer.current?.observe(el);
+    return () => {
+      for (const el of seen) observer.current?.unobserve(el);
+    };
+  }, [tab]);
+
+  /** Scroll the note so this part of the comment column shows. */
+  const scrollIntoColumn = (el: HTMLElement, prefer: 'top' | 'bottom') => {
+    const viewport = viewportRef.current;
+    const scroll = noteScrollRef?.current;
+    if (!viewport || !scroll) return;
+    followNote();
+    const view = viewport.getBoundingClientRect();
+    // A bottom ribbon may float over the foot of the column.
+    const ribbon = parseFloat(getComputedStyle(viewport).getPropertyValue('--ribbon-clear')) || 0;
+    const by = scrollToShow(
+      el.getBoundingClientRect(),
+      { top: view.top, bottom: view.bottom - ribbon },
+      prefer
+    );
+    if (by === 0) return;
+    scroll.scrollTop += by;
+    followNote();
+  };
 
   // Bring the focused thread's card (or draft card) into view when clicked.
   const revealPending = useRef<string | null>(null);
@@ -424,20 +462,58 @@ export default function ThreadPanel({
       return;
     }
     const card = cardRefs.current[id];
-    const viewport = viewportRef.current;
-    const scroll = noteScrollRef?.current;
-    if (!card || !viewport || !scroll) return;
+    if (!card || !viewportRef.current || !noteScrollRef?.current) return;
     revealPending.current = null;
-    const c = card.getBoundingClientRect();
-    const v = viewport.getBoundingClientRect();
-    if (c.top < v.top) scroll.scrollTop -= v.top - c.top + 8;
-    else if (c.bottom > v.bottom)
-      scroll.scrollTop += Math.min(c.bottom - v.bottom + 8, c.top - v.top);
+    scrollIntoColumn(card, 'top');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThreadId, layout, threads, noteScrollRef, draftComment]);
 
+  // The box being typed in stays on screen while its card grows (an answer
+  // streaming in above it, a longer reply), until the user looks elsewhere:
+  // scrolls, or presses or focuses something outside it. Typing takes it up
+  // again. The column cannot scroll itself, so nothing else would do it.
+  const typingIn = useRef<HTMLElement | null>(null);
+  // A sent draft becomes a thread, whose reply box takes over from the draft's.
+  const draftSent = useRef(false);
+  const stopFollowing = useCallback(() => {
+    typingIn.current = null;
+    draftSent.current = false;
+  }, []);
+  const keepTypingInView = () => {
+    if (typingIn.current && !typingIn.current.isConnected) typingIn.current = null;
+    const box = activeThreadId ? composerRefs.current[activeThreadId] : null;
+    if (draftSent.current && box) {
+      draftSent.current = false;
+      typingIn.current = box;
+    }
+    const el = typingIn.current;
+    if (el) scrollIntoColumn(el.closest<HTMLElement>('form, .suggestion-card') ?? el, 'bottom');
+  };
+  const followTyping = (target: EventTarget) => {
+    if (target instanceof HTMLTextAreaElement) {
+      typingIn.current = target;
+      keepTypingInView();
+    } else if (!(target instanceof Element && target.closest('form'))) {
+      stopFollowing();
+    }
+  };
+  useEffect(() => {
+    keepTypingInView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, measureTick, activeThreadId, threads, draftText, drafts, editingSuggestion]);
+  useEffect(() => {
+    const scroll = noteScrollRef?.current;
+    if (!scroll) return;
+    const events = ['wheel', 'pointerdown', 'focusin'] as const;
+    for (const name of events) scroll.addEventListener(name, stopFollowing, { passive: true });
+    return () => {
+      for (const name of events) scroll.removeEventListener(name, stopFollowing);
+    };
+  }, [noteScrollRef, stopFollowing]);
+
   // Scrolling over the comment column scrolls the note, as it always did.
   const forwardWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    stopFollowing();
     const scroll = noteScrollRef?.current;
     if (!scroll) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroll.clientHeight : 1;
@@ -448,6 +524,7 @@ export default function ThreadPanel({
     const message = draftText.trim();
     if (!message || draftBusy || !onSubmitDraft) return;
     setDraftBusy(true);
+    draftSent.current = true;
     try {
       const outcome = await onSubmitDraft(message, mode);
       if (outcome?.failedThreadId) {
@@ -455,6 +532,7 @@ export default function ThreadPanel({
         useToastStore.getState().show(outcome.error, 'warn');
       }
     } catch (e) {
+      draftSent.current = false;
       useToastStore.getState().show(String(e), 'warn');
     } finally {
       setDraftBusy(false);
@@ -1134,7 +1212,17 @@ export default function ThreadPanel({
         )}
       </>
       {tab === 'comments' && (
-        <div className="thread-viewport" ref={viewportRef} onWheel={forwardWheel}>
+        <div
+          className="thread-viewport"
+          ref={viewportRef}
+          onWheel={forwardWheel}
+          onFocus={(e) => followTyping(e.target)}
+          onInput={(e) => followTyping(e.target)}
+          onPointerDown={(e) => {
+            // A press in a box focuses it, which is what takes it up.
+            if (!(e.target instanceof HTMLTextAreaElement)) followTyping(e.target);
+          }}
+        >
           <div className="thread-track" ref={trackRef}>
             {anchored.map((item) => {
               const place: CSSProperties = {

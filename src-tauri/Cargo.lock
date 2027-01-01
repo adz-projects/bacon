@@ -10,7 +10,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "adaptive-pathway"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "bacon"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "bigtiny2_daemon"
-version = "3.1.5"
+version = "3.1.6"
 dependencies = [
  "adaptive-pathway",
  "aes-gcm",
@@ -600,8 +600,10 @@ dependencies = [
  "croner",
  "dashmap",
  "futures",
+ "iana-time-zone",
  "ipnet",
  "jsonschema",
+ "kitty-google",
  "kitty-tools",
  "kitty-wasm",
  "kitty-web",
@@ -4065,8 +4067,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kitty-google"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "kitty-tools"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4092,7 +4108,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-wasm"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4110,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "kitty-web"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4537,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "memorabilia"
-version = "2.1.4"
+version = "2.1.5"
 dependencies = [
  "async-trait",
  "chrono",
